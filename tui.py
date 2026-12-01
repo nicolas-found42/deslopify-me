@@ -1,30 +1,25 @@
-"""Live terminal UI (rich). Reads RunState snapshots; never touches the network.
+"""The run dashboard (rich renderables). Reads RunState snapshots; never touches the network. `app.py` draws it inside the Textual app.
 
-Wide layout (>=150x44):  header | unit cards (long texts only) | the best text so far  ||  its parameters | this round, funnel, writers | log | stop
-Compact layout:          header | unit cards | best text + parameters | log | stop
-Keys: 1-9 show a unit in detail (long texts), 0 follows the leading unit, s stops the run.
+Wide layout (>=150x44):  header | unit cards (long texts only) | the best text so far  ||  its parameters | this round, funnel, writers | log
+Compact layout:          header | unit cards | best text + parameters | log
 """
 from __future__ import annotations
 
 import math
-import os
-import re
-import sys
 import textwrap
-import time
 
 from rich import box
 from rich.console import Console, Group
 from rich.layout import Layout
-from rich.live import Live
 from rich.panel import Panel
 from rich.spinner import Spinner
 from rich.table import Table
 from rich.text import Text
 
+import providers
 from battery import BATTERY, threshold_of
 from spec import word_count
-from state import RunState, timing_summary
+from state import RunState, cost_text, timing_summary
 
 BLOCKS = " ▏▎▍▌▋▊▉█"
 SPARK = "▁▂▃▄▅▆▇█"
@@ -112,6 +107,9 @@ def header(st: RunState) -> Panel:
     lim = st.cfg.get("max_iters")
     t.append(f"  round {st.iteration}" + (f"/{lim}" if lim else ""), style="bold")
     t.append(f"   ⏱ {mmss(st.elapsed)}", style="white")
+    limit = st.cfg.get("time_limit")
+    if limit:
+        t.append(f" / {mmss(limit)}", style=WARN if st.elapsed > 0.8 * limit else "grey62")
     t.append("   $", style="grey62")
     t.append(f"{spent:.3f}", style="bold")
     if bud:
@@ -119,10 +117,16 @@ def header(st: RunState) -> Panel:
         _meter(t, spent / bud, 16, GOOD if spent < 0.7 * bud else WARN if spent < bud else BAD)
     writers = st.cfg.get("writers") or []
     t.append(f"\n {len(writers)} writers", style="bold")
-    t.append(" (" + ", ".join(w.split("/")[-1] for w in writers) + ")", style="grey58")
+    t.append(" (" + ", ".join(providers.short(w) for w in writers) + ")", style="grey58")
     t.append(f"  ·  graded by {st.cfg.get('jev_model', 'jev')} via typesafe-sdk", style="grey58")
     n_ok, n_req = _n_pass(st, st.scores)
     t.append(f"  ·  {n_ok}/{n_req} required parameters pass", style="bold")
+    if st.scores:
+        goal = st.cfg.get("target_grade")
+        grade = sum(st.scores.values()) / len(st.scores)
+        t.append(f"  ·  grade {grade:.3f}", style="bold " + (GOOD if goal and grade >= goal else "white"))
+        if goal:
+            t.append(f" → {goal:.2f}", style="grey62")
     if len(st.units) > 1:
         n_fin = sum(bool(u.get("done")) for u in st.units)
         t.append(f"  ·  units finished {n_fin}/{len(st.units)}", style="bold " + (GOOD if n_fin == len(st.units) else "white"))
@@ -241,7 +245,7 @@ def round_panel(st: RunState, max_rows: int | None = None) -> Panel:
         if names:
             ui = names.index(c.unit) if c.unit in names else 0
             row.append(Text(str(ui + 1), style=f"bold black on {_unit_colour(ui)}"))
-        row += [Text(c.model.split("/")[-1], style=_model_colour(st, c.model)), c.label or "?", state]
+        row += [Text(providers.short(c.model), style=_model_colour(st, c.model)), c.label or "?", state]
         t.add_row(*row)
     pad = [""] * (1 if names else 0)
     if hidden:
@@ -268,10 +272,10 @@ def writers_panel(st: RunState) -> Panel:
         else:
             t.add_column(col, justify=just, no_wrap=True, min_width=max(len(col), 4))
     for m, v in st.model_stats.items():
-        name = Text(m.split("/")[-1] + (" ✘" if v["tripped"] else ""), style=_model_colour(st, m) + (" strike" if v["tripped"] else ""))
+        name = Text(providers.short(m) + (" ✘" if v["tripped"] else ""), style=_model_colour(st, m) + (" strike" if v["tripped"] else ""))
         sp = timing_summary(v)
         speed = (_secs(sp["ttft"]), _secs(sp["lat"]), "–" if not sp["tps"] else f"{sp['tps']:.0f}") if sp else ("–", "–", "–")
-        t.add_row(name, str(v["tries"]), str(v["valid"]), str(v["wins"]), str(v["errors"]), f"{v['cost']:.2f}", *speed)
+        t.add_row(name, str(v["tries"]), str(v["valid"]), str(v["wins"]), str(v["errors"]), cost_text(v, 2, compact=True), *speed)
     return Panel(t, title="[b]writers[/b]", title_align="left", border_style="cyan", box=box.ROUNDED, padding=(0, 1))
 
 
@@ -386,71 +390,32 @@ def params_panel(st: RunState, rows_avail: int, avail_w: int) -> Panel:
     return Panel(Group(grid, sub), title=title, title_align="left", border_style=ACCENT, box=box.ROUNDED, padding=(0, 1))
 
 
-def log_panel(st: RunState, lines: int) -> Panel:
+def log_panel(st: RunState, lines: int, hint: str = "press q to go back") -> Panel:
     out = Text()
     for t, msg, style in list(st.logq)[-lines:]:  # type: ignore[arg-type]
         out.append(f"{mmss(t)} ", style="grey50")
         out.append(msg + "\n", style=style or "white")
     if st.status in ("done", "stopped", "error"):
-        out.append("\n" + st.outcome + "   (click Close or press q to exit)", style="bold green" if st.success else "bold yellow")
+        out.append("\n" + st.outcome + f"   ({hint})", style="bold green" if st.success else "bold yellow")
     return Panel(out, title="[b]log[/b]", title_align="left", border_style="grey35", box=box.ROUNDED, padding=(0, 1))
 
 
-# ------------------------------------------------------------------------------ input: stop button and unit keys
-STOP_KEYS = {"s", "S", "q", "Q"}
-_MOUSE = re.compile(r"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
-
-
-def stop_button(st: RunState) -> Text:
-    """The last screen row. Clicking anywhere on it, or pressing s, ends the run after the current round."""
-    t = Text()
-    if st.status == "running" and not st.stop_requested:
-        t.append(" ■ Stop run & write report ", style="bold white on red")
-        t.append("  click here or press s", style="grey50")
-        if len(st.units) > 1:
-            t.append(f"   ·   1-{min(9, len(st.units))} show a unit · 0 follows the lead", style="grey50")
-    elif st.stop_requested and st.status == "running":
-        t.append(" ■ Stopping after this round… ", style="bold black on yellow")
-    else:
-        t.append(" ✕ Close ", style="bold white on grey35")
-        t.append("  click here or press q", style="grey50")
-    return t
-
-
-def stop_pressed(data: str, rows: int) -> bool:
-    """True for the s/q keys, or a left-button press (SGR mouse report) on the last row, where the button is drawn."""
-    if any(ch in STOP_KEYS for ch in _MOUSE.sub("", data)):
-        return True
-    return any(m.group(4) == "M" and int(m.group(1)) & 3 == 0 and int(m.group(3)) >= rows for m in _MOUSE.finditer(data))
-
-
-def view_pressed(data: str, n_units: int) -> int | None | bool:
-    """A digit key: 1..n picks that unit, 0 follows the lead (None). False when no view key was pressed."""
-    for ch in reversed(_MOUSE.sub("", data or "")):
-        if ch == "0":
-            return None
-        if ch.isdigit() and 1 <= int(ch) <= min(9, n_units):
-            return int(ch) - 1
-    return False
-
-
 # ------------------------------------------------------------------------------ layout
-def render(st: RunState, console: Console) -> Layout:
-    h, w = console.size.height, console.size.width
+def render(st: RunState, width: int, height: int) -> Layout:
+    h, w = height, width
     wide = w >= 150 and h >= 44
     head_h, log_h = 5, (6 if h >= 50 else 4)
     cards_h = (7 if h >= 50 else 6) if len(st.units) > 1 else 0
     strip_h = 9 if wide else 0
     root = Layout()
     parts = [Layout(name="head", size=head_h)] + ([Layout(name="cards", size=cards_h)] if cards_h else [])
-    parts += [Layout(name="main")] + ([Layout(name="strip", size=strip_h)] if strip_h else []) + [Layout(name="log", size=log_h), Layout(name="foot", size=1)]
+    parts += [Layout(name="main")] + ([Layout(name="strip", size=strip_h)] if strip_h else []) + [Layout(name="log", size=log_h)]
     root.split_column(*parts)
     root["head"].update(header(st))
-    root["foot"].update(stop_button(st))
     root["log"].update(log_panel(st, log_h - 2))
     if cards_h:
         root["cards"].update(units_row(st, cards_h, w))
-    main_h = h - head_h - cards_h - strip_h - log_h - 1
+    main_h = h - head_h - cards_h - strip_h - log_h
     msg_w = max(44, min(84, int(w * 0.40)))
     root["main"].split_row(Layout(message_panel(st, msg_w, max_lines=max(3, main_h - 5)), name="msg", size=msg_w),
                            Layout(params_panel(st, main_h - 4, w - msg_w - 4), name="params"))
@@ -466,7 +431,7 @@ def final_summary(st: RunState, console: Console) -> None:
     console.print(Panel(Text(st.outcome or st.status, style="bold green" if st.success else "bold yellow"), title="deslopify", border_style=ACCENT))
     console.print(Panel(Text(st.text, style="bold"), title=f"result · {word_count(st.source_text)} → {word_count(st.text)} words", border_style="cyan"))
     n_ok, n_req = _n_pass(st, st.scores)
-    console.print(f"{n_ok}/{n_req} required parameters pass · mean {sum(st.scores.values()) / max(1, len(st.scores)):.3f} · rounds {st.iteration} · {mmss(st.elapsed)} · ${st.cost_jev + st.cost_gen:.4f}")
+    console.print(f"{n_ok}/{n_req} required parameters pass · grade {sum(st.scores.values()) / max(1, len(st.scores)):.3f} · rounds {st.iteration} · {mmss(st.elapsed)} · ${st.cost_jev + st.cost_gen:.4f}")
     low = sorted(((st.scores.get(p.id, 1) - thr_of(st, p), p) for p in BATTERY if required(st, p) and st.scores.get(p.id, 1) < thr_of(st, p)), key=lambda x: x[0])
     if low:
         t = Table(title="still below their line", box=box.SIMPLE_HEAD)
@@ -479,71 +444,3 @@ def final_summary(st: RunState, console: Console) -> None:
         console.print(t)
     if st.out_dir:
         console.print(f"[dim]report: {st.out_dir}/report.md[/dim]")
-
-
-# ------------------------------------------------------------------------------ the loop that drives the screen
-class Keys:
-    """Raw key and mouse input for the stop button: cbreak mode plus SGR mouse reports, restored on exit."""
-
-    def __init__(self):
-        self.fd = sys.stdin.fileno() if sys.stdin.isatty() else None
-        self.saved = None
-
-    def __enter__(self):
-        if self.fd is not None:
-            import termios
-            import tty
-
-            self.saved = termios.tcgetattr(self.fd)
-            tty.setcbreak(self.fd)
-            sys.stdout.write("\x1b[?1000h\x1b[?1006h")  # report mouse clicks, SGR format
-            sys.stdout.flush()
-        return self
-
-    def read(self, timeout: float) -> str:
-        if self.fd is None:
-            time.sleep(timeout)
-            return ""
-        import select
-
-        r, _, _ = select.select([self.fd], [], [], timeout)
-        return os.read(self.fd, 1024).decode(errors="ignore") if r else ""
-
-    def __exit__(self, *a):
-        if self.fd is not None and self.saved is not None:
-            import termios
-
-            sys.stdout.write("\x1b[?1006l\x1b[?1000l")
-            sys.stdout.flush()
-            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
-
-
-def watch(st: RunState, th, hold: bool = True) -> None:
-    """Show the live screen until the run thread ends (and, with `hold`, until the user closes it), then print the summary."""
-    console = Console()
-    keys = Keys()
-    try:
-        with keys, Live(render(st.snapshot(), console), console=console, screen=True, refresh_per_second=10, auto_refresh=False) as live:
-            while th.is_alive() or hold:
-                try:
-                    live.update(render(st.snapshot(), console), refresh=True)
-                    data = keys.read(0.1)
-                    pick = view_pressed(data, len(st.units))
-                    if pick is not False:
-                        st.view = pick
-                    if data and stop_pressed(data, console.size.height):
-                        if th.is_alive() and not st.stop_requested:
-                            st.stop_requested = True
-                            st.log("stop pressed: finishing this round, then writing the report", "yellow")
-                        elif not th.is_alive():
-                            break
-                except KeyboardInterrupt:
-                    if th.is_alive() and not st.stop_requested:
-                        st.stop_requested = True
-                        st.log("stop requested: finishing this round, then writing the report (Ctrl-C again to quit now)", "yellow")
-                        continue
-                    break
-    except KeyboardInterrupt:
-        pass
-    th.join(timeout=5)
-    final_summary(st.snapshot(), console)

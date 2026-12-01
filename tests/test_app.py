@@ -1,0 +1,261 @@
+import asyncio
+import threading
+
+import pytest
+
+import engine
+import providers
+import runner
+from app import DeslopApp, ModelPicker, PromptDialog, RunScreen, SetupScreen
+from providers import Member, ModelInfo
+from runner import Run, Settings
+from state import RunState
+
+SOURCE = 'We leverage robust methods to study the sample.'
+EDITED = 'We use reliable methods to study the sample.'
+
+
+class Scorer:
+    async def score(self, text, shuffle_seed=None):
+        return {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}, 0
+
+    async def faithful(self, original, text):
+        return 1.0, 0
+
+
+class Writer:
+    pricing = engine.Pricing('tokens', 1.0, 2.0)
+
+    def __init__(self, delay=0.0):
+        self.delay = delay
+
+    async def rewrite(self, prompt, temperature):
+        await asyncio.sleep(self.delay)
+        return EDITED, 'Plainer wording.', 0.001
+
+
+def fake_launcher(tmp_path, calls, delay=0.0):
+    def launch(text, settings, out_dir):
+        calls.append((text, settings))
+        st = RunState(cfg={'writers': [m.spec for m in settings.team], 'jev_model': settings.judge, 'budget': settings.budget or None}, source_text=text)
+        result = {}
+
+        def work():
+            cfg = engine.Config(k=1, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=0)
+            result['text'] = asyncio.run(engine.run(cfg, st, Scorer(), {m.spec: Writer(delay) for m in settings.team}, text))
+
+        thread = threading.Thread(target=work, daemon=True)
+        thread.start()
+        return Run(st, thread, result, tmp_path, text)
+
+    return launch
+
+
+@pytest.fixture(autouse=True)
+def keys(monkeypatch, tmp_path):
+    for name in ('GROQ_API_KEY', 'ZAI_API_KEY', 'OLLAMA_CLOUD_API_KEY', 'OLLAMA_API_KEY', 'META_MUSE_API_KEY', 'MODEL_API_KEY'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'placeholder')
+    monkeypatch.setenv('GROQ_API_KEY', 'placeholder')
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'config'))
+    monkeypatch.setattr(providers, 'list_models', lambda pid, refresh=False: LISTINGS[pid])
+
+
+LISTINGS = {
+    'openrouter': [ModelInfo('openrouter', 'deepseek/deepseek-v4-flash', price_in=0.1, price_out=0.2), ModelInfo('openrouter', 'typesafe/jev-1.14')],
+    'groq': [ModelInfo('groq', 'openai/gpt-oss-20b', context=131072, price_in=0.075, price_out=0.3), ModelInfo('groq', 'allam-2-7b')],
+    'zai': [], 'zai-coding': [], 'ollama': [ModelInfo('ollama', 'glm-5.3-flash')], 'meta': [],
+}
+
+
+def drive(scenario, tmp_path, settings=None, text='', delay=0.0, **kw):
+    calls = []
+    app = DeslopApp(settings or Settings(team=[Member('openrouter', 'deepseek/deepseek-v4-flash')]), text, launcher=fake_launcher(tmp_path, calls, delay), **kw)
+
+    async def go():
+        async with app.run_test(size=(150, 48)) as pilot:
+            await pilot.pause()
+            await scenario(app, pilot, calls)
+
+    asyncio.run(go())
+    return app, calls
+
+
+async def settle(pilot, seconds=0.4):
+    await pilot.pause(seconds)
+
+
+def test_setup_screen_lists_the_team_and_every_provider(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        assert isinstance(screen, SetupScreen)
+        assert screen.query_one('#team').row_count == 1
+        status = str(screen.query_one('#provider-status').render())
+        assert 'OpenRouter' in status and 'Groq' in status and 'Meta Model API' in status
+        assert 'META_MUSE_API_KEY' in status  # no key set: it names the variable, never a value
+
+    drive(scenario, tmp_path)
+
+
+def test_picker_adds_marked_models_from_two_providers_and_flags_unpriced_ones(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        await pilot.press('ctrl+n')
+        await settle(pilot)
+        picker = app.screen
+        assert isinstance(picker, ModelPicker)
+        picker.query_one('#provider-list').highlighted = 1  # groq
+        await settle(pilot)
+        table = picker.query_one('#models')
+        assert table.row_count == 2
+        picker.set_focus(table)
+        await pilot.press('space')  # the table is sorted by name: allam-2-7b first, and no price is listed for it anywhere
+        await pilot.press('down', 'space')  # openai/gpt-oss-20b: Groq lists its price
+        await pilot.press('ctrl+s')
+        await settle(pilot)
+        assert app.screen is screen
+        specs = [m.spec for m in screen.team]
+        assert specs == ['openrouter:deepseek/deepseek-v4-flash', 'groq:allam-2-7b', 'groq:openai/gpt-oss-20b']
+        assert screen.team[1].billing == 'unpriced'
+        assert screen.team[2].billing == 'tokens'
+        await pilot.press('ctrl+r')  # a model with no price blocks the run
+        await settle(pilot)
+        assert isinstance(app.screen, SetupScreen)
+        assert 'no known price' in str(screen.query_one('#problems').render())
+
+    drive(scenario, tmp_path)
+
+
+def test_set_price_unblocks_the_run_and_a_run_shows_its_dashboard(tmp_path):
+    team = Settings(team=[Member('groq', 'allam-2-7b')])
+
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        screen.query_one('#team').focus()
+        await pilot.press('p')
+        await settle(pilot)
+        assert isinstance(app.screen, PromptDialog)
+        app.screen.query_one('Input').value = '0.2, 0.4'
+        await pilot.press('enter')
+        await settle(pilot)
+        assert (screen.team[0].price_in, screen.team[0].price_out) == (0.2, 0.4)
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot, 1.5)
+        assert len(calls) == 1 and calls[0][0] == SOURCE
+        assert isinstance(app.screen, RunScreen)
+        assert app.last_run.state.text == EDITED
+        shot = app.export_screenshot()
+        assert 'DESLOPIFY' in shot
+        assert 'allam-2-7b@groq' in shot  # the writer is named with its provider
+        await pilot.press('u')  # use the result as the next input
+        await settle(pilot)
+        assert isinstance(app.screen, SetupScreen)
+        assert app.screen.query_one('#text').text == EDITED
+
+    app, calls = drive(scenario, tmp_path, team)
+    assert runner.load_settings().team[0].price_in == 0.2  # the team and price are remembered, nothing else about the run
+
+
+def test_empty_text_and_empty_team_are_reported_not_started(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        await pilot.press('ctrl+r')
+        await settle(pilot)
+        shown = str(screen.query_one('#problems').render())
+        assert 'no text yet' in shown and 'team is empty' in shown
+        assert not calls
+
+    drive(scenario, tmp_path, Settings(team=[]))
+
+
+def test_auto_start_opens_the_run_at_once(tmp_path):
+    async def scenario(app, pilot, calls):
+        await settle(pilot, 1.0)
+        assert isinstance(app.screen, RunScreen)
+        assert calls[0][0] == SOURCE
+
+    drive(scenario, tmp_path, text=SOURCE, auto_start=True)
+
+
+def test_invalid_number_focuses_the_field_instead_of_starting(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        screen.set_text(SOURCE)
+        screen.query_one('#budget').value = ''
+        screen.query_one('#k').value = '0'
+        await pilot.press('ctrl+r')
+        await settle(pilot)
+        assert not calls and isinstance(app.screen, SetupScreen)
+
+    drive(scenario, tmp_path)
+
+
+def test_the_result_is_delivered_when_the_run_ends_not_when_the_window_closes(tmp_path):
+    delivered = []
+
+    async def scenario(app, pilot, calls):
+        await settle(pilot, 1.5)
+        assert [r.output() for r in delivered] == [EDITED]  # still on the run screen: nothing waited for a key or a clean exit
+        assert isinstance(app.screen, RunScreen)
+
+    drive(scenario, tmp_path, text=SOURCE, auto_start=True, on_finish=delivered.append)
+
+
+def test_deslop_opens_the_app_in_ghostty_unless_already_there_or_told_not_to(tmp_path, monkeypatch):
+    import deslop
+
+    source = tmp_path / 'draft.md'
+    source.write_text(SOURCE)
+    opened = []
+    monkeypatch.setattr(deslop, 'relaunch_in_ghostty', lambda argv: opened.append(argv) or True)
+    monkeypatch.delenv('TERM_PROGRAM', raising=False)
+    monkeypatch.delenv('DESLOP_NO_GHOSTTY', raising=False)
+    assert deslop.main([str(source), '--tui', '--budget', '0.5']) == 0
+    assert opened == [[str(source), '--tui', '--budget', '0.5']]
+    opened.clear()
+    for env, argv in (({'TERM_PROGRAM': 'ghostty'}, ['--tui']), ({}, ['--tui', '--here']), ({'DESLOP_NO_GHOSTTY': '1'}, ['--tui'])):
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        assert deslop.main([str(source), *argv]) == 2  # no terminal under pytest: it tried to open the app here, not in Ghostty
+        for k in env:
+            monkeypatch.delenv(k)
+    assert not opened
+
+
+def test_stop_keys_and_the_limit_fields(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        screen.query_one('#minutes').value = '2.5'
+        screen.query_one('#target').value = '0.85'
+        screen.query_one('#max_iters').value = '9'
+        screen.query_one('#budget').value = ''
+        collected = screen.collect()
+        assert (collected.time_limit, collected.target_grade, collected.max_iters, collected.budget) == (150.0, 0.85, 9, 0.0)
+        screen.query_one('#target').value = '3'
+        assert screen.collect() is None  # out of range: refused, field focused
+        screen.query_one('#target').value = ''
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot, 1.5)
+        assert (calls[0][1].time_limit, calls[0][1].target_grade) == (150.0, None)
+
+    drive(scenario, tmp_path)
+
+
+def test_second_stop_press_stops_now(tmp_path):
+    async def scenario(app, pilot, calls):
+        await settle(pilot, 0.5)
+        run_screen = app.screen
+        assert isinstance(run_screen, RunScreen)
+        run = app.last_run
+        assert run.alive  # the writer takes 30 s
+        await pilot.press('s')
+        assert run.state.stop_requested and not run.state.abort_requested
+        await pilot.press('s')
+        assert run.state.abort_requested
+        await settle(pilot, 2.5)
+        assert not run.alive  # in-flight tries were dropped, so it ended long before 30 s
+        assert 'dropped' in run.state.outcome
+
+    drive(scenario, tmp_path, text=SOURCE, auto_start=True, delay=30)

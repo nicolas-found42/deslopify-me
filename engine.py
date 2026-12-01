@@ -26,9 +26,10 @@ from typing import Callable, Protocol
 
 import spec
 import preservation
+import providers
 import units as units_mod
 from battery import BATTERY, BY_ID, threshold_of
-from state import Cand, RunState, timing_summary
+from state import Cand, RunState, cost_text, timing_summary
 
 CHUNK = 47  # Jev questions per request (lab: 47 is safe)
 SYSTEMONE_BASE = "https://openrouter.ai/api"  # the SDK appends /v1/systemone
@@ -59,6 +60,8 @@ class Config:
     threshold: float | None = None  # None = each parameter's own threshold (battery); a number overrides all of them
     budget: float | None = 1.0  # $ per run (Jev + writers); the run stops before a round once spend reaches it. None = no limit
     max_iters: int | None = None  # round limit; None = none
+    time_limit: float | None = None  # seconds from the start of the run (the input's first scoring included); None = none. Cuts a round in progress.
+    target_grade: float | None = None  # stop, as a success, once the text's grade (the mean over all parameters, 0..1) reaches this; None = none
     tolerance: int = 1  # a unit passes with at most this many required parameters failing. Hand-written plain texts (the corpus clean versions)
     # fail 1.06 of the 26 required parameters on average (0 for half of them, up to 4): demanding 0 asks more than plain human writing delivers
     patience: int = 6  # a unit that does not pass stops after this many rounds without a new best; so does one that passes with a parameter still failing
@@ -110,6 +113,28 @@ def is_required(pid: str, bar=None) -> bool:
 # Errors that say the network or the provider hiccupped, not that a model is broken. Bench run "final": one connection blip hit every text at the
 # same moment, tripped the breaker of both writers and ended three runs after two rounds. These never trip the breaker.
 TRANSIENT = ("RateLimitError", "APIConnectionError", "APITimeoutError", "InternalServerError", "ServiceUnavailableError", "ConnectError", "ReadTimeout", "TimeoutError")
+# Errors that say the account, not the moment, is the problem: a bad key, no balance, a plan without the model. Retrying them only burns rounds.
+# Z.ai reports an empty balance (1113) and a plan without the model (1311) as HTTP 429, which looks transient by class name.
+FATAL_STATUS = (401, 402, 403, 404)
+# Not bare "billing": a Groq rate-limit message links to its billing page and is a pause, not a dead account.
+FATAL_WORDS = ("insufficient balance", "insufficient_quota", "no resource package", "recharge", "billing issue", "billing_not_configured", "subscription plan",
+               "invalid api key", "incorrect api key", "unauthorized", "model_not_found", "does not exist")
+
+
+def classify_error(e: BaseException) -> str:
+    """'fatal' (skip this writer for the rest of the run), 'transient' (try again next round) or 'other' (counts toward the breaker)."""
+    message = str(e).lower()
+    if getattr(e, "status_code", None) in FATAL_STATUS or any(w in message for w in FATAL_WORDS):
+        return "fatal"
+    return "transient" if type(e).__name__ in TRANSIENT else "other"
+
+
+def error_reason(e: BaseException, limit: int = 140) -> str:
+    """The provider's own message when it gave one (safe: an API error body never holds our key), else the exception class."""
+    body = getattr(e, "body", None)
+    inner = body.get("error", body) if isinstance(body, dict) else None
+    text = (inner.get("message") if isinstance(inner, dict) else None) or str(e)
+    return f"{type(e).__name__}: {' '.join(str(text).split())[:limit]}"
 
 
 # --------------------------------------------------------------------------- ports
@@ -153,6 +178,30 @@ def writer_cost(value) -> float:
         return cost
     except (ValueError, TypeError) as e:
         raise CostUnavailable('Writer cost is missing or invalid; stopping') from e
+
+
+@dataclass(frozen=True)
+class Pricing:
+    """How one writer's spend is counted. kind is providers.Member.billing: reported (the provider returns the cost), tokens (tokens x price per
+    million), flat (a plan: $0 a call) or unmetered (the user chose not to count it: $0 a call, shown as unmetered)."""
+
+    kind: str = "reported"
+    price_in: float = 0.0
+    price_out: float = 0.0
+
+    def cost(self, usage) -> float:
+        if self.kind in ("flat", "unmetered"):
+            return 0.0
+        if self.kind == "reported":
+            return writer_cost(getattr(usage, "cost", None))
+
+        def count(name: str) -> int:
+            n = getattr(usage, name, None)
+            if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+                raise CostUnavailable("The provider did not report token usage for a priced model; stopping rather than assuming a free request")
+            return n
+
+        return (count("prompt_tokens") * self.price_in + count("completion_tokens") * self.price_out) / 1e6
 
 
 class JevScorer:
@@ -352,7 +401,8 @@ class ChatGenerator:
     """One writer model behind OpenRouter's chat endpoint, streamed so the time to the first token can be measured.
     Raises on an empty or unparsable reply."""
 
-    def __init__(self, api_key: str, model: str, spec: WriterSpec | None = None, system: str | None = None, profile: str = 'general'):
+    def __init__(self, api_key: str, model: str, spec: WriterSpec | None = None, system: str | None = None, profile: str = 'general', *,
+                 base_url: str = OPENROUTER_CHAT, pricing: Pricing | None = None, adaptive: bool = False):
         from openai import AsyncOpenAI
 
         self.model = model
@@ -360,38 +410,69 @@ class ChatGenerator:
         if profile == 'academic':
             self.system += '\n\nThese academic rules take precedence over general style preferences:\n' + preservation.ACADEMIC_INSTRUCTIONS
         self.spec = spec or WRITER_SPECS.get(model, WriterSpec())
+        self.pricing = pricing or Pricing()
+        # Off OpenRouter, a provider may reject a request field it does not know (reasoning switches, JSON mode, usage reporting). Such a 400 is not
+        # billed: the field is dropped for the rest of the run and the call is repeated. OpenRouter is never degraded: its extra_body carries the
+        # price cap that keeps a writer cheap.
+        self.adaptive = adaptive
+        self.dropped: list[str] = []
         # one slow provider must not hold a round: bench run 1 lost 90 s per round to hung calls, and the SDK retried them twice on top
-        self.client = AsyncOpenAI(api_key=api_key, base_url=OPENROUTER_CHAT, timeout=35, max_retries=0)
+        self.client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=35, max_retries=0)
         self.clock = time.perf_counter
 
-    async def rewrite(self, user_prompt: str, temperature: float) -> Reply:
-        kw = dict(
+    def _request(self, user_prompt: str, temperature: float) -> dict:
+        kw: dict = dict(
             model=self.model,
             messages=[{"role": "system", "content": self.system}, {"role": "user", "content": user_prompt}],
             temperature=temperature,
             max_tokens=self.spec.max_tokens,
             stream=True,
-            stream_options={"include_usage": True},
         )
-        if self.spec.json_mode:
+        if "stream_options" not in self.dropped:
+            kw["stream_options"] = {"include_usage": True}
+        if self.spec.json_mode and "response_format" not in self.dropped:
             kw["response_format"] = {"type": "json_object"}
-        if self.spec.extra_body:
+        if self.spec.extra_body and "extra_body" not in self.dropped:
             kw["extra_body"] = self.spec.extra_body
-        t0 = self.clock()
-        first: float | None = None
-        parts: list[str] = []
-        usage = None
-        stream = await self.client.chat.completions.create(**kw)
-        async for ch in stream:
-            if getattr(ch, "usage", None) is not None:
-                usage = ch.usage
-            for choice in ch.choices or []:
-                delta = choice.delta
-                content = getattr(delta, "content", None)
-                if first is None and (content or getattr(delta, "reasoning", None)):
-                    first = self.clock()
-                if content:
-                    parts.append(content)
+        return kw
+
+    def _degrade(self, e: BaseException, kw: dict) -> bool:
+        """After a rejected request (400/422) drop one optional field that was sent, most specific first. False when nothing is left to drop."""
+        if not self.adaptive or getattr(e, "status_code", None) not in (400, 422):
+            return False
+        message = str(e).lower()
+        order = [f for f in ("extra_body", "response_format", "stream_options") if f in kw]
+        named = [f for f in order if f.replace("_", "") in message.replace("_", "").replace(" ", "")]
+        pick = (named or order or [None])[0]
+        if pick is None:
+            return False
+        self.dropped.append(pick)
+        return True
+
+    async def rewrite(self, user_prompt: str, temperature: float) -> Reply:
+        while True:
+            kw = self._request(user_prompt, temperature)
+            t0 = self.clock()
+            first: float | None = None
+            parts: list[str] = []
+            usage = None
+            try:
+                stream = await self.client.chat.completions.create(**kw)
+                async for ch in stream:
+                    if getattr(ch, "usage", None) is not None:
+                        usage = ch.usage
+                    for choice in ch.choices or []:
+                        delta = choice.delta
+                        content = getattr(delta, "content", None)
+                        if first is None and (content or getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)):
+                            first = self.clock()
+                        if content:
+                            parts.append(content)
+            except Exception as e:
+                if self._degrade(e, kw):
+                    continue
+                raise
+            break
         end = self.clock()
         raw = "".join(parts)
         try:
@@ -402,10 +483,35 @@ class ChatGenerator:
         text = str(d.get("text", "")).strip()
         if not text:
             raise ValueError("empty or unparsable reply")
-        cost = writer_cost(getattr(usage, 'cost', None))
+        cost = self.pricing.cost(usage)
         tokens = getattr(usage, "completion_tokens", None)
         timing = Timing(ttft=(first if first is not None else end) - t0, latency=end - t0, tokens=int(tokens) if tokens else None)
         return Reply((text, str(d.get("change", "")), cost), timing)
+
+
+def writer_spec(member: providers.Member) -> WriterSpec:
+    """How to run a team member. OpenRouter models keep the probed settings in WRITER_SPECS. The others turn reasoning off where the provider has a
+    switch for it (a thinking model spends its token budget before it answers) and get a larger token ceiling in case the switch is ignored."""
+    provider, model = member.provider, member.model
+    if provider == providers.OPENROUTER:
+        return WRITER_SPECS.get(model, WriterSpec())
+    extra = None
+    if provider == "groq":
+        extra = {"reasoning_effort": "low"} if "gpt-oss" in model else {"reasoning_effort": "none"} if "qwen3" in model else None
+    elif provider in ("zai", "zai-coding"):
+        extra = {"thinking": {"type": "disabled"}}
+    elif provider == "ollama":
+        extra = {"reasoning_effort": "low" if "gpt-oss" in model else "none"}
+    return WriterSpec(extra, max_tokens=4000, concurrency=providers.PROVIDERS[provider].concurrency)
+
+
+def make_generator(member: providers.Member, key: str, system: str | None = None, profile: str = "general") -> ChatGenerator:
+    problem = member.problem()
+    if problem:
+        raise ValueError(problem)
+    prov = providers.PROVIDERS[member.provider]
+    pricing = Pricing(member.billing, member.price_in or 0.0, member.price_out or 0.0)
+    return ChatGenerator(key, member.model, writer_spec(member), system, profile, base_url=prov.base_url, pricing=pricing, adaptive=member.provider != providers.OPENROUTER)
 
 
 # --------------------------------------------------------------------------- measuring a rewrite against its source
@@ -528,6 +634,16 @@ def mean(scores: dict[str, float]) -> float:
     return sum(scores.values()) / max(1, len(scores))
 
 
+def grade_of(scores: dict[str, float]) -> float:
+    """The text's grade: the mean over every parameter (0..1), taking each parameter at its weakest unit. It is the number the screen shows as the grade."""
+    return mean(scores) if scores else 0.0
+
+
+def duration_text(seconds: float) -> str:
+    seconds = int(round(seconds))
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m" if seconds >= 3600 else f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+
+
 # --------------------------------------------------------------------------- diversity: slots, archive, breaker
 @dataclass(frozen=True)
 class Slot:
@@ -614,6 +730,12 @@ class Breaker:
             return True
         return False
 
+    def trip(self, model: str) -> bool:
+        """Skip the model for the rest of the run at once (its account, not the moment, is the problem). True if it was not skipped already."""
+        new = model not in self._tripped
+        self._tripped.add(model)
+        return new
+
     def success(self, model: str) -> None:
         self.streak[model] = 0
 
@@ -639,7 +761,7 @@ async def run(cfg: Config, st: RunState, scorer: Scorer, gen: Generator | dict[s
 
 
 def _short(model: str) -> str:
-    return model.split("/")[-1]
+    return providers.short(model)
 
 
 @dataclass
@@ -668,6 +790,9 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         raise TypeError('Academic editing requires a bidirectional semantic audit; no fallback to style-only scoring')
     models = list(gens)
     st.init_models(models)
+    for m, g in gens.items():
+        st.set_billing(m, getattr(getattr(g, "pricing", None), "kind", "reported"))
+    skipped: dict[str, str] = {}  # writer -> why it was skipped for good
     jev_sem, writer_sem = asyncio.Semaphore(cfg.jev_concurrency), asyncio.Semaphore(cfg.writer_concurrency)
     model_sems = {m: asyncio.Semaphore(n) for m, n in cfg.model_concurrency.items()}
     rng = random.Random(cfg.seed)
@@ -805,9 +930,12 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         st.set(status=status, phase=status, outcome=outcome, success=success)
         return assembled()
 
+    def out_of_time() -> bool:
+        return cfg.time_limit is not None and time.time() - st.started >= cfg.time_limit
+
     while True:
-        if st.stop_requested:
-            return finish("stopped", "Stopped by you.")
+        if st.stop_requested or st.abort_requested:
+            return finish("stopped", "Stopped by you (in-flight tries dropped)." if st.abort_requested else "Stopped by you.")
         for isl in islands:
             if not isl.done:
                 await settle(isl)
@@ -817,6 +945,11 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             if ok:
                 return finish("done", f"SUCCESS: {islands[0].why}." if len(islands) == 1 else f"SUCCESS: all {len(islands)} units pass (at most {cfg.tolerance} required parameter failing each, in two scorings).", True)
             return finish("stopped", "STOPPED: " + "; ".join(f"{i.name + ': ' if i.name else ''}{i.why}" for i in islands) + ".")
+        grade = grade_of(st.scores)
+        if cfg.target_grade is not None and grade >= cfg.target_grade:
+            return finish("done", f"SUCCESS: reached the target grade {cfg.target_grade:.2f} (grade {grade:.3f}, round {st.iteration}).", True)
+        if out_of_time():
+            return finish("stopped", f"STOPPED: reached the {duration_text(cfg.time_limit or 0)} time limit.")
         if cfg.budget is not None and st.cost_jev + st.cost_gen >= cfg.budget:
             return finish("stopped", f"STOPPED: reached the ${cfg.budget:.2f} budget (spent ${st.cost_jev + st.cost_gen:.4f}).")
         if cfg.max_iters is not None and st.iteration >= cfg.max_iters:
@@ -830,7 +963,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             continue
         writers = breaker.active(models)
         if not writers:
-            return finish("stopped", "STOPPED: all writers were skipped after repeated errors.")
+            return finish("stopped", "STOPPED: all writers were skipped after repeated errors." + "".join(f" {_short(m)}: {why}." for m, why in skipped.items()))
 
         it = st.iteration + 1
         plan: list[tuple[Island, list[Entry], Slot]] = []
@@ -875,8 +1008,15 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                             raise
                         st.bump(slot.model, "errors")
                         st.count("errors")
-                        c.status, c.reason = "error", f"{type(e).__name__}: {str(e)[:80]}"
-                        if type(e).__name__ in TRANSIENT:  # the provider is throttling or the network blinked, the model is not broken: no breaker
+                        kind = classify_error(e)
+                        c.status, c.reason = "error", error_reason(e, 80)
+                        if kind == "fatal":  # a bad key, an empty balance, a plan without this model: every further call would fail the same way
+                            if breaker.trip(slot.model):
+                                st.trip(slot.model)
+                                skipped[slot.model] = error_reason(e)
+                                st.log(f"  {_short(slot.model)} cannot be used, skipping it for the rest of the run: {skipped[slot.model]}", "red")
+                            return
+                        if kind == "transient":  # the provider is throttling or the network blinked, the model is not broken: no breaker
                             st.count("transient")
                             st.log(f"  try {tag} {type(e).__name__}, will retry in the next round", "dim")
                             return
@@ -968,8 +1108,21 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 st.log(f"  try {tag} error: {c.reason}", "red")
 
         tasks = [asyncio.create_task(work(c, isl, entries, sl)) for c, (isl, entries, sl) in zip(cands, plan)]
+        cut = False
         try:
-            await asyncio.gather(*tasks)
+            pending = set(tasks)
+            while pending:
+                finished, pending = await asyncio.wait(pending, timeout=0.2)
+                for task in finished:
+                    task.result()  # an escaping error (a missing cost, say) ends the run, as before
+                if pending and (st.abort_requested or out_of_time()):
+                    # Stop now, or out of time: drop the tries still in flight. Those already scored below still count toward the best text.
+                    cut = True
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    st.log(f"  {len(pending)} tries dropped: " + ("stopped by you" if st.abort_requested else "out of time"), "yellow")
+                    break
         except BaseException:
             for task in tasks:
                 task.cancel()
@@ -977,7 +1130,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             raise
 
         reached = sum(c.status not in ("error", "skipped", "generating", "queued") for c in cands)
-        if reached == 0:  # nothing got through this round: wait it out, give up after `dead_rounds` in a row
+        if reached == 0 and not cut:  # nothing got through this round: wait it out, give up after `dead_rounds` in a row
             dead += 1
             st.log(f"no writer call got through in round {it} ({dead}/{cfg.dead_rounds})", "yellow")
             if dead >= cfg.dead_rounds:
@@ -1072,7 +1225,7 @@ def write_report(st: RunState, bar: Callable[[str], float]) -> None:
             else:
                 tps = f"{sp['tps']:.1f} tok/s" if sp["tps"] else "n/a"
                 speed = f"{sp['ttft']:.1f} s | {sp['lat']:.1f} s ({sp['lat_max']:.1f} s) | {tps}"
-            lines.append(f"| {m} | {v['tries']} | {v['valid']} | {v['elite']} | {v['wins']} | {v['errors']} | {'yes' if v['tripped'] else 'no'} | ${v['cost']:.4f} | {speed} |")
+            lines.append(f"| {m} | {v['tries']} | {v['valid']} | {v['elite']} | {v['wins']} | {v['errors']} | {'yes' if v['tripped'] else 'no'} | {cost_text(v)} | {speed} |")
     if st.funnel:
         lines += ["", "## Where the tries ended", "", ", ".join(f"{k} {v}" for k, v in st.funnel.items()) + "."]
     if d and (d["added"] or d["dropped"]):

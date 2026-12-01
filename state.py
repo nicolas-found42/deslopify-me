@@ -61,7 +61,8 @@ class RunState:
     source_text: str = ""  # the input, as read
     funnel: dict[str, int] = field(default_factory=dict)  # where tries ended: tries, gates, duplicate, recall, faithful, scored, elite, ...
     logq: deque = field(default_factory=lambda: deque(maxlen=300))
-    stop_requested: bool = False
+    stop_requested: bool = False  # finish the round in progress, then stop
+    abort_requested: bool = False  # stop now: drop the tries in flight (implies stop_requested)
     finished_at: float | None = None
 
     # -- writers (engine thread) -------------------------------------------------
@@ -102,6 +103,11 @@ class RunState:
         with self.lock:
             for m in models:
                 self.model_stats.setdefault(m, dict(tries=0, valid=0, elite=0, wins=0, errors=0, tripped=False, cost=0.0, repaired=0, timed=0, ttft_s=0.0, lat_s=0.0, lat_max=0.0, tok=0, gen_s=0.0))
+
+    def set_billing(self, model: str, kind: str) -> None:
+        with self.lock:
+            if model in self.model_stats:
+                self.model_stats[model]["billing"] = kind
 
     def bump(self, model: str, key: str, n: int = 1) -> None:
         with self.lock:
@@ -145,6 +151,17 @@ class RunState:
     @property
     def elapsed(self) -> float:
         return (self.finished_at or time.time()) - self.started
+
+
+def cost_text(v: dict, digits: int = 4, compact: bool = False) -> str:
+    """One writer's spend as text. A plan has no per-call price and an unmetered model was left out of the count on purpose: neither reads as $0.00.
+    `compact` is for a narrow table column that already says "$": no dollar sign, and "n/a" for a model whose spend is not counted."""
+    kind = v.get("billing", "reported")
+    if kind == "flat":
+        return "plan"
+    if kind == "unmetered":
+        return "n/a" if compact else "not counted"
+    return f"{v['cost']:.{digits}f}" if compact else f"${v['cost']:.{digits}f}"
 
 
 def timing_summary(v: dict) -> dict | None:

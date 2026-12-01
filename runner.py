@@ -1,0 +1,208 @@
+"""Starting a run: everything between "here is a text and a team" and a thread that edits it. The CLI and the TUI both go through `start`.
+
+`Settings` is what the user chooses (team, judge, budget, search limits). The last choices are kept in ~/.config/deslopify-me/settings.json:
+model names, prices and numbers only. No key and no text is ever stored there.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import battery
+import engine
+import providers
+from state import RunState
+
+HERE = Path(__file__).parent
+DEFAULT_JUDGE = "typesafe/jev-1.14"
+JUDGE_KEY = providers.PROVIDERS[providers.OPENROUTER]  # TypeSafe Jev is served through OpenRouter's System One endpoint
+
+
+class StartError(ValueError):
+    """The run cannot start; the message says what to fix and never holds a key."""
+
+
+def default_team() -> list[providers.Member]:
+    return [providers.member_from(w) for w in engine.DEFAULT_WRITERS]
+
+
+@dataclass
+class Settings:
+    team: list[providers.Member] = field(default_factory=default_team)
+    profile: str = "general"
+    judge: str = DEFAULT_JUDGE
+    budget: float = 1.0  # dollars; 0 = no limit
+    k: int = 12
+    patience: int = 6
+    tolerance: int = 1
+    polish: int = 3
+    max_iters: int = 0  # round limit; 0 = none
+    time_limit: float = 0.0  # seconds; 0 = none
+    target_grade: float | None = None  # stop as a success at this grade (0..1); None = none
+    threshold: float | None = None
+    unit_words: int = 220
+    temp: str = "0.2,0.5"
+    allow: str = ""
+    system: str | None = None
+    battery: Path = battery.BATTERY_FILE
+
+    def config(self) -> engine.Config:
+        low, high = (float(x) for x in self.temp.split(","))
+        specs = {m.spec: engine.writer_spec(m) for m in self.team}
+        return engine.Config(profile=self.profile, k=self.k, threshold=self.threshold, budget=self.budget or None, max_iters=self.max_iters or None,
+                             time_limit=self.time_limit or None, target_grade=self.target_grade, patience=self.patience,
+                             polish=self.polish, tolerance=self.tolerance, writers=list(specs), temp_range=(low, high), jev_model=self.judge, unit_words=self.unit_words,
+                             allow=frozenset(w.strip().lower() for w in self.allow.split(",") if w.strip()),
+                             model_concurrency={m: s.concurrency for m, s in specs.items() if s.concurrency})
+
+    def problems(self) -> list[str]:
+        """Everything that stops a run from starting, in the order the user should fix it."""
+        out: list[str] = []
+        if not self.team:
+            out.append("The team is empty: add at least one writer model.")
+        for m in self.team:
+            if m.problem():
+                out.append(m.problem() or "")
+            elif providers.PROVIDERS[m.provider].key() is None:
+                out.append(f"{m.spec}: {providers.PROVIDERS[m.provider].env_hint} is not set.")
+        if JUDGE_KEY.key() is None:
+            out.append(f"The Jev judge needs {JUDGE_KEY.env_hint}, which is not set.")
+        try:
+            low, high = (float(x) for x in self.temp.split(","))
+            if not 0 <= low <= high <= 2:
+                raise ValueError
+        except ValueError:
+            out.append("Temperature must be 'low,high' between 0 and 2, like 0.2,0.5.")
+        if self.profile not in ("general", "academic"):
+            out.append("Profile must be general or academic.")
+        if self.target_grade is not None and not 0 < self.target_grade <= 1:
+            out.append("The target grade must be above 0 and at most 1, like 0.85.")
+        if self.time_limit < 0 or self.max_iters < 0 or self.budget < 0:
+            out.append("Budget, time limit and round limit cannot be negative.")
+        return out
+
+    # -- saved choices --------------------------------------------------------------------------------------------------------
+    def to_dict(self) -> dict:
+        return {"team": [{"provider": m.provider, "model": m.model, "price_in": m.price_in, "price_out": m.price_out, "unmetered": m.unmetered} for m in self.team],
+                "profile": self.profile, "judge": self.judge, "budget": self.budget, "k": self.k, "patience": self.patience, "tolerance": self.tolerance,
+                "polish": self.polish, "max_iters": self.max_iters, "time_limit": self.time_limit, "target_grade": self.target_grade, "threshold": self.threshold, "unit_words": self.unit_words, "temp": self.temp, "allow": self.allow}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Settings":
+        """Tolerant of a hand-edited or older file: a field that is missing or of the wrong type keeps its default."""
+        s = cls()
+        team = []
+        for row in d.get("team", []) if isinstance(d.get("team"), list) else []:
+            if isinstance(row, dict) and row.get("provider") in providers.PROVIDERS and isinstance(row.get("model"), str) and row["model"]:
+                num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None  # noqa: E731
+                team.append(providers.Member(row["provider"], row["model"], num(row.get("price_in")), num(row.get("price_out")), bool(row.get("unmetered"))))
+        if team:
+            s.team = list({m.spec: m for m in team}.values())
+        for name in ("profile", "judge", "temp", "allow"):
+            if isinstance(d.get(name), str):
+                setattr(s, name, d[name])
+        if isinstance(d.get("target_grade"), (int, float)) and not isinstance(d.get("target_grade"), bool) and 0 < d["target_grade"] <= 1:
+            s.target_grade = float(d["target_grade"])
+        for name in ("budget", "threshold", "time_limit"):
+            if isinstance(d.get(name), (int, float)) and not isinstance(d.get(name), bool) and d[name] >= 0:
+                setattr(s, name, float(d[name]))
+        for name in ("k", "patience", "tolerance", "polish", "max_iters", "unit_words"):
+            if isinstance(d.get(name), int) and not isinstance(d.get(name), bool) and d[name] >= 0:
+                setattr(s, name, d[name])
+        if s.profile not in ("general", "academic"):
+            s.profile = "general"
+        return s
+
+
+def parse_duration(text: str) -> float:
+    """'90', '90s', '5m', '1.5h' -> seconds. Raises ValueError."""
+    t = text.strip().lower()
+    unit = {"s": 1, "m": 60, "h": 3600}.get(t[-1:], None)
+    try:
+        seconds = float(t[:-1] if unit else t) * (unit or 1)
+    except ValueError:
+        raise ValueError(f"cannot read {text!r} as a duration; write 90s, 5m or 1h") from None
+    if seconds < 0 or seconds != seconds or seconds == float("inf"):
+        raise ValueError("a time limit cannot be negative")
+    return seconds
+
+
+def prefs_path() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "deslopify-me" / "settings.json"
+
+
+def load_settings() -> Settings:
+    try:
+        data = json.loads(prefs_path().read_text())
+    except (OSError, ValueError):
+        return Settings()
+    return Settings.from_dict(data) if isinstance(data, dict) else Settings()
+
+
+def save_settings(settings: Settings) -> None:
+    try:
+        path = prefs_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings.to_dict(), indent=2))
+    except OSError:
+        pass  # remembering the last team is a convenience; never fail a run over it
+
+
+# --------------------------------------------------------------------------- a run in a thread
+@dataclass
+class Run:
+    state: RunState
+    thread: threading.Thread
+    result: dict
+    out_dir: Path
+    text: str
+
+    @property
+    def alive(self) -> bool:
+        return self.thread.is_alive()
+
+    def output(self) -> str:
+        return self.result.get("text") or self.state.text
+
+
+def start(text: str, settings: Settings, out_dir: Path | None = None) -> Run:
+    """Check the settings, then run the editing loop in a daemon thread. Raises StartError if the run cannot start. Progress is in `run.state`."""
+    problems = settings.problems()
+    if problems:
+        raise StartError(" ".join(problems))
+    if not text.strip():
+        raise StartError("The input is empty.")
+    battery.use(battery.load(settings.battery))
+    cfg = settings.config()
+    out_dir = out_dir or HERE / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "input.txt").write_text(text)
+    members = {m.spec: m for m in settings.team}
+    st = RunState(cfg={"profile": cfg.profile, "writers": cfg.writers, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience,
+                       "threshold": cfg.threshold, "polish": cfg.polish, "max_iters": cfg.max_iters, "time_limit": cfg.time_limit,
+                       "target_grade": cfg.target_grade}, out_dir=out_dir, source_text=text)
+    judge_key = JUDGE_KEY.key() or ""
+    result: dict[str, str] = {}
+
+    def worker() -> None:
+        async def go() -> None:
+            gens: dict[str, engine.Generator] = {spec: engine.make_generator(member, providers.PROVIDERS[member.provider].key() or "", settings.system, cfg.profile)
+                                                 for spec, member in members.items()}
+            async with engine.JevScorer(judge_key, cfg.jev_model, request_dir=out_dir / "requests") as scorer:
+                result["text"] = await engine.run(cfg, st, scorer, gens, text)
+
+        try:
+            asyncio.run(go())
+        except Exception as e:
+            if st.status != "error":
+                st.set(status="error", success=False, outcome=f"ERROR: {type(e).__name__}: {str(e)[:200]}")
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    return Run(st, thread, result, out_dir, text)

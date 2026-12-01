@@ -4,39 +4,49 @@
 Same meaning, same facts, numbers, names, links and structure. Gone: run-ons and chains of "and", comma splices, em dashes, stock AI
 vocabulary, hedges and filler, chatbot phrases, announcing, pep-talk, "not X but Y", generic closing lines.
 
+    zsh -c 'uv run deslop.py'                            # opens the app in Ghostty: build a model team, paste the text, run it
     zsh -c 'uv run deslop.py draft.txt'                  # the result on stdout, the log on stderr
     zsh -c 'uv run deslop.py draft.txt -o clean.txt'
     pbpaste | zsh -c 'uv run deslop.py -' | pbcopy
-    zsh -c 'uv run deslop.py draft.txt --tui'            # live TUI (best in a 150x44+ terminal)
+    zsh -c 'uv run deslop.py draft.txt --tui'            # the app, running this file at once (best in a 150x44+ terminal; --here keeps it in this terminal)
+    zsh -c 'uv run deslop.py draft.txt --writers groq:openai/gpt-oss-20b,ollama:glm-5.3-flash,deepseek/deepseek-v4-flash'
 
-Cheap writer models (DeepSeek V4 Flash, Mistral Nemo) edit; TypeSafe Jev grades every try on the slop battery (`battery_deslop.json`) and
-checks that the meaning is kept. Jev is called only through the TypeSafe Python SDK (`typesafe-sdk`, model `jev-1.13`). The key is
-OPENROUTER_API_KEY from the environment (exported by ~/.zshenv, so run under zsh) and is never printed.
+Cheap writer models edit; TypeSafe Jev grades every try on the slop battery (`battery_deslop.json`) and checks that the meaning is kept. Jev is
+called only through the TypeSafe Python SDK (`typesafe-sdk`, model `typesafe/jev-1.14`) and needs OPENROUTER_API_KEY. Writers can run on OpenRouter,
+Groq, Z.ai (pay-as-you-go or Coding Plan), Ollama Cloud or the Meta Model API: write them `provider:model`, a bare id is an OpenRouter model. Each
+provider's key comes from the environment (exported by ~/.zshenv, so run under zsh) and is never printed.
 Every run writes runs/<timestamp>/{report.md,best.txt,input.txt,history.json,events.jsonl}.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import asyncio
 import os
+import shlex
+import shutil
+import subprocess
 import sys
-import threading
 import time
-from datetime import datetime
 from pathlib import Path
 
 import battery
 import engine
+import providers
+import runner
 import spec
-from state import RunState
+from runner import Settings
 
 HERE = Path(__file__).parent
+DEFAULT_WRITERS = ",".join(engine.DEFAULT_WRITERS)
 
 
 def parse(argv: list[str] | None = None) -> argparse.Namespace:
+    return build_parser().parse_args(argv)
+
+
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("input", nargs="?", default="-", help="text file to deslopify, or - for stdin (default)")
+    ap.add_argument("input", nargs="?", default=None, help="text file to deslopify, or - for stdin; with no input on a terminal the app opens")
     ap.add_argument('--profile', choices=['general', 'academic'], default='general', help='academic: protect scholarly material and require bidirectional semantic review')
     ap.add_argument('--check-against', type=Path, help='offline preservation check; prints JSON without API calls')
     ap.add_argument("-o", "--output", type=Path, help="write the result here instead of stdout")
@@ -45,31 +55,103 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--patience", type=int, default=6, help="a unit stops after this many rounds without a new best (default 6)")
     ap.add_argument("--tolerance", type=int, default=1, help="a unit passes with at most this many required parameters failing (default 1; plain human writing fails 1.1 on average)")
     ap.add_argument("--polish", type=int, default=3, help="once every required parameter passes, keep trying for a higher mean until this many rounds pass without a new best; 0 = stop at the first pass (default 3)")
-    ap.add_argument("--max-iters", type=int, default=0, help="round limit; 0 = none (default)")
+    ap.add_argument("--max-iters", "--max-rounds", dest="max_iters", type=int, default=0, help="stop after this many rounds; 0 = none (default)")
+    ap.add_argument("--time-limit", default=None, metavar="DURATION", help="stop after this long, cutting a round in progress: 90s, 5m, 1h (default: none)")
+    ap.add_argument("--target-grade", type=float, default=None, metavar="GRADE", help="stop, as a success, once the text's grade (the mean over all parameters, 0 to 1) reaches this, like 0.85 (default: none)")
     ap.add_argument("--threshold", type=float, default=None, help="every parameter must reach this; default: each parameter's own threshold from the battery")
     ap.add_argument("--unit-words", type=int, default=220, help="a long text is split into units of about this many words (default 220)")
     ap.add_argument("--temp", default="0.2,0.5", help="writer temperature range for each try, 'low,high' (default 0.2,0.5)")
     ap.add_argument("--allow", default="", help="comma-separated stock words that may stay (for example 'robust,landscape' in a text about statistics or gardening)")
-    ap.add_argument("--writers", default=",".join(engine.DEFAULT_WRITERS), help="comma-separated OpenRouter model ids that write the candidates")
+    ap.add_argument("--writers", default=DEFAULT_WRITERS, help="comma-separated writer models, each `provider:model` (providers: " + ", ".join(providers.PROVIDERS) + "); a bare id is an OpenRouter model")
+    ap.add_argument("--price", action="append", default=[], metavar="SPEC=IN,OUT", help="$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the budget; repeatable")
     ap.add_argument("--system-file", type=Path, help="a writer system prompt to use instead of engine.SYSTEM_PROMPT (compare prompts with bench.py --system-file)")
-    ap.add_argument("--jev-model", default="typesafe/jev-1.14")
+    ap.add_argument("--jev-model", default=runner.DEFAULT_JUDGE)
     ap.add_argument("--battery", type=Path, default=battery.BATTERY_FILE, help="battery json (default battery_deslop.json)")
     ap.add_argument("--out-dir", type=Path, help="where the run files go (default runs/<timestamp>)")
-    ap.add_argument("--tui", action="store_true", help="live TUI instead of a plain log")
+    ap.add_argument("--tui", action="store_true", help="the app instead of a plain log: with a file it runs it at once, with none it opens the setup screen")
     ap.add_argument("--no-hold", action="store_true", help="TUI only: exit when the run ends instead of waiting for a key")
-    return ap.parse_args(argv)
+    ap.add_argument("--here", action="store_true", help="open the app in this terminal instead of a new Ghostty window")
+    ap.add_argument("--copy", action="store_true", help="copy the result to the clipboard when the run ends")
+    return ap
+
+
+GHOSTTY_APPS = (Path("/Applications/Ghostty.app"), Path.home() / "Applications" / "Ghostty.app")
+
+
+def ghostty_app() -> Path | None:
+    return next((a for a in GHOSTTY_APPS if a.exists()), None) if sys.platform == "darwin" else None
+
+
+def relaunch_in_ghostty(argv: list[str]) -> bool:
+    """Open this same command in a new Ghostty window (the app is meant to live there) and report whether that worked. The window runs under zsh, which
+    reads ~/.zshenv for the provider keys, starts in the current directory, and stays open after the app closes so the summary can be read."""
+    app = ghostty_app()
+    if app is None or shutil.which("open") is None:
+        return False
+    command = f"cd {shlex.quote(os.getcwd())} && exec {shlex.join([sys.executable, str(HERE / 'deslop.py'), *argv])}"
+    try:
+        subprocess.Popen(["open", "-n", "-a", str(app), "--args", "--wait-after-command=true", "--window-width=170", "--window-height=50", "-e", "/bin/zsh", "-c", command],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
 
 
 def read_input(path: str) -> str:
     return sys.stdin.read() if path == "-" else Path(path).read_text()
 
 
+def parse_prices(items: list[str]) -> dict[str, tuple[float | None, float | None, bool]]:
+    out = {}
+    for item in items:
+        name, sep, price = item.rpartition("=")
+        if not sep or not name:
+            raise ValueError(f"--price {item!r}: write SPEC=IN,OUT")
+        out[providers.canonical(name)] = providers.parse_price(price)
+    return out
+
+
+def settings_from_args(args: argparse.Namespace, base: Settings, defaults: argparse.Namespace) -> Settings:
+    """`base` with every option the command line set (that is, every option that differs from its default) laid over it."""
+    s = base
+    given = lambda name: getattr(args, name) != getattr(defaults, name)  # noqa: E731
+    if given("writers") or args.price:
+        s.team = providers.resolve_members([w.strip() for w in args.writers.split(",") if w.strip()], parse_prices(args.price))
+    for name, attr in (("profile", "profile"), ("budget", "budget"), ("k", "k"), ("patience", "patience"), ("tolerance", "tolerance"), ("polish", "polish"), ("max_iters", "max_iters"),
+                       ("threshold", "threshold"), ("unit_words", "unit_words"), ("temp", "temp"), ("allow", "allow"), ("jev_model", "judge"), ("battery", "battery"), ("target_grade", "target_grade")):
+        if given(name):
+            setattr(s, attr, getattr(args, name))
+    if given("time_limit"):
+        s.time_limit = runner.parse_duration(args.time_limit)
+    if args.system_file:
+        s.system = args.system_file.read_text()
+    return s
+
+
+def deliver(run: runner.Run, args: argparse.Namespace, done: set[int]) -> bool:
+    """Write the result to -o and/or the clipboard (once per run). True if there was a result to deliver; stdout is left to the caller."""
+    st = run.state
+    out = run.output()
+    if st.status == "error" or not out:
+        return False
+    if id(run) not in done:
+        done.add(id(run))
+        if args.output:
+            args.output.write_text(out)
+        if args.copy:
+            import app
+
+            print("copied to the clipboard" if app.clipboard_write(out) else "no clipboard tool found; result not copied", file=sys.stderr)
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = parse(argv)
+    parser = build_parser()
+    args, defaults = parser.parse_args(argv), parser.parse_args([])
     if args.check_against is not None:
         try:
             original = args.check_against.read_text()
-            candidate = read_input(args.input)
+            candidate = read_input(args.input or "-")
         except OSError as e:
             print(f'Cannot read check input: {e.strerror or type(e).__name__}', file=sys.stderr)
             return 2
@@ -78,56 +160,54 @@ def main(argv: list[str] | None = None) -> int:
                           'semantic_review_required': candidate != original,
                           'scope': 'Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence.'}, indent=2))
         return 1 if problems else 0
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
-        print("OPENROUTER_API_KEY is not set. It is exported from ~/.zshenv, so run this under zsh: zsh -c 'uv run deslop.py FILE'", file=sys.stderr)
-        return 2
+    interactive = args.input is None and sys.stdin.isatty()
+    if (args.tui or interactive) and args.input != "-" and not args.here and os.environ.get("TERM_PROGRAM") != "ghostty" and not os.environ.get("DESLOP_NO_GHOSTTY"):
+        if relaunch_in_ghostty(list(sys.argv[1:] if argv is None else argv)):
+            print("Opened in Ghostty.", file=sys.stderr)
+            return 0
+        print("Ghostty was not found or would not open; using this terminal.", file=sys.stderr)
     if args.input == "-" and sys.stdin.isatty():
-        print("Give a file, or pipe text in: pbpaste | uv run deslop.py -", file=sys.stderr)
+        print("Give a file, or pipe text in: pbpaste | uv run deslop.py -   (or run with no input to open the app)", file=sys.stderr)
         return 2
-    try:
-        text = read_input(args.input)
-    except OSError as e:
-        print(f"Cannot read {args.input}: {e.strerror or e}. Give the path of a text file, or pipe text in with -", file=sys.stderr)
+    if (args.tui or interactive) and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("The app needs a terminal for its keyboard and screen, so it cannot read its text from a pipe or write to one. Give a file, or run it in a terminal.", file=sys.stderr)
         return 2
-    if not text.strip():
-        print("The input is empty.", file=sys.stderr)
-        return 2
-    battery.use(battery.load(args.battery))
-    writers = [w.strip() for w in args.writers.split(",") if w.strip()]
-    cfg = engine.Config(profile=args.profile, k=args.k, threshold=args.threshold, budget=args.budget or None, max_iters=args.max_iters or None, patience=args.patience, polish=args.polish, tolerance=args.tolerance, writers=writers, temp_range=tuple(float(x) for x in args.temp.split(",")),
-                        jev_model=args.jev_model, unit_words=args.unit_words, allow=frozenset(w.strip().lower() for w in args.allow.split(",") if w.strip()),
-                        model_concurrency={m: engine.WRITER_SPECS[m].concurrency for m in writers if m in engine.WRITER_SPECS and engine.WRITER_SPECS[m].concurrency})
-    out_dir = args.out_dir or HERE / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "input.txt").write_text(text)
-    st = RunState(cfg={"profile": cfg.profile, "writers": cfg.writers, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience, "threshold": cfg.threshold},
-                  out_dir=out_dir, source_text=text)
-    system = args.system_file.read_text() if args.system_file else None
-    result: dict[str, str] = {}
-
-    def worker() -> None:
-        async def go() -> None:
-            async with engine.JevScorer(key, cfg.jev_model, request_dir=out_dir / "requests") as scorer:
-                result["text"] = await engine.run(cfg, st, scorer, {m: engine.ChatGenerator(key, m, system=system, profile=cfg.profile) for m in cfg.writers}, text)
-
+    text = ""
+    if not interactive:
         try:
-            asyncio.run(go())
-        except Exception as e:
-            if st.status != 'error':
-                st.set(status='error', success=False, outcome=f'ERROR: {type(e).__name__}: {str(e)[:200]}')
-            print(st.outcome, file=sys.stderr)
+            text = read_input(args.input or "-")
+        except OSError as e:
+            print(f"Cannot read {args.input}: {e.strerror or e}. Give the path of a text file, or pipe text in with -", file=sys.stderr)
+            return 2
+        if not text.strip():
+            print("The input is empty.", file=sys.stderr)
+            return 2
+    try:
+        settings = settings_from_args(args, runner.load_settings() if interactive else Settings(), defaults)
+    except (ValueError, OSError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    delivered: set[int] = set()
+    if args.tui or interactive:
+        import app
 
-    th = threading.Thread(target=worker, daemon=True)
-    th.start()
-    if args.tui:
+        run = app.run_app(settings, text, auto_start=bool(text), out_dir=args.out_dir, hold=not args.no_hold, on_finish=lambda r: deliver(r, args, delivered))
+        if run is None:
+            return 0
         import tui
+        from rich.console import Console
 
-        tui.watch(st, th, hold=not args.no_hold)
+        tui.final_summary(run.state.snapshot(), Console())
     else:
+        try:
+            run = runner.start(text, settings, args.out_dir)
+        except runner.StartError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        st = run.state
         shown = 0
         try:
-            while th.is_alive():
+            while run.alive:
                 snap = st.snapshot()
                 for t, msg, _ in list(snap.logq)[shown:]:  # type: ignore[arg-type]
                     print(f"[{t:5.1f}s] {msg}", file=sys.stderr, flush=True)
@@ -135,23 +215,26 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(0.3)
         except KeyboardInterrupt:
             st.stop_requested = True
-            print("stop requested: finishing this round, then writing the report", file=sys.stderr)
-            th.join(timeout=120)
+            print("stop requested: finishing this round, then writing the report (Ctrl-C again to stop now)", file=sys.stderr)
+            try:
+                run.thread.join(timeout=120)
+            except KeyboardInterrupt:
+                st.abort_requested = True
+                print("stopping now: dropping the tries in flight", file=sys.stderr)
+                run.thread.join(timeout=60)
         for t, msg, _ in list(st.snapshot().logq)[shown:]:  # type: ignore[arg-type]
             print(f"[{t:5.1f}s] {msg}", file=sys.stderr)
-    th.join(timeout=5)
+    run.thread.join(timeout=5)
+    st = run.state
     if st.status == 'error':
         print(st.outcome or 'Editing failed; no output was written.', file=sys.stderr)
         return 1
-    out = result.get("text") or st.text
-    if not out:
+    if not deliver(run, args, delivered):
         print(f"no result: {st.outcome or st.status}", file=sys.stderr)
         return 1
-    if args.output:
-        args.output.write_text(out)
-    else:
-        sys.stdout.write(out)
-    print(f"{st.outcome}\nreport: {out_dir / 'report.md'}  cost: ${st.cost_jev + st.cost_gen:.4f}", file=sys.stderr)
+    if not args.output and not args.copy:
+        sys.stdout.write(run.output())
+    print(f"{st.outcome}\nreport: {run.out_dir / 'report.md'}  cost: ${st.cost_jev + st.cost_gen:.4f}", file=sys.stderr)
     return 0 if st.success else 1
 
 
