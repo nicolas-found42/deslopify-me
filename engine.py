@@ -1211,7 +1211,17 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                          context_hash=key[2], findings=evidence)
                 return evidence
             diagnostic_tasks[key] = asyncio.create_task(collect())
-        return await diagnostic_tasks[key]
+        task = diagnostic_tasks[key]
+        try:
+            return await asyncio.shield(task)  # one try being cancelled must not cancel the diagnosis its siblings share
+        except CostUnavailable:
+            raise
+        except Exception as e:  # diagnosis only guides the writer; scoring still gates acceptance, so try on without it
+            if diagnostic_tasks.get(key) is task:
+                del diagnostic_tasks[key]  # a later try asks again instead of inheriting this failure
+                st.log(f"  span diagnosis failed ({type(e).__name__}); writing without it", "yellow")
+                st.event('diagnostic_error', candidate_hash=key[1], context_hash=key[2], error=error_reason(e, 200))
+            return []
 
     async def fixable_targets(isl: Island, entry: Entry, k: int = 3) -> list[str]:
         """The parent's failing required Jev parameters, ranked by shortfall x Jev's estimate that a small edit fixes them."""

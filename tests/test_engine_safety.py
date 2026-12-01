@@ -277,3 +277,62 @@ def test_custom_writer_system_gets_shared_preservation_contract(monkeypatch):
     assert 'Use clear prose.' in writer.system
     assert 'MANDATORY PRESERVATION CONTRACT' in writer.system
     assert 'degree of certainty' in writer.system
+
+
+class DiagnosisScorer(Scorer):
+    def __init__(self, error):
+        super().__init__()
+        self.diagnose_error = error
+        self.diagnose_calls = 0
+
+    async def diagnose(self, text, failing, **kw):
+        self.diagnose_calls += 1
+        if self.diagnose_error is not None:
+            raise self.diagnose_error
+        return [], 0
+
+
+def diagnosed_run(scorer, source, rewrite):
+    st = RunState(cfg={}, source_text=source)
+    writer = Writer(rewrite)
+    cfg = engine.Config(profile='general', k=3, max_iters=3, repair=False, tolerance=0, polish=0, contrast_share=0, backoff=0.0)
+    result = asyncio.run(engine.run(cfg, st, scorer, writer, source))
+    return result, st, writer
+
+
+def test_failed_span_diagnosis_does_not_block_the_writers():
+    source = 'We leverage robust methods to study the sample.\n'
+    rewrite = 'We use reliable methods to study the sample.\n'
+    scorer = DiagnosisScorer(RuntimeError('transient 503 after SDK retries'))
+    result, st, writer = diagnosed_run(scorer, source, rewrite)
+    assert scorer.diagnose_calls >= 1
+    assert writer.calls > 0
+    assert st.success and result == rewrite
+    assert 'could not be reached' not in st.outcome
+
+
+def test_failed_span_diagnosis_is_retried_rather_than_cached():
+    class Flaky(DiagnosisScorer):
+        async def diagnose(self, text, failing, **kw):
+            self.diagnose_calls += 1
+            if self.diagnose_calls == 1:
+                raise RuntimeError('transient 503 after SDK retries')
+            return [], 0
+
+    source = 'We leverage robust methods to study the sample.\n'
+    scorer = Flaky(None)
+    # The writer keeps the stock word, so the parent keeps failing and later tries ask for diagnosis again.
+    _, st, writer = diagnosed_run(scorer, source, 'We leverage robust methods to study this sample.\n')
+    assert scorer.diagnose_calls >= 2
+    assert writer.calls > 0
+
+
+def test_span_diagnosis_cost_failure_still_stops_the_run():
+    source = 'We leverage robust methods to study the sample.\n'
+    scorer = DiagnosisScorer(engine.CostUnavailable('judge cost unavailable'))
+    st = RunState(cfg={}, source_text=source)
+    cfg = engine.Config(profile='general', k=3, max_iters=3, repair=False, tolerance=0, polish=0, contrast_share=0, backoff=0.0)
+    with pytest.raises(engine.CostUnavailable):
+        asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert not st.success
+    assert st.text == source
