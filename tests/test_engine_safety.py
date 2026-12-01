@@ -1,4 +1,5 @@
 import asyncio
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ class Scorer:
 
     async def score(self, text, shuffle_seed=None):
         self.scored_texts.append(text)
-        return {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}, 0
+        return {p.id: (.2 if 'leverage' in text else .99) for p in engine.BATTERY if p.kind in engine.JEV_KINDS}, 0
 
     async def faithful(self, original, text):
         return 1.0, 0
@@ -54,7 +55,9 @@ def test_safe_edit_can_replace_source():
     result, st, scorer = run(source, rewrite)
     assert result == rewrite
     assert st.success
-    assert scorer.audit_calls == 1
+    assert scorer.audit_calls == 2  # candidate and assembled-document preservation
+    assert st.final_validation['passed']
+    assert st.final_validation['candidate_hash'] == engine.text_hash(rewrite)
 
 
 def test_high_style_and_whole_passage_fidelity_cannot_override_uncertain_claims():
@@ -85,14 +88,16 @@ def test_frozen_document_round_trip_has_no_model_calls():
     source = '\n# Sources\n\nSmith. (2026). *Robust results*.\n\n'
     result, st, scorer = run(source, 'wrong')
     assert result == source
-    assert st.success
+    assert not st.success
+    assert st.outcome_code == 'NO_EDITABLE_CONTENT'
     assert not scorer.scored_texts
 
 
-def test_missing_academic_audit_fails_closed():
+@pytest.mark.parametrize('profile', ['general', 'academic'])
+def test_missing_semantic_audit_fails_closed_in_every_profile(profile):
     st = RunState(cfg={})
     with pytest.raises(TypeError):
-        asyncio.run(engine.run(engine.Config(profile='academic'), st, object(), Writer('x'), 'Source.'))
+        asyncio.run(engine.run(engine.Config(profile=profile), st, object(), Writer('x'), 'Source.'))
     assert st.text == 'Source.'
     assert not st.success
 
@@ -119,6 +124,7 @@ def test_writer_trimming_cannot_merge_paragraph_boundaries():
 
 def test_cli_failure_does_not_overwrite_existing_output(tmp_path, monkeypatch, capsys):
     import deslop
+    import openai
 
     class FailedClient:
         def __init__(self, *args, **kwargs):
@@ -131,6 +137,7 @@ def test_cli_failure_does_not_overwrite_existing_output(tmp_path, monkeypatch, c
             pass
 
     monkeypatch.setenv('OPENROUTER_API_KEY', 'offline-placeholder')
+    monkeypatch.setattr(openai, 'AsyncOpenAI', lambda **kwargs: SimpleNamespace())
     monkeypatch.setattr(engine, 'JevScorer', FailedClient)
     source = tmp_path / 'source.md'
     destination = tmp_path / 'edited.md'
@@ -173,12 +180,100 @@ def test_billing_failure_cancels_other_inflight_candidates():
 def test_sdk_probability_coercion_does_not_approve_malformed_answer():
     class Client:
         async def system_one(self, state, questions):
-            raw = {'answers': {k: {'type': 'noul', 'noul': True} for k in questions}, 'usage': {'cost': 0}}
+            raw = {'model': 'offline', 'answers': {k: {'type': 'noul', 'noul': True} for k in questions}, 'usage': {'cost': 0}}
             return SimpleNamespace(raw_http_response=SimpleNamespace(json=lambda: raw))
 
     scorer = object.__new__(engine.JevScorer)
     scorer.client = Client()
     scorer.request_dir = None
     scorer.request_number = 0
-    audit, cost = asyncio.run(scorer.audit('The sample was measured.', 'The sample was measured.'))
-    assert not audit.accepted
+    with pytest.raises(engine.EvaluationError):
+        asyncio.run(scorer.audit('The sample was measured.', 'The sample was measured.'))
+
+
+@pytest.mark.parametrize('profile', ['general', 'academic'])
+def test_all_profiles_reject_low_fidelity_before_archive_admission(profile):
+    class LowFidelity(Scorer):
+        async def faithful(self, original, text):
+            return .79, 0
+
+    source = 'We leverage robust methods to study the sample.'
+    st = RunState(cfg={}, source_text=source)
+    cfg = engine.Config(profile=profile, k=1, max_iters=1, repair=False, contrast_share=0)
+    output = asyncio.run(engine.run(cfg, st, LowFidelity(), Writer('We use reliable methods to study the sample.'), source))
+    assert output == source
+    assert not st.success
+    assert st.funnel['faithful'] == 1
+
+
+def test_repeat_fidelity_failure_cannot_be_reclassified_as_confirmed():
+    class Unstable(Scorer):
+        calls = 0
+
+        async def faithful(self, original, text):
+            self.calls += 1
+            return (.99 if self.calls == 1 else .79), 0
+
+    source = 'We leverage robust methods to study the sample.'
+    output, st, _ = run(source, 'We use reliable methods to study the sample.', Unstable())
+    assert output == source
+    assert not st.success
+    assert any('repeatability failed' in msg for _, msg, _ in st.logq)
+
+
+def test_failed_final_semantics_returns_original_with_correct_returned_hash():
+    class FinalFailure(Scorer):
+        async def audit(self, original, text):
+            self.audit_calls += 1
+            _, questions = preservation.audit_request(original, text)
+            return preservation.Audit(dict.fromkeys(questions, .99 if self.audit_calls == 1 else .4), tuple(questions)), 0
+
+    source = 'We leverage robust methods to study the sample.'
+    rewrite = 'We use reliable methods to study the sample.'
+    output, st, _ = run(source, rewrite, FinalFailure())
+    assert output == source and not st.success
+    assert st.final_validation['candidate_hash'] == engine.text_hash(source)
+    assert st.final_validation['attempted_candidate_hash'] == engine.text_hash(rewrite)
+    assert not st.final_validation['attempted_validation']['passed']
+
+
+def test_every_parameter_is_rechecked_on_the_whole_multisection_document():
+    class ContextScorer(Scorer):
+        contexts = []
+
+        async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
+            self.contexts.append((text, original, context, stage))
+            scores, cost = await self.score(text, shuffle_seed)
+            if stage == 'final_verification':
+                scores['padding'] = .79  # cross-unit repetition is not visible to a unit-only check
+            return scores, cost
+
+    class ContextWriter:
+        async def rewrite(self, prompt, temperature):
+            current = re.search(r'CURRENT TEXT:\n(.*?)\nCURRENT LENGTH:', prompt, re.S)[1]
+            return current.replace('leverage robust', 'use reliable'), 'Simplified wording.', 0
+
+    source = '\n\n'.join(f'We leverage robust methods to study the {ordinal} sample before comparing the results with the expected range.'
+                          for ordinal in ('first', 'second', 'third'))
+    st = RunState(cfg={}, source_text=source)
+    scorer = ContextScorer()
+    cfg = engine.Config(k=1, max_iters=1, unit_words=20, repair=False, contrast_share=0)
+    output = asyncio.run(engine.run(cfg, st, scorer, ContextWriter(), source))
+    assert st.n_units >= 3
+    final = [entry for entry in scorer.contexts if entry[3] == 'final_verification']
+    assert len(final) == 1
+    assert final[0][0] == source.replace('leverage robust', 'use reliable')
+    assert final[0][1] == source and final[0][2]['scope'] == 'document'
+    assert not st.success and st.outcome_code == 'FAIL'
+    assert st.scores['padding'] == .79
+    assert output == final[0][0]  # meaning-preserving provisional edit, explicitly not certified
+
+
+def test_custom_writer_system_gets_shared_preservation_contract(monkeypatch):
+    import openai
+
+    monkeypatch.setattr(openai, 'AsyncOpenAI', lambda **kwargs: SimpleNamespace())
+    writer = engine.ChatGenerator('offline', 'offline', system='Use clear prose.', profile='general')
+    assert 'Use clear prose.' in writer.system
+    assert 'MANDATORY PRESERVATION CONTRACT' in writer.system
+    assert 'degree of certainty' in writer.system

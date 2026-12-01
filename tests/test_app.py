@@ -4,6 +4,7 @@ import threading
 import pytest
 
 import engine
+import preservation
 import providers
 import runner
 from app import DeslopApp, ModelPicker, PromptDialog, RunScreen, SetupScreen
@@ -17,10 +18,16 @@ EDITED = 'We use reliable methods to study the sample.'
 
 class Scorer:
     async def score(self, text, shuffle_seed=None):
-        return {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}, 0
+        scores = {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
+        scores['lex_stock'] = .2 if 'leverage' in text else .99
+        return scores, 0
 
     async def faithful(self, original, text):
         return 1.0, 0
+
+    async def audit(self, original, text):
+        _, questions = preservation.audit_request(original, text)
+        return preservation.Audit({key: .99 for key in questions}, tuple(questions)), 0
 
 
 class Writer:

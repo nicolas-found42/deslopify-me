@@ -8,8 +8,13 @@ import os
 import random
 import re
 import statistics
+import math
+import importlib.metadata
 from datetime import datetime
 from pathlib import Path
+
+import battery
+from evaluation import EvaluationError, answer_record, question_batches
 
 HERE = Path(__file__).parent
 SYSTEMONE_BASE = "https://openrouter.ai/api"
@@ -50,15 +55,29 @@ def best_cut(pos: list[float], neg: list[float]) -> tuple[float, float]:
 
 # --------------------------------------------------------------------------- Jev access
 class Lab:
-    def __init__(self, concurrency: int = 12, model: str = "jev-1.13"):
-        from typesafe_sdk import AsyncTypeSafeClient
+    def __init__(self, concurrency: int = 12, model: str = battery.DEFAULT_JUDGE):
+        from typesafe_sdk import AsyncTypeSafeClient, RetryPolicy
 
-        self.client = AsyncTypeSafeClient(api_key=os.environ["OPENROUTER_API_KEY"], base_url=SYSTEMONE_BASE, model=model)
+        self.client = AsyncTypeSafeClient(
+            api_key=os.environ["OPENROUTER_API_KEY"], base_url=SYSTEMONE_BASE, model=model,
+            retry=RetryPolicy(max_retries=2, timeout=20.0, backoff_max=3.0),
+        )
+        self.model = model
         self.sem = asyncio.Semaphore(concurrency)
         self.cost = 0.0
         self.calls = 0
         self.errors: list[str] = []
         self.rng = random.Random(3)
+        self.records: list[dict] = []
+
+    def metadata(self):
+        return {
+            "model": self.model, "sdk_version": importlib.metadata.version("typesafe-sdk"),
+            "prompt_version": "2.0", "rubric_hash": battery.rubric_hash(),
+            "manifest_hash": battery.manifest_hash(), "normalizer_version": "2.0",
+            "segmenter_version": "2.0", "label_source": "synthetic_diagnostic",
+            "calibration_status": "diagnostic_only",
+        }
 
     async def __aenter__(self):
         await self.client.__aenter__()
@@ -67,30 +86,46 @@ class Lab:
     async def __aexit__(self, *a):
         await self.client.__aexit__(*a)
 
-    async def ask(self, state, questions: dict) -> dict[str, float]:
-        """One system_one request: key -> noul probability, or the raw score for Score questions (the caller normalises)."""
-        for i in range(5):
-            try:
-                async with self.sem:
-                    r = await self.client.system_one(state, questions)
-                try:
-                    self.cost += float(r.raw_http_response.json()["usage"]["cost"])
-                except Exception:
-                    pass
-                self.calls += 1
-                out = {k: float(v.noul) for k, v in r.nouls.items()}
-                out.update({k: float(v.score) for k, v in r.scores.items()})
-                return out
-            except Exception as e:  # rate limits, timeouts
-                if i == 4:
-                    self.errors.append(f"{type(e).__name__}: {str(e)[:100]}")
-                    return {}
-                await asyncio.sleep(1.5 * (i + 1) + self.rng.random())
-        return {}
+    async def ask(self, state, questions: dict, *, acceptable_levels: dict | None = None) -> dict[str, float]:
+        """One bounded SDK call. Invalid or missing evidence aborts the experiment.
 
-    async def ask_many(self, state, questions: dict, chunk: int = 40) -> dict[str, float]:
+        Explicit acceptable_levels returns probability mass, as production does.
+        Legacy research-only Score questions without it retain their raw expected
+        level, with the full distribution logged and validated. Neither is a pass.
+        """
+        async with self.sem:
+            result = await self.client.system_one(state, questions)
+        self.calls += 1
+        raw = result.raw_http_response.json()
+        if not isinstance(raw, dict) or not isinstance(raw.get("answers"), dict) or set(raw["answers"]) != set(questions):
+            raise EvaluationError("Laboratory response omitted or added question IDs")
+        if raw.get("model", "").removeprefix("typesafe/") != self.model.removeprefix("typesafe/"):
+            raise EvaluationError("Laboratory response model differs from the pinned request")
+        cost = raw.get("usage", {}).get("cost")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+            raise EvaluationError("Laboratory response has no valid reported cost")
+        self.cost += cost
+        self.records.append({"state": state, "questions": {k: q.model_dump() for k, q in questions.items()}, "response": raw})
+        out = {}
+        for key, question in questions.items():
+            data = question.model_dump()
+            is_score = data["type"] == "score"
+            levels = tuple(data.get("criteria", ())) if is_score else ()
+            accepted = (acceptable_levels or {}).get(key)
+            record = answer_record(
+                key, raw["answers"][key], kind="score" if is_score else "jev",
+                levels=levels, acceptable_levels=tuple(accepted) if accepted is not None else (0,) if is_score else (),
+                context=state, stage="synthetic_diagnostic", model=raw["model"],
+            )
+            out[key] = record.score if not is_score or accepted is not None else record.expected_level
+        return out
+
+    async def ask_many(self, state, questions: dict, chunk: int = 40, *, acceptable_levels: dict | None = None) -> dict[str, float]:
         keys = list(questions)
-        parts = await asyncio.gather(*(self.ask(state, {k: questions[k] for k in keys[i : i + chunk]}) for i in range(0, len(keys), chunk)))
+        batches = []
+        for i in range(0, len(keys), chunk):
+            batches.extend(question_batches(state, {k: questions[k] for k in keys[i:i + chunk]}))
+        parts = await asyncio.gather(*(self.ask(state, part, acceptable_levels=acceptable_levels) for part in batches))
         return {k: v for p in parts for k, v in p.items()}
 
 

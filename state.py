@@ -37,6 +37,10 @@ class RunState:
     phase: str = "starting"
     outcome: str = ""
     success: bool = False
+    outcome_code: str = "INCOMPLETE"
+    evaluation: dict = field(default_factory=dict)
+    evaluation_metadata: dict = field(default_factory=dict)
+    final_validation: dict = field(default_factory=dict)
     iteration: int = 0
     text: str = ""
     change: str = ""
@@ -139,6 +143,9 @@ class RunState:
             snap.prev_scores = dict(self.prev_scores)
             snap.baseline = dict(self.baseline)
             snap.best_seen = dict(self.best_seen)
+            snap.evaluation = copy.deepcopy(self.evaluation)
+            snap.evaluation_metadata = copy.deepcopy(self.evaluation_metadata)
+            snap.final_validation = copy.deepcopy(self.final_validation)
             snap.cands = [copy.copy(c) for c in self.cands]
             snap.model_stats = {m: dict(v) for m, v in self.model_stats.items()}
             snap.archive = [dict(a) for a in self.archive]

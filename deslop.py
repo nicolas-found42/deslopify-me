@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deslopify: take any text and return the same text without AI-slop patterns.
+"""Deslopify: edit formulaic prose while preserving its meaning.
 
-Same meaning, same facts, numbers, names, links and structure. Gone: run-ons and chains of "and", comma splices, em dashes, stock AI
-vocabulary, hedges and filler, chatbot phrases, announcing, pep-talk, "not X but Y", generic closing lines.
+All 28 contextual criteria are mandatory. Every criterion must clear its own floor,
+and preservation plus final document validation must pass before success is reported.
 
     zsh -c 'uv run deslop.py'                            # opens the app in Ghostty: build a model team, paste the text, run it
     zsh -c 'uv run deslop.py draft.txt'                  # the result on stdout, the log on stderr
@@ -12,10 +12,10 @@ vocabulary, hedges and filler, chatbot phrases, announcing, pep-talk, "not X but
     zsh -c 'uv run deslop.py draft.txt --writers groq:openai/gpt-oss-20b,ollama:glm-5.3-flash,deepseek/deepseek-v4-flash'
 
 Cheap writer models edit; TypeSafe Jev grades every try on the slop battery (`battery_deslop.json`) and checks that the meaning is kept. Jev is
-called only through the TypeSafe Python SDK (`typesafe-sdk`, model `typesafe/jev-1.14`) and needs OPENROUTER_API_KEY. Writers can run on OpenRouter,
+called only through the TypeSafe Python SDK (`typesafe-sdk`, pinned model `typesafe/jev-1.14-20261014`) and needs OPENROUTER_API_KEY. Writers can run on OpenRouter,
 Groq, Z.ai (pay-as-you-go or Coding Plan), Ollama Cloud or the Meta Model API: write them `provider:model`, a bare id is an OpenRouter model. Each
 provider's key comes from the environment (exported by ~/.zshenv, so run under zsh) and is never printed.
-Every run writes runs/<timestamp>/{report.md,best.txt,input.txt,history.json,events.jsonl}.
+Every run writes runs/<timestamp>/{report.md,best.txt,input.txt,history.json,events.jsonl,evaluation.json}.
 """
 from __future__ import annotations
 
@@ -47,21 +47,22 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", nargs="?", default=None, help="text file to deslopify, or - for stdin; with no input on a terminal the app opens")
-    ap.add_argument('--profile', choices=['general', 'academic'], default='general', help='academic: protect scholarly material and require bidirectional semantic review')
+    ap.add_argument('--profile', choices=['general', 'academic'], default='general', help='choose the writing context; both profiles require all parameters and bidirectional semantic review')
+    ap.add_argument('--audience', default='source', help='intended reader, such as "statistics researchers"; default preserves the source audience')
     ap.add_argument('--check-against', type=Path, help='offline preservation check; prints JSON without API calls')
     ap.add_argument("-o", "--output", type=Path, help="write the result here instead of stdout")
     ap.add_argument("--budget", type=float, default=1.0, help="stop once Jev + writer spend reaches this many dollars; 0 = no limit (default 1.00)")
     ap.add_argument("--k", type=int, default=12, help="tries per round for each unit still searching, spread over the writers (default 12)")
     ap.add_argument("--patience", type=int, default=6, help="a unit stops after this many rounds without a new best (default 6)")
-    ap.add_argument("--tolerance", type=int, default=1, help="a unit passes with at most this many required parameters failing (default 1; plain human writing fails 1.1 on average)")
-    ap.add_argument("--polish", type=int, default=3, help="once every required parameter passes, keep trying for a higher mean until this many rounds pass without a new best; 0 = stop at the first pass (default 3)")
+    ap.add_argument("--tolerance", type=int, default=0, help="compatibility option; only 0 is valid because every parameter is mandatory")
+    ap.add_argument("--polish", type=int, default=0, help="optional extra search after all floors pass; stop after this many rounds without improvement (default 0)")
     ap.add_argument("--max-iters", "--max-rounds", dest="max_iters", type=int, default=0, help="stop after this many rounds; 0 = none (default)")
     ap.add_argument("--time-limit", default=None, metavar="DURATION", help="stop after this long, cutting a round in progress: 90s, 5m, 1h (default: none)")
-    ap.add_argument("--target-grade", type=float, default=None, metavar="GRADE", help="stop, as a success, once the text's grade (the mean over all parameters, 0 to 1) reaches this, like 0.85 (default: none)")
-    ap.add_argument("--threshold", type=float, default=None, help="every parameter must reach this; default: each parameter's own threshold from the battery")
+    ap.add_argument("--target-grade", type=float, default=None, metavar="MEAN", help="optional diagnostic mean target for polishing; cannot bypass any floor or final validation (default: none)")
+    ap.add_argument("--threshold", type=float, default=None, help="removed override: supplying it is an error; edit versioned per-parameter floors in the battery")
     ap.add_argument("--unit-words", type=int, default=220, help="a long text is split into units of about this many words (default 220)")
     ap.add_argument("--temp", default="0.2,0.5", help="writer temperature range for each try, 'low,high' (default 0.2,0.5)")
-    ap.add_argument("--allow", default="", help="comma-separated stock words that may stay (for example 'robust,landscape' in a text about statistics or gardening)")
+    ap.add_argument("--allow", default="", help="comma-separated terms allowed in context; shared by localization, judging and writer feedback (for example 'robust,landscape')")
     ap.add_argument("--writers", default=DEFAULT_WRITERS, help="comma-separated writer models, each `provider:model` (providers: " + ", ".join(providers.PROVIDERS) + "); a bare id is an OpenRouter model")
     ap.add_argument("--price", action="append", default=[], metavar="SPEC=IN,OUT", help="$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the budget; repeatable")
     ap.add_argument("--system-file", type=Path, help="a writer system prompt to use instead of engine.SYSTEM_PROMPT (compare prompts with bench.py --system-file)")
@@ -117,7 +118,7 @@ def settings_from_args(args: argparse.Namespace, base: Settings, defaults: argpa
     given = lambda name: getattr(args, name) != getattr(defaults, name)  # noqa: E731
     if given("writers") or args.price:
         s.team = providers.resolve_members([w.strip() for w in args.writers.split(",") if w.strip()], parse_prices(args.price))
-    for name, attr in (("profile", "profile"), ("budget", "budget"), ("k", "k"), ("patience", "patience"), ("tolerance", "tolerance"), ("polish", "polish"), ("max_iters", "max_iters"),
+    for name, attr in (("profile", "profile"), ("audience", "audience"), ("budget", "budget"), ("k", "k"), ("patience", "patience"), ("tolerance", "tolerance"), ("polish", "polish"), ("max_iters", "max_iters"),
                        ("threshold", "threshold"), ("unit_words", "unit_words"), ("temp", "temp"), ("allow", "allow"), ("jev_model", "judge"), ("battery", "battery"), ("target_grade", "target_grade")):
         if given(name):
             setattr(s, attr, getattr(args, name))
@@ -131,8 +132,10 @@ def settings_from_args(args: argparse.Namespace, base: Settings, defaults: argpa
 def deliver(run: runner.Run, args: argparse.Namespace, done: set[int]) -> bool:
     """Write the result to -o and/or the clipboard (once per run). True if there was a result to deliver; stdout is left to the caller."""
     st = run.state
+    if run.alive or st.status not in {"done", "stopped"}:
+        return False
     out = run.output()
-    if st.status == "error" or not out:
+    if not out:
         return False
     if id(run) not in done:
         done.add(id(run))

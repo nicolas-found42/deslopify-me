@@ -2,7 +2,11 @@
 
 Edit formulaic prose while preserving what it says. Writer models propose edits; TypeSafe Jev supplies typed judgments; code decides which candidates can replace the source.
 
-For academic papers, use `--profile academic`. It protects quotations, citations, references, tables, and numeric occurrences, then requires independent meaning checks before accepting a rewrite. It does not verify the truth of the original paper or determine its authorship.
+**All 28 parameters are mandatory in both profiles.** A result passes only when every parameter clears its own explicit floor, all preservation checks pass, and the exact assembled output completes final validation. A high mean cannot compensate for a failed or missing parameter.
+
+For academic papers, use `--profile academic` to give the judge and writers scholarly context. Both profiles protect quotations, citations, references, tables, and numeric occurrences and require bidirectional meaning review. The tool does not verify the truth of the source or determine its authorship.
+
+The current floors are **provisional policy choices**, not empirically validated guarantees. Each battery entry records its rubric, scope, floor origin and calibration status. The calibration workflow below is how those floors acquire independent evidence.
 
 ## Run
 
@@ -22,7 +26,7 @@ uv run deslop.py paper.md --profile academic --tui # the app, running this file 
 - **Team** (left): `a`/ctrl+n adds a writer, `p` sets a price, `d` removes, `t`/ctrl+t sends each writer one tiny request and shows which work (and why not). The picker lists each provider's live models with context and $/M prices, filters as you type, sorts by clicking a column, and adds several at once (space marks, enter adds). Any model can be added again, even one already on the team: each row is a writer, so A twice and B once means A makes 2 of every 3 tries. `d` removes the selected row. The CLI does the same with a repeated writer: `--writers a,a,b`.
 - **Text** (right): type, paste (your terminal's paste works), load a file (ctrl+o), or paste the clipboard. **Options**: profile, judge model, budget, tries per round, words that may stay, and more under “More options”.
 - **Start** with ctrl+r. The run screen is the live dashboard: `s` or `q` stops after the round (press again, or `x`, to stop now), digits switch units, then `c` copies the result, `w` saves it, `u` uses it as the next input, `b` goes back. The result is also in `runs/<timestamp>/best.txt` and is delivered to `-o`/`--copy` the moment the run ends, so closing the window afterwards loses nothing.
-- The last team and options are remembered in `~/.config/deslopify-me/settings.json`: model names, prices and numbers only, never a key or a text.
+- The last team, writing preferences and search limits are remembered in `~/.config/deslopify-me/settings.json`, never a key or an input document.
 
 ### Providers
 
@@ -45,7 +49,7 @@ The budget counts what it can measure. A model with no known per-token price (`-
 
 A writer whose account cannot serve it (a bad key, an empty balance, a plan without that model, HTTP 401/402/403/404, Z.ai's balance and plan errors) is skipped at once with the provider's own message in the log and the report, and the run continues on the others. Rate limits and network errors only delay a round. Providers other than OpenRouter get reasoning switched off where they have a switch for it, and drop a request field they reject (once, remembered for the run). OpenRouter requests are never altered, because their price cap rides in the same field.
 
-The TypeSafe SDK points to OpenRouter and defaults to the tested `typesafe/jev-1.14` model. `--jev-model` (or the judge menu in the app) chooses another compatible model. The writer defaults remain DeepSeek V4 Flash and Mistral Nemo with provider price filters. Availability can change.
+The TypeSafe SDK points to OpenRouter and pins the default judge to `typesafe/jev-1.14-20261014`. Runtime and laboratory code share that default. `--jev-model` (or the judge menu in the app) chooses another compatible model; changing the judge does not carry an old calibration over to the new configuration. The writer defaults remain DeepSeek V4 Flash and Mistral Nemo with provider price filters. Availability can change.
 
 Input writing leaves the computer for the configured judge and writer providers. Run reports and request logs also contain the writing. The program does not automatically redact names in user inputs.
 
@@ -63,13 +67,13 @@ This prints JSON and exits 1 if deterministic preservation checks fail, 0 if the
 - Freeze identified reference sections and standalone protected blocks. Keep them outside style scoring and copy them directly into the result.
 - Preserve editable numeric occurrences in order, including repeated values, signs, currency, percentages, decimals, and exponents. Reject missing detected names and new detected names.
 - Ask separate typed questions about each original sentence, each revised sentence, and each citation occurrence. Check omitted assertions, unsupported additions, changed relationships or qualifications, and citation reassignment.
-- Accept a candidate only when every required meaning judgment reaches 0.85. Uncertain, missing, invalid, and failed judgments do not become approval; the source remains available.
-- Keep sentence-length, punctuation, conjunction, and hedge scores advisory. Necessary uncertainty and technical terms may stay.
-- Preserve unit separators and check the assembled document before returning it.
+- Accept a candidate only when every meaning judgment reaches its floor and the overall fidelity parameter passes. Uncertain, missing, invalid, and failed judgments do not become approval; the source remains available.
+- Keep every style parameter mandatory. Contextual rubrics allow necessary uncertainty, technical terms, genuine contrasts, legitimate lists and purposeful punctuation. Deterministic signals identify possible defects rather than declaring every occurrence wrong.
+- Preserve unit separators, then assess the complete assembled document for style and meaning before returning a passing result.
 
 The exact recognizer covers common Markdown and citation forms. It is not a complete Markdown, APA, or document-format parser. Numerical string checks do not bind every number to its entity, measure, unit, or time period; the semantic checks address those relationships but are fallible. Review consequential academic edits. See [academic-safety.md](docs/academic-safety.md) for the policy and its limits.
 
-`--profile general` is the default for compatibility. It retains stricter style scoring while using the same exact-span and numeric safeguards. The additional sentence and citation meaning audit is mandatory in academic mode.
+`--profile general` is the default. It has the same mandatory parameter coverage and bidirectional semantic admission checks as academic mode; the profile changes the writing context, never which rules may be skipped.
 
 ## Results and stopping
 
@@ -77,27 +81,51 @@ A normal CLI run writes under `runs/<timestamp>/`:
 
 - `input.txt`: the original input.
 - `best.txt` and `report.md`: the best checked candidate and run outcome when scoring occurred.
-- `history.json` and `events.jsonl`: scores, candidates, rejected attempts, and semantic audit judgments.
+- `history.json` and `events.jsonl`: scores, candidates, rejected attempts and typed evidence.
+- `evaluation.json`: the returned-text evaluation, final verification and scoring-policy metadata.
 - `requests/`: credential-free TypeSafe request and response payloads.
 
-A run ends at the first of these. Every one is optional except the style criterion, and each works the same in the app (under “Stop the run when…”) and on the command line:
+A passing result and a search limit are different outcomes:
 
 | ends the run | app | CLI | outcome |
 |---|---|---|---|
-| every unit passes its style criterion in two scorings, or stops improving | always on | `--tolerance`, `--patience`, `--polish` | success, or stopped |
-| the **grade** reaches a target | `grade ≥` | `--target-grade 0.85` | success |
+| all mandatory floors, preservation and final document validation pass | always on | mandatory | `PASS` |
+| no further improvement | patience | `--patience 6` | stopped unless final validation passes |
 | a **time limit** passes (a round in progress is cut) | `minutes` | `--time-limit 90s` / `5m` / `1h` | stopped |
 | a **round limit** | `rounds` | `--max-rounds 5` (alias `--max-iters`) | stopped |
 | spend reaches a **budget** | `budget $` | `--budget 0.50` | stopped |
 | you stop it | `s` after the round, `x` or `s` twice now | Ctrl-C after the round, twice now | stopped |
 
-The grade is the mean over all 28 parameters on a 0 to 1 scale, each taken at the weakest unit of a long text; it is the number the header shows next to the target. It is one scoring, not the two-scoring confirmation the style criterion uses, and the meaning gate and exact-span checks still apply to every candidate, so a high grade cannot come from deleting content. A target the input already meets ends the run before any edit. A limit of 0 (or a blank field) is off.
+The displayed mean is diagnostic. It is not a percentage of writing quality and has no authority to approve a result. `--target-grade` is retained only as an optional polishing aim after all mandatory floors pass. `--polish` defaults to 0 to avoid unnecessary rewrites. Repeating a judgment checks stability; shuffling question order does not make it an independent judge. The separate final assessment evaluates the complete returned document and is bound to its SHA-256 hash.
 
-Stopping after the round lets the tries in flight finish and count. Stop now, and the time limit, drop the tries still in flight (they are discarded, not billed again) but keep every try already scored, then write the report and the best text so far. Exit 0 means the style completion criterion or the target grade was met; 1 means a stopped or failed run. A stopped run can still write its best checked candidate, so read the outcome. A runtime error does not overwrite the requested output. Unknown or invalid provider costs stop editing rather than silently counting as zero.
+Every score must be present, finite, within its valid range and of the expected response type. For the ordinal `plain` rubric, acceptance uses the probability assigned to acceptable levels, not the normalized expected level. Missing answers and uncertainty block approval. A document containing only protected material is returned unchanged with `NO_EDITABLE_CONTENT`, not a fabricated 28/28 pass.
+
+Stopping after the round lets the tries in flight finish and count. Stop now, and the time limit, drop the tries still in flight but keep safely admitted candidates. Exit 0 means the full acceptance contract passed; 1 means it did not, including incomplete and protected-only inputs. A stopped run can write a preserved candidate or the original while returning nonzero. A candidate that failed semantic admission cannot become the fallback. A runtime error does not overwrite the requested output. Unknown or invalid provider costs stop editing rather than silently counting as zero.
 
 `--budget` is a stopping target, not a provider-enforced cap. The loop checks accumulated cost between rounds, so current and concurrent requests can overshoot it. `--max-rounds`, `--time-limit`, `--k`, and a smaller number of writers bound experimentation further. Zero budget retains the historical meaning of no limit.
 
-Other options include `--allow`, `--threshold`, `--tolerance`, `--patience`, `--polish`, `--unit-words`, and `--system-file`. A custom system prompt still receives the academic preservation instructions when that profile is selected. Style tolerance never waives the semantic admission checks.
+Other options include `--allow`, `--audience`, `--patience`, `--polish`, `--unit-words`, and `--system-file`. Allowed terms are shared by candidate detection, judgment context and writer feedback. `--audience "statistics researchers"`, for example, supplies the intended reader; the default `source` preserves the source's implied audience. A custom system prompt still receives preservation instructions. `--tolerance` accepts only 0, and supplying `--threshold` is an error. Change explicit floors through a versioned battery; a custom battery must retain every mandatory ID. Existing saved tolerance and global-threshold overrides are migrated to the strict policy.
+
+See [acceptance-policy.md](docs/acceptance-policy.md) for the full acceptance contract and [research-and-policy.md](docs/research-and-policy.md) for the design rationale and primary sources.
+
+## Calibrating floors
+
+Use separately labeled document families for rubric development, threshold calibration and a frozen final evaluation. All variants of an original must stay in one split. Each record needs labels and scores for all 28 parameters, provenance, genre/length information and the scoring configuration fingerprint. Select explicit false-acceptance and false-rejection targets before inspecting test results.
+
+```sh
+uv run python calibration.py labeled-evaluations.jsonl --out calibration-report.json --max-false-accept 0.05 --max-false-reject 0.10
+uv run python make_battery.py --calibration calibration-report.json
+```
+
+These example risk targets are policy inputs, not universal recommendations. The report includes per-rule error rates and intervals, reliability diagnostics and full-document conjunction results. Thresholds are selected on the calibration split; the frozen test split cannot tune them. AUC cannot remove a requirement or make it advisory. Insufficient evidence leaves calibration pending and cannot generate a validated battery.
+
+To exercise the reporting code without APIs or human data:
+
+```sh
+uv run python calibration.py tests/fixtures/calibration-diagnostic.jsonl --out /tmp/deslop-calibration-diagnostic.json --max-false-accept 0.05 --max-false-reject 0.10 --diagnostic
+```
+
+The checked-in fixtures are synthetic diagnostics with illustrative scores. They test the workflow and cannot establish model accuracy, certify floors or replace human-reviewed evaluation. See [calibration.md](docs/calibration.md) for the data contract and interpretation.
 
 ## Tests and evidence
 
@@ -123,4 +151,4 @@ The five research clones now live under [reference-projects/](reference-projects
 
 ## Files
 
-`deslop.py` handles the CLI and opens the app. `app.py` is the Textual app (setup screen, model picker, run screen). `providers.py` lists the providers, their models and prices. `runner.py` starts a run and remembers the last settings. `engine.py` owns the editing loop, scorer, writers, and reports. `preservation.py` owns protected spans, academic instructions, semantic question wording, and decision thresholds. `spec.py` handles deterministic style and preservation checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the run dashboard with the same profile policy as the optimizer. The original corpus and laboratory scripts remain available for further evaluation.
+`deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.

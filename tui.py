@@ -31,8 +31,18 @@ GOOD, WARN, BAD, MUTED = "#87d787", "#ffd75f", "#ff6b6b", "grey50"
 
 
 def required(st, p):
-    from preservation import ACADEMIC_ADVISORY
-    return p.required and not (st.cfg.get('profile') == 'academic' and p.id in ACADEMIC_ADVISORY)
+    return True  # every battery parameter is mandatory in every profile
+
+
+def valid_score(value) -> bool:
+    return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= 1
+
+
+def diagnostic_mean(scores: dict) -> str:
+    values = [scores.get(p.id) for p in BATTERY]
+    if not values or not all(valid_score(v) for v in values):
+        return "unavailable"
+    return f"{sum(values) / len(values):.3f}"
 
 
 def colour(s: float, thr: float) -> str:
@@ -67,7 +77,7 @@ def _meter(t: Text, frac: float, width: int, on: str, off: str = "grey23") -> No
 
 # ------------------------------------------------------------------------------ which unit is on screen
 def selected(st: RunState) -> tuple[int | None, dict | None]:
-    if len(st.units) < 2:
+    if len(st.units) < 2 or (st.status in {"done", "stopped", "error"} and st.view is None):
         return None, None
     i = st.view if st.view is not None and 0 <= st.view < len(st.units) else st.lead
     i = min(max(0, i), len(st.units) - 1)
@@ -86,24 +96,23 @@ def _unit_colour(i: int) -> str:
 
 
 def thr_of(st: RunState, p) -> float:
-    """The score a parameter must reach in this run: the --threshold override, else its own threshold from the battery."""
-    t = st.cfg.get("threshold")
-    return t if t is not None else threshold_of(p)
+    """The versioned per-parameter floor; there is no runtime override."""
+    return threshold_of(p)
 
 
 def _n_pass(st: RunState, scores: dict[str, float]) -> tuple[int, int]:
-    reqs = [p for p in BATTERY if required(st, p)]
-    return sum(scores.get(p.id, 0) >= thr_of(st, p) for p in reqs), len(reqs)
+    return sum(valid_score(scores.get(p.id)) and scores[p.id] >= thr_of(st, p) for p in BATTERY), len(BATTERY)
 
 
 # ------------------------------------------------------------------------------ panels
 def header(st: RunState) -> Panel:
-    colour_status = {"running": ACCENT, "done": "green", "stopped": "yellow", "error": "red"}.get(st.status, "white")
+    colour_status = GOOD if st.success else {"running": ACCENT, "done": WARN, "stopped": WARN, "error": BAD}.get(st.status, "white")
     spent = st.cost_jev + st.cost_gen
     bud = st.cfg.get("budget")
     t = Text()
     t.append(" ◆ DESLOPIFY ", style=f"bold white on {ACCENT}")
-    t.append(f"  {st.status.upper()} ", style=f"bold {colour_status}")
+    status_label = st.outcome_code if st.status in {"done", "stopped", "error"} else st.status.upper()
+    t.append(f"  {status_label} ", style=f"bold {colour_status}")
     lim = st.cfg.get("max_iters")
     t.append(f"  round {st.iteration}" + (f"/{lim}" if lim else ""), style="bold")
     t.append(f"   ⏱ {mmss(st.elapsed)}", style="white")
@@ -123,11 +132,7 @@ def header(st: RunState) -> Panel:
     n_ok, n_req = _n_pass(st, st.scores)
     t.append(f"  ·  {n_ok}/{n_req} required parameters pass", style="bold")
     if st.scores:
-        goal = st.cfg.get("target_grade")
-        grade = sum(st.scores.values()) / len(st.scores)
-        t.append(f"  ·  grade {grade:.3f}", style="bold " + (GOOD if goal and grade >= goal else "white"))
-        if goal:
-            t.append(f" → {goal:.2f}", style="grey62")
+        t.append(f"  ·  diagnostic mean {diagnostic_mean(st.scores)}", style="grey62")
     if len(st.units) > 1:
         n_fin = sum(bool(u.get("done")) for u in st.units)
         t.append(f"  ·  units finished {n_fin}/{len(st.units)}", style="bold " + (GOOD if n_fin == len(st.units) else "white"))
@@ -150,7 +155,7 @@ def unit_card(st: RunState, i: int, u: dict, preview_lines: int, width: int) -> 
     if u.get("done"):
         state, sstyle = ("✔ finished", GOOD) if u.get("passed") else ("■ stopped", WARN)
     elif u.get("confirmed"):
-        state, sstyle = f"◆ polishing {u['stagnant']}/{st.cfg.get('polish', 3)}", GOOD
+        state, sstyle = f"◆ polishing {u['stagnant']}/{st.cfg.get('polish', 0)}", GOOD
     else:
         state, sstyle = f"● searching · stale {u['stagnant']}/{st.cfg.get('patience', 6)}", ACCENT
     inner = max(20, width - 4)
@@ -325,20 +330,15 @@ def _geometry(n_items: int, rows_avail: int, avail_w: int) -> tuple[int, int, in
 
 def params_panel(st: RunState, rows_avail: int, avail_w: int) -> Panel:
     _, scores = _view_text_scores(st)
-    order = sorted(BATTERY, key=lambda p: not required(st, p))
-    hidden_adv: list = []
+    order = list(BATTERY)
     ncols, bar_w, delta_w, label_w = _geometry(len(order), rows_avail, avail_w)
-    if (ncols * rows_avail < len(order) or label_w < 18) and any(not required(st, p) for p in order):
-        hidden_adv = [p for p in order if not required(st, p)]  # advisory ones do not block anything: drop them before cutting labels
-        order = [p for p in order if required(st, p)]
-        ncols, bar_w, delta_w, label_w = _geometry(len(order), rows_avail, avail_w)
     trimmed = 0
     if label_w < 14 or ncols * rows_avail < len(order):  # still too small: the lowest required ones
         ncols = max(1, min(3, (avail_w + 2) // 34))
         bar_w, delta_w = 6, 0
         label_w = (avail_w - 2 * (ncols - 1)) // ncols - 15
         cap = ncols * max(1, rows_avail - 1)
-        keep = sorted(order, key=lambda p: scores.get(p.id, 1.0) - thr_of(st, p))[:cap]
+        keep = sorted(order, key=lambda p: scores[p.id] - thr_of(st, p) if valid_score(scores.get(p.id)) else -math.inf)[:cap]
         trimmed = len(order) - len(keep)
         order = keep
     per = math.ceil(len(order) / ncols)
@@ -354,20 +354,17 @@ def params_panel(st: RunState, rows_avail: int, avail_w: int) -> Panel:
             t.add_column(width=delta_w, no_wrap=True)
         for p in order[i * per : (i + 1) * per]:
             s = scores.get(p.id)
-            if s is None:
-                t.add_row(*(["·", Text(p.label, style="grey50"), "", ""] + ([""] if delta_w else [])))
+            if not valid_score(s):
+                t.add_row(*([Text("?", style=WARN), Text(p.label, style="grey70"), "", Text("—", style=WARN)] + ([""] if delta_w else [])))
                 continue
             thr = thr_of(st, p)
             c = colour(s, thr)
-            if required(st, p):
-                mark = Text("✔", style="green") if s >= thr else Text("✘", style=c)
-                lab = Text(p.label, style="grey78")
-            else:  # advisory: scored and shown, not required
-                mark = Text("◇", style="grey50")
-                lab = Text(p.label, style="grey50 italic")
+            mark = Text("✔", style="green") if s >= thr else Text("✘", style=c)
+            lab = Text(p.label, style="grey78")
             cells = [mark, lab, Text(bar(s, bar_w), style=c), Text(f"{s:.2f}", style=c)]
             if delta_w:
-                d = s - ref.get(p.id, s)
+                previous = ref.get(p.id, s)
+                d = s - previous if valid_score(previous) else 0
                 show = abs(d) >= 0.015 and st.prev_scores and len(st.units) < 2
                 cells.append(Text(f"{'▲' if d > 0 else '▼'}{abs(d):.2f}", style="green" if d > 0 else "red") if show else Text(""))
             t.add_row(*cells)
@@ -376,11 +373,9 @@ def params_panel(st: RunState, rows_avail: int, avail_w: int) -> Panel:
     for _ in tables:
         grid.add_column()
     grid.add_row(*tables)
-    sub = Text("✔/✘ required (each has its own pass line) · ◇ advisory (scored, not required)", style="grey50")
+    sub = Text("All parameters mandatory · ? missing/invalid blocks approval · final document audit required", style="grey50")
     if trimmed:
         sub.append(f"\nshowing the {len(order)} furthest from their line; {trimmed} more hidden to fit", style="grey50 italic")
-    if hidden_adv:
-        sub.append(f"\n◇ {len(hidden_adv)} advisory hidden to fit; enlarge the terminal to see them", style="grey50 italic")
     clipped = ncols * rows_avail < len(order)
     i, u = selected(st)
     who = f" · [{_unit_colour(i)}]{u['name']}[/{_unit_colour(i)}]" if u else ""
@@ -432,16 +427,28 @@ def final_summary(st: RunState, console: Console) -> None:
     console.print(Panel(Text(st.outcome or st.status, style="bold green" if st.success else "bold yellow"), title="deslopify", border_style=ACCENT))
     console.print(Panel(Text(st.text, style="bold"), title=f"result · {word_count(st.source_text)} → {word_count(st.text)} words", border_style="cyan"))
     n_ok, n_req = _n_pass(st, st.scores)
-    console.print(f"{n_ok}/{n_req} required parameters pass · grade {sum(st.scores.values()) / max(1, len(st.scores)):.3f} · rounds {st.iteration} · {mmss(st.elapsed)} · ${st.cost_jev + st.cost_gen:.4f}")
-    low = sorted(((st.scores.get(p.id, 1) - thr_of(st, p), p) for p in BATTERY if required(st, p) and st.scores.get(p.id, 1) < thr_of(st, p)), key=lambda x: x[0])
+    console.print(f"{st.outcome_code} · {n_ok}/{n_req} mandatory parameters pass · diagnostic mean {diagnostic_mean(st.scores)} · rounds {st.iteration} · {mmss(st.elapsed)} · ${st.cost_jev + st.cost_gen:.4f}")
+    low = sorted(((st.scores[p.id] - thr_of(st, p) if valid_score(st.scores.get(p.id)) else -math.inf, p)
+                  for p in BATTERY if not valid_score(st.scores.get(p.id)) or st.scores[p.id] < thr_of(st, p)), key=lambda x: x[0])
     if low:
-        t = Table(title="still below their line", box=box.SIMPLE_HEAD)
+        t = Table(title="below floor or unresolved", box=box.SIMPLE_HEAD)
         t.add_column("score", justify="right")
         t.add_column("needs", justify="right")
         t.add_column("best any candidate")
         t.add_column("parameter")
         for _, p in low:
-            t.add_row(f"{st.scores.get(p.id, 0):.2f}", f"{thr_of(st, p):.2f}", f"{st.best_seen.get(p.id, 0):.2f}", p.q)
+            s = st.scores.get(p.id)
+            best = st.best_seen.get(p.id)
+            t.add_row(f"{s:.2f}" if valid_score(s) else "missing/invalid", f"{thr_of(st, p):.2f}",
+                      f"{best:.2f}" if valid_score(best) else "—", p.q)
         console.print(t)
+    if st.final_validation:
+        status = st.final_validation.get("status", st.outcome_code)
+        console.print(Text(f"Final document validation: {status}. The mean is diagnostic and cannot establish approval.", style="dim"))
+    if st.evaluation_metadata:
+        evidence = st.evaluation_metadata.get("calibration", {})
+        calibration = ("validated for this scoring configuration" if evidence and all(v.get("matches") for v in evidence.values())
+                       else "provisional or unmatched scoring configuration")
+        console.print(Text(f"Threshold calibration: {calibration}.", style="dim"))
     if st.out_dir:
         console.print(f"[dim]report: {st.out_dir}/report.md[/dim]")

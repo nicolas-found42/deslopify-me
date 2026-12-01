@@ -129,10 +129,18 @@ def test_a_fatal_writer_is_skipped_at_once_and_the_run_continues_on_the_others()
 
     class Scorer:
         async def score(self, text, shuffle_seed=None):
-            return {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}, 0
+            scores = {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
+            scores['lex_stock'] = .2 if 'leverage' in text else .99
+            return scores, 0
 
         async def faithful(self, original, text):
             return 1.0, 0
+
+        async def audit(self, original, text):
+            import preservation
+
+            _, questions = preservation.audit_request(original, text)
+            return preservation.Audit({key: .99 for key in questions}, tuple(questions)), 0
 
     class Dead:
         calls = 0
@@ -154,7 +162,7 @@ def test_a_fatal_writer_is_skipped_at_once_and_the_run_continues_on_the_others()
     assert any('cannot be used' in msg for _, msg, _ in st.logq)
 
 
-def test_adaptive_generator_drops_a_rejected_field_once_and_keeps_openrouter_intact():
+def test_adaptive_generator_drops_a_rejected_field_once_and_keeps_openrouter_intact(monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
@@ -175,6 +183,9 @@ def test_adaptive_generator_drops_a_rejected_field_once_and_keeps_openrouter_int
 
             return stream()
 
+    # This test exercises adaptive request handling, not a network client's environment/proxy setup.
+    import openai
+    monkeypatch.setattr(openai, 'AsyncOpenAI', lambda **kw: SimpleNamespace())
     member = Member('zai', 'glm-5.3-flash', 0.15, 0.5)
     gen = engine.make_generator(member, 'placeholder')
     gen.client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))

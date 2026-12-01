@@ -1,53 +1,47 @@
-# Academic preservation
+# Meaning preservation in both profiles
 
-Academic editing should change expression while retaining the source’s assertions, uncertainty, attribution, units, and proposed or completed status. `--profile academic` adds conservative admission rules to the existing rewrite loop.
+Editing should retain the source's assertions, uncertainty, attribution, quantities, conditions and relationships. Both `general` and `academic` require the same exact checks and bidirectional semantic admission. The academic profile supplies scholarly context; it cannot downgrade a parameter to advisory.
 
 ## Exact material
 
-The Markdown recognizer in `preservation.py` protects common straight and curly quotations, block quotations, headings, pipe-table rows, fenced and inline code, Markdown links, URLs, email addresses, author-year parenthetical citations, numeric citations, footnotes, and LaTeX citation commands. A reference section headed Sources, References, Bibliography, or Works Cited is frozen through the next heading of the same or higher level. Numbered headings such as `## 6. Sources` work.
+The bounded Markdown recognizer protects common quotations, block quotations, headings, pipe tables, fenced and inline code, Markdown links, URLs, email addresses, citations, footnotes and reference sections. Protected strings must retain their characters, occurrence counts and order. Identified standalone protected blocks are frozen. The unit splitter preserves separators and avoids cutting protected spans.
 
-Protected strings must retain their characters, occurrence counts, and order. The same spans are excluded from style scoring so a quotation containing “unlock” is not treated as prose to rewrite. The unit splitter preserves separators and never cuts an identified protected span. Frozen blocks are copied directly.
+The recognizer is not a complete Markdown, Word, PDF, APA or citation parser. It cannot establish whether a cited source is true or supports the author's claim. Conservatively protected text requires a separate author edit if its exact wording must change.
 
-This is a bounded Markdown recognizer. It does not parse Word/PDF files, validate APA formatting, understand every citation convention, or establish whether a cited source supports a claim. Unrecognized forms still need review. Exact protection can be deliberately conservative: modifying a cited title, table formatting, or a quoted word requires a separate author edit.
+Editable numeric tokens retain their occurrences and order, including signs, currencies, percentages, decimals and scientific notation. Detected names cannot disappear or appear without support. Matching strings does not prove that a number still describes the same group, unit, measure or date; semantic review addresses those relationships.
 
-## Numeric and entity checks
+## Bidirectional semantic admission
 
-Editable numeric tokens retain their occurrences and order, including signs, currencies, percentages, decimals, and scientific notation. This rejects deleting a duplicate amount, changing a negative figure to a positive one, and swapping two differently valued figures. Detected original names must survive, and new detected names are rejected.
+Each proposed edit is checked against its source in both directions:
 
-These checks are not a complete fact model. The same digits can be attached to different labels, a unit can change from million to billion, and a sentence can invent an inference without introducing any new number. Name recognition is heuristic. Semantic review addresses these cases rather than claiming a regex proves factual equivalence.
+1. Every source review passage must retain its substantive assertions, relationships, conditions, qualifications, attribution and certainty in the candidate.
+2. Every candidate review passage must be supported by the source.
+3. Citation and quantity relationships receive localized checks so retaining a citation string or number alone cannot establish preservation.
 
-## Meaning review
+The audit uses source and candidate passages with offsets and context. A review passage may contain several assertions: this is a coverage ledger, not a claim that the program extracted an exhaustive formal fact model. The judge evaluates proposed passages; it does not generate factual explanations or silently fill in missing information.
 
-`JevScorer.audit` asks independent typed Noul questions against the same state:
+Every audit item must clear its own acceptance floor. The current semantic floor is 0.85, explicitly a provisional policy value. Missing, invalid, nonfinite, empty or uncertain results reject admission. The overall `faithful` parameter must also pass its battery floor. A high style score cannot compensate for any semantic failure. An unavailable audit implementation blocks both profiles.
 
-1. For each source prose sentence, does the rewrite retain every substantive assertion with the same relationships, units, conditions, qualifications, attribution, and certainty?
-2. For each rewritten prose sentence, is every substantive assertion supported by the original?
-3. For each original citation occurrence, is it still attached to the same assertion?
+Candidates that fail these checks never enter the eligible archive. The original remains a fallback. If a requirement cannot be satisfied without inventing missing specifics, removing meaningful qualifications or changing a protected span, the correct outcome is unresolved rather than a forced edit.
 
-The splitter keeps common abbreviations and inline quotations/citations together. A sentence can contain several claims; these are review passages, not an automatically extracted exhaustive fact database.
+## Contextual style requirements
 
-Every required semantic answer must reach 0.85. A probability below 0.30 indicates likely failure; intermediate values require review. Both outcomes reject the candidate from the archive. Missing, invalid, nonfinite, or empty answers never become acceptance. A failed API call is recorded as an error, and the candidate is not accepted. A missing academic audit implementation stops the run.
+All 28 style and meaning parameters are mandatory. Necessary qualifiers, technical terms, genuine contrasts, purposeful short instructions, numeric ranges and meaningful punctuation can satisfy their contextual rubrics. Deterministic counts localize possible problems; they do not establish that a legitimate construction is bad writing.
 
-The existing whole-passage fidelity score remains an additional check. Strong style or fidelity scores cannot override an uncertain sentence-level audit. The source remains an available fallback. A final whole-document exact check runs before the result is returned; a failure returns the original with an error status.
+`--allow` is carried through detection, judging and writer feedback. It permits a term in context, not unsupported claims or arbitrary additions. Source wording and declared profile guide voice and register; the tool must not fabricate anecdotes, mistakes or stronger opinions to make text appear human.
 
-Probabilities are fallible model judgments. In live probes, changing “robust” to “reliable” was treated as uncertain; these terms can differ in technical writing. The conservative behavior is to retain the source, not repeatedly reword questions or lower thresholds until the candidate passes.
+## Final output and failure behavior
 
-## Style policy
+A passing unit is provisional until the assembled document is reviewed. Final validation rechecks exact preservation, all mandatory criteria, both directions of meaning and cross-passage relationships. Evidence is bound to the actual returned text hash and scoring configuration. A question-order repeat is a stability check; the final document review is a different validation stage, not an assertion of statistically independent model errors.
 
-Academic mode makes sentence length, conjunction counts, comma counts, short-sentence runs, dashes, and hedges advisory. Their scores remain visible in the report and TUI. They cannot force the removal of meaningful uncertainty or turn a valid technical sentence into a chain of fragments. The writer receives academic instructions at system-prompt priority, including when a custom system prompt is used.
+`PASS` requires the full contract. A time, budget, round or patience stop may return a safely admitted candidate or the original with a nonzero CLI status. Invalid or missing evidence cannot produce success. Protected-only input is returned unchanged as `NO_EDITABLE_CONTENT`; no synthetic all-green score is created. A runtime error does not overwrite the requested output file.
 
-General mode retains its stricter style policy. Both modes benefit from exact-span protection and numeric occurrence checks. Only academic mode requires the additional bidirectional semantic audit.
+Run files contain input, output, candidate events, audit evidence and credential-free provider payloads. They contain the writing submitted to the configured providers. Budgets remain stopping targets; concurrent work and final validation can incur additional cost before a limit takes effect.
 
-## Reporting and failures
+## Evidence and limits
 
-CLI runs retain the input, result, candidate events, semantic probabilities, and credential-free SDK request/response payloads. These files contain the submitted writing and should be treated accordingly. The TypeSafe SDK uses `OPENROUTER_API_KEY` through OpenRouter; writer models receive the editing input too.
+`uv run --locked pytest -q` runs offline regression tests with injected scorers and writers. They exercise the real engine's admission, fallback, reporting and output-binding behavior. They prove properties of the implementation under those test responses, not the judge's real-world accuracy.
 
-Unknown or invalid provider cost stops editing rather than being counted as free. The run budget is still a stopping target checked between rounds, not a provider-enforced spending cap: concurrent requests and a current round can overshoot it. Provider pricing and writer availability remain external dependencies.
+`uv run python tests/live_academic.py RUN_DIRECTORY` is an explicit, paid, opt-in diagnostic using synthetic passages. It retains raw requests and answers and covers ordinary paraphrases, uncertainty, quantities, omissions, citation reassignment, conditions and attribution. Its results must not be used to repeatedly lower floors until examples pass.
 
-Runtime errors return a nonzero CLI status and do not overwrite the requested output file. A run that ends at a budget, round, or patience limit may write its best checked candidate while returning nonzero because the style completion criterion was not met. Read the outcome in the report.
-
-## Validation
-
-`uv run --locked pytest -q` runs offline regression tests with fake scorer/writer ports. It does not call APIs. The tests exercise admission through the real engine, not just helper functions: uncertain omissions and corrupted quotations cannot replace the source, valid edits can, frozen documents round-trip exactly, and CLI failures preserve existing outputs.
-
-`tests/live_academic.py RUN_DIRECTORY` is an explicit opt-in probe using synthetic passages and the project’s actual SDK integration. It is excluded from pytest by its filename. Obtain approval and a budget before running it; its payloads and answers are retained in the chosen directory. The small probe set and offline suite are not a substitute for blinded human evaluation on complete papers.
+Independent human evaluation on representative complete documents is still needed. Use [calibration.md](calibration.md) to separate rubric development, threshold selection and frozen evaluation, and report uncertainty when evidence is insufficient.
