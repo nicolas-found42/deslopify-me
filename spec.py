@@ -242,12 +242,31 @@ def negpar_hits(text: str) -> list[str]:
     return [m.group(0) for m in NEGPAR_RX.finditer(mask(text))]
 
 
+_NEGPAR_HEAD = re.compile(r"^.*?\b(?:just|only|merely|simply)\b|^.*?(?:n't|\bnot)\b", re.I)
+_NEGPAR_TAIL = re.compile(r"\b(?:but|it's|it is|rather|also)$", re.I)
+
+
+def negpar_frame(match: str) -> str:
+    """The frame words of a "not just X, but Y" match, with the content between them elided.
+
+    NEGPAR_RX spans up to 70 characters, so the match itself carries the claim X
+    ("isn't just a technical upgrade — it's"); only "isn't just … it's" is decoration.
+    """
+    match = match.strip(" ,")
+    head, tail = _NEGPAR_HEAD.match(match), _NEGPAR_TAIL.search(match)
+    if not head or not tail or tail.start() <= head.end():
+        return match
+    return f"{head[0]} … {tail[0]}"
+
+
 def filler_hits(text: str) -> list[str]:
     """Stock words, stock phrases, "not merely X; rather Y" frames, padding transitions and intensifiers, in order of appearance.
-    The meaning check may treat these as removable decoration; the judge still decides whether one carries a claim."""
+    The meaning check may treat these as removable decoration; the judge still decides whether one carries a claim.
+    A contrast frame is listed by its frame words only: the content inside it is never offered as filler."""
     t = mask(text)
-    found = sorted({(m.start(), m.group(0).strip(" ,")) for rx in (STOCK_RX, PHRASE_RX, NEGPAR_RX, TRANSITION_RX, FILLER_RX) for m in rx.finditer(t)})
-    return list(dict.fromkeys(phrase for _, phrase in found))
+    found = {(m.start(), m.group(0).strip(" ,")) for rx in (STOCK_RX, PHRASE_RX, TRANSITION_RX, FILLER_RX) for m in rx.finditer(t)}
+    found |= {(m.start(), negpar_frame(m.group(0))) for m in NEGPAR_RX.finditer(t)}
+    return list(dict.fromkeys(phrase for _, phrase in sorted(found)))
 
 
 # --------------------------------------------------------------------------- limits (from GitHub rule sets; each checked against the corpus plain texts in tests)
@@ -520,7 +539,8 @@ def _stem(w: str) -> str:
 def content_words(text: str) -> set[str]:
     """Stems of the substantive words in the text, leaving out the slop words themselves (a rewrite is meant to lose those)."""
     t = mask(text)
-    for rx in (STOCK_RX, PHRASE_RX, NEGPAR_RX, TRANSITION_RX, FILLER_RX):
+    # NEGPAR_RX is left out: its matches span the claim inside the contrast, which a rewrite must keep.
+    for rx in (STOCK_RX, PHRASE_RX, TRANSITION_RX, FILLER_RX):
         t = rx.sub(" ", t)
     return {_stem(w) for w in re.findall(r"[a-z][a-z'-]{3,}", t.lower()) if w not in _STOP}
 

@@ -22,6 +22,16 @@ class Span:
 
 _HEADING = re.compile(r"(?m)^ {0,3}(#{1,6})\s+(.+?)\s*$")
 _REFERENCES = re.compile(r"^(?:\d+[.)]?\s+)?(?:references|sources|bibliography|works cited)\s*$", re.I)
+# An author-date parenthetical: every ;-separated item is an optional "see"/"e.g." prefix, optional author names, one or
+# more years (or n.d./in press) and optional page or section locators. Prose that merely mentions a year
+# ("launched in 2024 to revolutionize the landscape") is not a citation and stays editable.
+_NAME = r"(?:[A-Z][\w'’\-]*\.?|van|von|de|der|den|da|del|di|la|le)"
+_AUTHORS = rf"{_NAME}(?:\s+{_NAME})*(?:\s+et\s+al\.?)?(?:\s*(?:,|&|\band\b)\s*{_NAME}(?:\s+{_NAME})*(?:\s+et\s+al\.?)?)*"
+_YEAR = r"(?:(?:18|19|20|21)\d{2}[a-z]?(?:\s*[-–/]\s*\d{2,4}[a-z]?)?|(?i:n\.d\.|in\s+press|forthcoming))"
+_LOCATOR = r"(?:\s*,?\s*(?i:pp?\.|chap\.|ch\.|sec\.|§|para\.|fig\.|table|vol\.|no\.)\s*[\w.]+(?:\s*[-–]\s*\w+)?)"
+_PREFIX = r"(?:(?i:e\.g\.|i\.e\.|see\s+also|see|cf\.|as\s+cited\s+in)\s*,?\s*)"
+_CITE_ITEM = rf"{_PREFIX}?(?:{_AUTHORS}\s*,?\s*)?{_YEAR}(?:\s*,\s*{_YEAR})*{_LOCATOR}*"
+_CITE = rf"\(\s*{_CITE_ITEM}(?:\s*;\s*{_CITE_ITEM})*\s*\)"
 _PATTERNS = (
     ("code", re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[ \t]*(?=\n|$)")),
     ("code", re.compile(r"(`+)([^`\n]+)\1")),
@@ -31,7 +41,7 @@ _PATTERNS = (
     ("link", re.compile(r"!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)")),
     ("url", re.compile(r"https?://[^\s)>\]]+|www\.[^\s)>\]]+|[\w.+-]+@[\w-]+\.[\w.-]+")),
     ("quotation", re.compile(r'“[^”]*”|(?<!\w)‘[^’\n]+’(?!\w)|"[^"\n]+"|(?<!\w)\x27[^\x27\n]+\x27(?!\w)')),
-    ("citation", re.compile(r"\([^()\n]*(?:\b(?:18|19|20|21)\d{2}[a-z]?\b|\bn\.d\.|\bin press\b)[^()\n]*\)", re.I)),
+    ("citation", re.compile(_CITE)),
     ("citation", re.compile(r"\[(?:\d+(?:\s*[-–,;]\s*\d+)*|\^[^\]\n]+)\]")),
     ("citation", re.compile(r"\\cite[a-zA-Z]*\*?(?:\[[^\]\n]*\]){0,2}\{[^}\n]+\}")),
 )

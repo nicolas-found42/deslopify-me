@@ -279,3 +279,26 @@ def test_not_merely_rather_frame_alone_does_not_raise_a_modality_question():
     assert 'modality_1' not in questions
     _, questions = preservation.audit_request('This is not merely cheap; rather, it may fail.', 'x')
     assert 'modality_0' in questions  # a real hedge outside the frame still counts
+
+
+def test_contrast_frame_hint_never_offers_the_claim_inside_it_as_filler():
+    hits = spec.filler_hits("This isn't just a technical upgrade — it's a commitment to efficiency and customer trust.")
+    assert hits == ["This isn't just … it's"]
+    assert not any('technical upgrade' in h for h in hits)
+    assert spec.filler_hits('The fix is not only faster for large tenants but also cheaper to run.') == ['is not only … but']
+
+
+def test_contrast_claims_count_toward_content_recall():
+    source = "This isn't just a technical upgrade — it's a commitment to customer trust."
+    assert 'technical' in {w[:9] for w in spec.content_words(source)}
+
+
+@pytest.mark.parametrize('citation', ['(Smith et al., 2024)', '(Smith & Lee 2024; Jones, 2025)', '(e.g., Smith, 2024)',
+                                      '(2024, p. 12)', '(see van der Berg, 2019, pp. 3–5)'])
+def test_author_date_citations_are_protected(citation):
+    assert [s.text for s in preservation.protected_spans(f'The method may work {citation}.') if s.kind == 'citation'] == [citation]
+
+
+@pytest.mark.parametrize('aside', ['(in 2024 to seamlessly revolutionize the landscape)', '(launched in 2024)', '(between 2020 and 2024)'])
+def test_prose_that_mentions_a_year_is_not_a_citation(aside):
+    assert not [s for s in preservation.protected_spans(f'We shipped it {aside} last year.') if s.kind == 'citation']
