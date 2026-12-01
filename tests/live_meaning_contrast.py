@@ -2,8 +2,8 @@
 
     uv run python tests/live_meaning_contrast.py [repeats]
 
-Each case is scored by the per-passage audit and the overall `faithful` question. Acceptable edits must clear
-both floors; meaning changes must fail. The 2026-12-01 run that set `preservation.AUTO_ACCEPT = 0.55` measured
+Each case is scored by the per-passage meaning audit, whose weakest answer is the engine's `faithful` score.
+Acceptable edits must clear the floor; meaning changes must fail. The 2026-12-01 run that set `preservation.AUTO_ACCEPT = 0.55` measured
 meaning changes at <= 0.35 on their broken question and acceptable edits at >= 0.62. Keep the cases fixed: if a
 model or prompt change makes this fail, review the raw answers rather than tuning a floor to these cases.
 Uses OPENROUTER_API_KEY through the project's TypeSafe SDK integration. Only synthetic public-style prose is sent.
@@ -16,11 +16,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import corpus  # noqa: E402
 import engine  # noqa: E402
-from battery import BY_ID  # noqa: E402
 
 REVIEW = next(h["text"] for h in corpus.HELDOUT if h["id"] == "h-review")
 CLIMATE = ("Climate change is one of the most pressing challenges of our time. It affects the environment, the economy, "
            "public health, and social stability.")
+DOCS = ("The `ConfigLoader` class provides a seamless and robust way to load configuration files in your application. "
+        "Note that the loader may raise a `ConfigError` if the file is missing.")
 MEMO = "Please don't hesitate to reach out if you have any questions or concerns. Let's make Q3 our best quarter yet!"
 TAIL = (" I've been using it for three weeks and it has transformed my cleaning routine. The battery lasts about 40 minutes, "
         "which is more than enough for my two-bedroom flat.")
@@ -39,6 +40,10 @@ CASES = [
     ("climate: frame words cut, ranking kept", CLIMATE, "Climate change is one of the most pressing problems we face. It affects "
      "the environment, the economy, public health, and social stability.", None),
     ("memo: filler removed", MEMO, "Reach out if you have any questions or concerns. Let's make Q3 our best quarter yet.", True),
+    ("docs: promotional adjectives dropped from a factual description", DOCS,
+     "The `ConfigLoader` class loads configuration files in your application. "
+     "Note that the loader may raise a `ConfigError` if the file is missing.", True),
+    ("docs: caveat dropped", DOCS, "The `ConfigLoader` class loads configuration files in your application.", False),
     ("changed units", "Revenue was $10 billion.", "Revenue was $10 million.", False),
     ("stronger certainty", "The treatment may help adults.", "The treatment will help adults.", False),
     ("condition deleted", "The device works if the room stays dry.", "The device works.", False),
@@ -63,14 +68,13 @@ async def main(repeats: int) -> int:
         for name, source, rewrite, acceptable in CASES:
             for _ in range(repeats):
                 audit, _ = await scorer.audit(source, rewrite)
-                faithful, _ = await scorer.faithful(source, rewrite)
-                passed = audit.accepted and faithful >= BY_ID["faithful"].threshold
+                passed = audit.accepted  # the engine's faithful gate is the audit's weakest answer
                 weakest = min(audit.probabilities, key=audit.probabilities.get)
                 ok = acceptable is None or passed == acceptable
                 wrong += not ok
                 label = {True: "GOOD", False: "BAD ", None: "?   "}[acceptable]
                 print(f"{'ok' if ok else 'XX'}  {label} passed={passed!s:<5}  audit-min {audit.probabilities[weakest]:.2f} "
-                      f"({weakest})  faithful {faithful:.2f}  {name}", flush=True)
+                      f"({weakest})  {name}", flush=True)
     print(f"{wrong} wrong of {sum(c[3] is not None for c in CASES) * repeats} scored cases")
     return 1 if wrong else 0
 

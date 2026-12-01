@@ -194,8 +194,9 @@ def test_sdk_probability_coercion_does_not_approve_malformed_answer():
 @pytest.mark.parametrize('profile', ['general', 'academic'])
 def test_all_profiles_reject_low_fidelity_before_archive_admission(profile):
     class LowFidelity(Scorer):
-        async def faithful(self, original, text):
-            return engine.BY_ID['faithful'].threshold - .01, 0
+        async def audit(self, original, text):
+            _, questions = preservation.audit_request(original, text)
+            return preservation.Audit(dict.fromkeys(questions, engine.BY_ID['faithful'].threshold - .01), tuple(questions)), 0
 
     source = 'We leverage robust methods to study the sample.'
     st = RunState(cfg={}, source_text=source)
@@ -203,22 +204,24 @@ def test_all_profiles_reject_low_fidelity_before_archive_admission(profile):
     output = asyncio.run(engine.run(cfg, st, LowFidelity(), Writer('We use reliable methods to study the sample.'), source))
     assert output == source
     assert not st.success
-    assert st.funnel['faithful'] == 1
+    assert st.funnel['semantic'] == 1  # faithful is the audit's weakest answer, so low fidelity is an audit rejection
 
 
 def test_repeat_fidelity_failure_cannot_be_reclassified_as_confirmed():
     class Unstable(Scorer):
         calls = 0
 
-        async def faithful(self, original, text):
+        async def audit(self, original, text):
             self.calls += 1
-            return (.99 if self.calls == 1 else engine.BY_ID['faithful'].threshold - .01), 0
+            _, questions = preservation.audit_request(original, text)
+            value = .99 if self.calls == 1 else engine.BY_ID['faithful'].threshold - .01
+            return preservation.Audit(dict.fromkeys(questions, value), tuple(questions)), 0
 
     source = 'We leverage robust methods to study the sample.'
     output, st, _ = run(source, 'We use reliable methods to study the sample.', Unstable())
     assert output == source
     assert not st.success
-    # faithful is far from the band at search time, so the strict final verification is what re-asks it
+    # the candidate's audit passes; the final verification audit of the assembled document fails
     assert st.outcome_code == 'FAIL' and not st.final_validation['attempted_validation']['passed']
 
 
@@ -450,6 +453,6 @@ def test_writer_guidance_cuts_hype_but_keeps_verdicts_rankings_and_claims():
     assert 'not by swapping in a milder one' in prompt
     for p in engine.BATTERY:
         assert 'or cut it' not in p.fix, p.id  # deleting the claim along with its slop is what the meaning audit rejects
-    assert 'never the verdict' in engine.BY_ID['puffery'].fix
+    assert 'keep an evaluation that is the point' in engine.BY_ID['puffery'].fix
     assert 'keep the claim' in engine.BY_ID['urgency_frame'].fix
     assert 'never a claim' in engine.BY_ID['throat'].fix

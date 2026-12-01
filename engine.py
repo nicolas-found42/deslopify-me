@@ -168,6 +168,10 @@ class Generator(Protocol):
 
 # --------------------------------------------------------------------------- Jev via the TypeSafe SDK
 JEV_KINDS = ("jev", "score", "hybrid")  # hybrid counts locate candidate defects; Jev judges their context
+# Parameters whose question is whether the rewrite added something the original did not have. Only these see the original:
+# when it shares the state with standalone style questions, Jev partly judges the original instead of the text
+# (same rewrite: throat 0.37-0.48 with the original present, 0.96-0.97 without; docs/parameter-selection.md).
+SOURCE_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse"))
 OCCURRENCE_CAP = 6  # located candidates per parameter per unit that get their own question; the parameter's question covers the rest
 FRAGILE_MARGIN = 0.05  # a passing score this close to its floor is fragile (writer warning) and gets re-checked before acceptance
 RECHECK_BAND = 0.05  # a score this close to its floor, on either side, is re-asked before it decides anything
@@ -367,7 +371,7 @@ class JevScorer:
         from typesafe_sdk import Noul
 
         findings = spec.capped(_findings(text, allow, profile), OCCURRENCE_CAP)
-        state = {'text': _analysis_view(text, profile), 'original': original, 'profile': profile,
+        state = {'text': _analysis_view(text, profile), 'profile': profile,
                  'allowed_terms': sorted(allow), 'context': context or {}, 'candidate_findings': findings}
         questions = self.questions(shuffle_seed, stage)
         framing = getattr(self, 'framing', 'defect')
@@ -393,7 +397,12 @@ class JevScorer:
                     'defect': p.criteria['true'], 'finding': finding, 'policy': policy},
                     criteria={'true': 'This occurrence is acceptable in context: ' + p.criteria['false'],
                               'false': 'This occurrence is an actual instance of the defect.'})
-        responses = await self._batches(state, questions)
+        # Two requests: standalone style questions never see the original; source-relative ones need it.
+        relative = {k: q for k, q in questions.items() if (occurrences[k][0] if k in occurrences else k) in SOURCE_RELATIVE}
+        standalone = {k: q for k, q in questions.items() if k not in relative}
+        responses = await self._batches(state, standalone)
+        if relative:
+            responses += await self._batches({**state, 'original': original}, relative)
         records, evidence_scores = {}, {}
         for response in responses:
             raw = response.raw_http_response.json()
@@ -484,8 +493,8 @@ class JevScorer:
         spans = spec.sentence_spans(text, profile, semantic=True)
         if not spans or not pids:
             return [], 0.0
-        state = {'text': _analysis_view(text, profile), 'original': original, 'profile': profile,
-                 'allowed_terms': sorted(allow), 'context': context}
+        state = {'text': _analysis_view(text, profile), 'profile': profile,
+                 'allowed_terms': sorted(allow), 'context': context}  # no original: it leaks into judgments of the text
         questions, references = {}, {}
         for pid in pids:
             p = BY_ID[pid]
@@ -1194,6 +1203,15 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         validate_scores(sc, {p.id for p in BATTERY if p.kind in JEV_KINDS})
         return {**sc, **computed_scores(t)}
 
+    def audit_floor(audit: preservation.Audit) -> float:
+        """The `faithful` score: the weakest answer of the per-passage meaning audit.
+
+        One definition of meaning preservation. A separate whole-document question used to run after the audit;
+        it never caught a change the audit missed and rejected 14 of 15 audit-accepted edits for accumulating
+        allowed softenings (docs/parameter-selection.md).
+        """
+        return probability(min(audit.probabilities.values()), 'faithful')
+
     async def jev_faithful(original: str, t: str) -> float:
         async with jev_sem:
             p, c = await scorer.faithful(original, t)
@@ -1464,7 +1482,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 return text
             final_scores = await jev_score(candidate, original=text, context={'scope': 'document', 'audience': cfg.audience},
                                            stage='final_verification', allow=cfg.allow | spec.Source.of(text, cfg.profile).allow)
-            final_scores['faithful'] = 1.0 if candidate == text else await jev_faithful(text, candidate)
+            final_scores['faithful'] = 1.0 if candidate == text else audit_floor(audit)
             validate_scores(final_scores, BY_ID)
             # Preserve every local floor as well as the whole-document assessment.
             combined = {pid: min(st.scores[pid], final_scores[pid]) for pid in BY_ID}
@@ -1649,7 +1667,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     isl.failed.append(f'Meaning preservation failed: {c.reason}; restore the affected source passage before changing style.')
                     st.log(f'  try {tag} needs semantic review: {c.reason}', 'yellow')
                     return
-                faith = await jev_faithful(src.text, new)
+                faith = audit_floor(audit)
                 if faith < bar('faithful'):
                     c.status, c.reason = "rejected", f"Meaning preservation does not meet its mandatory floor ({faith:.2f} < {bar('faithful'):.2f})"
                     st.count("faithful")

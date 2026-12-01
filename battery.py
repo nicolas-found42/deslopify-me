@@ -161,11 +161,15 @@ def manifest_metadata(params: list[Param] | None = None) -> dict:
 
 
 def rubric_hash(params: list[Param] | None = None) -> str:
-    """Identify evaluator definitions independently of floors and their provenance."""
+    """Identify evaluator definitions independently of floors and their provenance.
+
+    `fix` is excluded: it is the writer's repair instruction and never reaches the judge, so editing it does not
+    invalidate scores or floors measured with the same questions.
+    """
     rows = []
     for p in BATTERY if params is None else params:
         row = asdict(p)
-        for key in ("threshold", "calibration_status", "floor_origin", "calibration_context"):
+        for key in ("threshold", "calibration_status", "floor_origin", "calibration_context", "fix"):
             row.pop(key)
         rows.append(row)
     raw = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)

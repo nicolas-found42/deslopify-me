@@ -13,12 +13,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import battery
+import preservation
 from battery import Param
 from slop_candidates import CANDIDATES, RUBRIC_VERSION
 
 # TypeSafe documents P(defect) <= 0.30 (score >= 0.70) as the "no defect" line for a Noul; it is the floor for any
-# parameter without corpus evidence, including the `faithful` gate (contrast set: meaning changes <= 0.66, acceptable
-# edits >= 0.73 on 2026-12-01).
+# judged parameter without corpus evidence. `faithful` uses the meaning audit's floor (see build()).
 DEFAULT_FLOOR = 0.70
 
 
@@ -53,6 +53,9 @@ def build(chosen: dict | None = None) -> tuple[list[Param], dict]:
     floors, origin = proxy_floors(params)
     if floors:
         params = [replace(p, threshold=floors[p.id], floor_origin=origin) if p.id in floors else p for p in params]
+    # `faithful` is the weakest answer of the per-passage meaning audit, so it shares the audit's measured floor.
+    params = [replace(p, threshold=preservation.AUTO_ACCEPT, floor_origin="semantic_audit_floor") if p.id == "faithful" else p
+              for p in params]
     battery.validate(params)
     return params, {
         "note": "Every requirement is mandatory. Floors are proxy-calibrated or provisional policy, not validated claims.",

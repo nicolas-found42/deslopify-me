@@ -35,7 +35,7 @@ def test_missing_extra_and_empty_scores_cannot_pass():
     assert not engine.passes({**clean_scores(), 'bonus': 1.0}, engine.Config().bar())
 
 
-@pytest.mark.parametrize('options', [{'tolerance': 1}, {'threshold': .1}, {'faithful_min': .55}])
+@pytest.mark.parametrize('options', [{'tolerance': 1}, {'threshold': .1}, {'faithful_min': .45}])
 def test_configuration_cannot_weaken_mandatory_contract(options):
     with pytest.raises(ValueError):
         engine.Config(**options)

@@ -8,7 +8,7 @@ The definitions live in one place, [`slop_candidates.py`](../../slop_candidates.
 
 Each judged or located parameter asks **one affirmative question: is this specific defect present?** Its `criteria.true` describes the defect and `criteria.false` what does not count as one. Jev returns P(defect) and the parameter's score is **1 − P(defect)**, so a high score is still good and every floor is still "score ≥ floor". The raw probability is kept in each record (`normalization.polarity = defect_present`).
 
-Two parameters keep the acceptable outcome as `true`: the `faithful` preservation gate and the `plain` 3-level Score, whose acceptance is the probability mass on its acceptable levels.
+Two parameters keep the acceptable outcome as `true`: the `faithful` preservation gate (its score is the weakest answer of the per-passage meaning audit, with the audit's 0.55 floor) and the `plain` 3-level Score, whose acceptance is the probability mass on its acceptable levels.
 
 `JevScorer(framing="clean")` asks the inverted question ("Is the text free of this defect?") without inverting the score. It exists only to compare the two framings on labelled data; production runs use `framing="defect"`.
 
@@ -23,6 +23,10 @@ Two parameters keep the acceptable outcome as `true`: the `faithful` preservatio
 | preservation gate | `faithful`: the bidirectional per-passage meaning audit in `preservation.py`. | 1 |
 
 Located candidates are possible defects, not verdicts. A match with a technical sense, an allowed term (`--allow`), a citation or protected text is acceptable when Jev says so.
+
+## What the judge sees
+
+Standalone style questions are asked about the rewrite alone: the original is **not** in their state. With the original present, Jev partly judged the original instead of the text (the same rewrite scored `throat` 0.37–0.48 with it and 0.96–0.97 without). Only the five source-relative parameters, which ask whether the rewrite *added* formatting the original did not have (`bold_leadin`, `bold_emphasis`, `heading_style`, `format_mismatch`, `list_overuse`), are asked in a second request that includes the original. Span diagnosis never sees the original.
 
 ## What writers see
 
@@ -57,7 +61,7 @@ Old run reports that name `lex_stock`, `lex_phrase` or `negpar_rx` were produced
 | `bold_emphasis` | format | located, rate over the text | Does the text scatter bold or italic emphasis across ordinary words? | Remove added emphasis that the original did not have; keep the original's. |
 | `heading_style` | format | located, every occurrence | Does the text use Title Case headings or headings out of proportion to its length? | Never edit an original heading; only report it. Remove headings the rewrite added. |
 | `format_mismatch` | format | judged | Does the text use formatting (Markdown headings, bullets, bold, tables) that does not fit its genre or destination? | Remove only formatting that the rewrite introduced and the genre does not use. |
-| `stock` | lexical | located, every occurrence | Does the text use generic stock vocabulary (delve, tapestry, seamless, leverage, robust and similar) where a plain or specific word would do? | Replace the stock word with a plain word that keeps the same meaning and the same evaluation ('game-changer' -> 'made a big difference'); keep allowed and technical terms. |
+| `stock` | lexical | located, every occurrence | Does the text use generic stock vocabulary (delve, tapestry, seamless, leverage, robust and similar) where a plain or specific word would do? | Replace the stock word with a plain word that keeps its meaning ('game-changer' -> 'made a big difference'), or drop a promotional adjective stacked on a factual description ('a seamless, robust way to load files' -> 'loads files'). Keep allowed and technical terms. |
 | `plain` | lexical | 3-level Score | Which level describes vocabulary accessibility and precision for the intended audience and profile? | Swap needless formal words (utilize, facilitate, regarding) for plain ones; keep technical terms. |
 | `copula_avoid` | lexical | located, every occurrence | Does the text use 'serves as', 'stands as', 'acts as', 'functions as' or 'boasts' where is, are or has would say the same? | Use is, are or has where the substitute only stands in for them. |
 | `participle` | rhetoric | judged | Does the text tack on trailing '-ing' clauses that add shallow significance commentary ('..., highlighting its importance')? | Cut the commentary clause, or turn a real consequence into its own plain statement. |
@@ -76,7 +80,7 @@ Old run reports that name `lex_stock`, `lex_phrase` or `negpar_rx` were produced
 | `closer` | style | judged | Does the document end with a generic upbeat takeaway, moral or bigger-picture prediction? | End on the last substantive point or the real next step. A closing that makes a claim, recommendation or request stays, restated plainly. |
 | `section_summary` | style | located, every occurrence | Does the text insert 'In summary' / 'In conclusion' / 'Overall' recaps that restate what was just said? | Delete the recap sentence; keep any new information it carried. |
 | `paragraph_wrapup` | style | judged | Do paragraphs end with a wrap-up sentence that restates the paragraph's point? | Cut the restating final sentence. |
-| `puffery` | style | judged | Does the text use promotional superlatives, inflated claims of significance or legacy, or cheerleading? | Restate the claim plainly, keeping the evaluation and any ranking or comparison the author makes ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays); drop the inflation, never the verdict. |
+| `puffery` | style | judged | Does the text use promotional superlatives, inflated claims of significance or legacy, or cheerleading? | Drop promotional adjectives stacked on a factual description; keep an evaluation that is the point (a verdict, recommendation, ranking or comparison), said plainly ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays). |
 | `pep` | style | judged | Does the text add a cheerleading, pep-talk tone that the source and audience do not call for? | Return to the source's own tone; drop added cheerleading. |
 | `voice` | style | judged | Does the text shift register, adopt a canned persona, or read as generically machine-written for its genre? | Make the register consistent with the source; do not invent personality. |
 | `faithful` | meaning | preservation gate | Does the rewrite keep every substantive source assertion and add nothing unsupported? | Put back every fact, condition and qualification from the original; add nothing. |

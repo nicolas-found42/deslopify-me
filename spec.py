@@ -210,13 +210,14 @@ STOCK_RX = _rx(
 CHATBOT_RX = _rx(
     r"i hope this (?:email |message |helps|finds)[^.!?\n]*", r"hope that helps", r"let me know if", r"feel free to", r"don't hesitate to", r"do not hesitate to",
     r"happy to help", r"(?:more than )?happy to assist", r"great question", r"you've got this", r"thank you so much for reaching out",
-    r"sincerely apologi[sz]e", r"any inconvenience", r"we truly value", r"i'm thrilled to", r"we are (?:thrilled|excited|delighted) to", r"i'm excited to",
+    r"sincerely apologi[sz]e", r"any inconvenience", r"we truly value", r"(?:i'm|i am|we're|we are) (?:thrilled|excited|delighted|pleased|happy) to(?: (?:say|share|report|announce)(?: that)?)?",
     r"i am writing to express", r"what a (?:great|wonderful|fantastic) (?:question|idea)", r"you're absolutely right",
 )
 META_RX = _rx(
     r"let me break (?:this|it) down", r"in this (?:article|post|guide|essay|section),? (?:we|i)(?:'ll| will)?", r"without further ado",
     r"it(?:'s| is) (?:important|worth|crucial|essential) (?:to )?(?:note|noting|remember|mention|highlight)\w*", r"it should be noted",
     r"(?:as )?(?:mentioned|noted|discussed) (?:above|earlier|previously)", r"this (?:article|post|guide|section) (?:will )?(?:explore|discuss|examine|cover)s?",
+    r"here(?:'s| is) (?:a |an |the |my )?(?:quick |brief |short )?(?:summary|overview|breakdown|rundown|recap)(?: of (?:what i (?:found|learned)|the \w+))?",
 )
 AI_RX = _rx(r"as an ai(?: language model| assistant)?", r"as of my (?:last|latest) (?:update|training)", r"my (?:knowledge|training) (?:cutoff|data)",
             r"i (?:don't|do not|cannot|can't) (?:browse|access) (?:the internet|real-time)", r"i'm (?:just )?an ai", r"i am (?:just )?an ai")
@@ -230,6 +231,7 @@ CLICHE_RX = _rx(
 URGENCY_RX = _rx(
     r"now more than ever", r"more (?:important|crucial|critical|essential) than ever", r"in (?:today's|this) (?:fast-paced|digital|modern|ever-changing|rapidly (?:changing|evolving))[^,.\n]*",
     r"in an (?:era|age|world) (?:of|where|when)", r"in (?:the|this) (?:modern|digital) (?:era|age|world)", r"as (?:technology|the world) (?:continues to )?evolv\w*",
+    r"of our (?:time|times|era|age|generation)",
 )
 READER_RX = _rx(
     r"you might (?:be )?(?:wonder|ask)\w*", r"you may (?:be )?wonder\w*", r"let's (?:explore|dive|delve|take a (?:closer )?look|break (?:it|this) down|unpack)\w*",

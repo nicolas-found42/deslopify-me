@@ -123,6 +123,20 @@ Twelve research-based candidate questions were scored on 743 human and 715 older
 
 "(lower limit)" marks parameters whose human 2nd percentile is below 0.30: they still separate AI from human text, but are noisy on human text, so they fail only when Jev is at least 70% sure.
 
+## Second diagnosis round (2026-12-01)
+
+After rubric 3.1, five held-out texts still failed. A writer loop that records every audit and `faithful` answer found these causes. Each fix was checked with the live meaning probe (`tests/live_meaning_contrast.py`): 17 cases × 2 repeats, 0 wrong.
+
+| Cause | Evidence | Fix |
+|---|---|---|
+| A separate whole-document `faithful` question ran after the audit and compounded small allowed edits. | It rejected 14 of 15 audit-accepted tries (bullet notes 0.30–0.54) and never caught a change the audit missed. | `faithful` is the audit's weakest answer, with the audit's 0.55 floor. |
+| The original in the style-scoring state leaked into judgments of the rewrite. | The same rewrite scored `throat` 0.37–0.48 with the original present, 0.96–0.97 without; `chatbot` 0.44 vs 0.97; `meta` 0.39 vs 0.90. | Standalone style questions see only the rewrite; 5 source-relative ones get a second request with the original. |
+| Assistant framing ("Here's a quick summary of what I found") was not listed as filler, so "found" triggered an attribution question. | `attribution_2` 0.29 on every try. | Added to the stock-phrase lexicon, plus an allowance for acknowledgements and announcements. |
+| "I'm thrilled to **say** that" put "say" outside the filler span. | `attribution_4` 0.38–0.53. | Lexicon covers "thrilled/excited/pleased to say/share/announce (that)". |
+| Meaning rules treated every dropped evaluation as an omission, so promotional adjectives on a factual description ("a seamless, robust way to load files") could not be removed without failing. | Config docs `preserved_0` 0.18–0.33. | Allowance for promotional adjectives on a factual description; a verdict, recommendation, ranking or comparison that is the point must stay. `document_scope` shares the allowance. |
+
+Still open after this round: the config docs' first passage scores 0.35–0.49 for edits that also turn "**ensure** fast reads" into "for fast reads", which loses a guarantee and is genuinely borderline. Several long-memo tries make real errors that the audit correctly rejects: changing "pivotal" to "strong", narrowing "any questions" to "questions about Q3", and inventing a new closing line.
+
 ## Limits
 
 - "Human" is a strong prior, not a label. MAGE's human domains include casual Yelp and Reddit prose, which contains real comma splices and long sentences; a copy-editing tool would want some of the removed checks.

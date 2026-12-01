@@ -83,7 +83,8 @@ def test_a_bad_occurrence_cannot_be_averaged_away_by_global_hybrid_score():
 
 def test_defect_questions_are_affirmative_and_scored_as_one_minus_p_defect():
     def defect_everywhere(raw):
-        raw['answers']['puffery']['noul'] = .97
+        if 'puffery' in raw['answers']:
+            raw['answers']['puffery']['noul'] = .97
 
     client = WireClient(defect_everywhere)
     records, _ = asyncio.run(scorer(client).score_detailed('Our groundbreaking tool changes everything.'))
@@ -128,7 +129,7 @@ def test_raw_response_contract_and_model_pin_are_mandatory(mutate):
     client = WireClient(mutate)
     with pytest.raises(EvaluationError):
         asyncio.run(scorer(client).score_detailed('The sample was measured.'))
-    assert len(client.requests) == 1  # invalid output is not retried until lucky
+    assert len(client.requests) <= 2  # at most one request per question group: invalid output is not retried until lucky
 
 
 def test_sdk_owns_retry_policy_and_adapter_does_not_retry_permanent_errors(monkeypatch):
@@ -192,3 +193,16 @@ def test_overall_faithful_gate_shares_the_passage_audit_criteria():
     q = questions['q'].model_dump()
     assert q['criteria'] == preservation.preservation_criteria('`original_filler`')
     assert 'incredibly' in state['original_filler']
+
+
+def test_standalone_style_questions_never_see_the_original():
+    """With the original in state, Jev partly judged it instead of the text (throat 0.37-0.48 vs 0.96-0.97 without)."""
+    client = WireClient()
+    asyncio.run(scorer(client).score_detailed('We use reliable tools.', original='Certainly! We leverage robust tools.'))
+    for state, questions in client.requests:
+        pids = {key.split('__')[0] for key in questions}
+        if 'original' in state:
+            assert pids <= engine.SOURCE_RELATIVE
+        else:
+            assert not pids & engine.SOURCE_RELATIVE
+    assert any('original' in state for state, _ in client.requests)

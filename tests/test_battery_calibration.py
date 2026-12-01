@@ -45,7 +45,7 @@ def test_manifest_covers_every_requirement_with_explicit_provisional_floors():
     assert len(loaded) == len(battery.EXPECTED_IDS) == 31
     # Floors sit in TypeSafe's meaningful band: never stricter than P(defect) <= 0.30, never passing P(defect) >= 0.70.
     assert all(p.required and .30 <= p.threshold <= .70 and p.calibration_status == "pending" for p in loaded)
-    assert all(p.floor_origin == "provisional_policy" or p.floor_origin.startswith("proxy_corpus:") for p in loaded)
+    assert all(p.floor_origin in ("provisional_policy", "semantic_audit_floor") or p.floor_origin.startswith("proxy_corpus:") for p in loaded)
     assert sum(p.kind == "hybrid" for p in loaded) == 15
     assert all(p.fix.strip() for p in loaded)
     assert {p.aggregate for p in loaded if p.kind == "hybrid"} == {"worst_occurrence", "document_rate"}

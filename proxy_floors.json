@@ -5,7 +5,7 @@
   "max_floor": 0.7,
   "split": "sha256(text) parity: even=A chooses, odd=B reports"
  },
- "rubric_hash": "9438b90e276199203b991a94682c5b2a2ed3c4cb45f301bdda8f14dfc6133dca",
+ "rubric_hash": "c49e039eec02d681239f6644ace8593af8e8828f31fa9e9d08adadc019205912",
  "judge_model": "typesafe/jev-1.14-20261014",
  "corpora": {
   "mage/test.csv": "dcb8a8a8de1459d382ac2da5e0f1c39452e8bc47d186d7393f3ed4308f762ac7",

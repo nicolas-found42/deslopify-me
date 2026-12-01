@@ -110,7 +110,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use generic stock vocabulary (delve, tapestry, seamless, leverage, robust and similar) where a plain or specific word would do?",
         "A flagged or canned word is replaceable generic inflation rather than a technical term, proper name, allowed term or source-specific meaning.",
         "Technical senses (financial leverage, robust regression, test harness), proper names, explicitly allowed terms and a single context-justified use.",
-        "Replace the stock word with a plain word that keeps the same meaning and the same evaluation ('game-changer' -> 'made a big difference'); keep allowed and technical terms.",
+        "Replace the stock word with a plain word that keeps its meaning ('game-changer' -> 'made a big difference'), or drop a promotional adjective stacked on a factual description ('a seamless, robust way to load files' -> 'loads files'). Keep allowed and technical terms.",
         group="lexical", inject="stock"),
     "plain": rule(
         "accessible precise vocabulary",
@@ -245,7 +245,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use promotional superlatives, inflated claims of significance or legacy, or cheerleading?",
         "Unsupported promotional significance inflates a claim beyond what the source supports.",
         "Documented comparisons, measured results and attributed opinions from the source.",
-        "Restate the claim plainly, keeping the evaluation and any ranking or comparison the author makes ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays); drop the inflation, never the verdict.",
+        "Drop promotional adjectives stacked on a factual description; keep an evaluation that is the point (a verdict, recommendation, ranking or comparison), said plainly ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays).",
         inject="puffery"),
     "pep": rule(
         "appropriate tone",

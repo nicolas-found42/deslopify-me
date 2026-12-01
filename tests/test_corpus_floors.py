@@ -45,10 +45,11 @@ def test_floors_for_another_rubric_are_ignored(tmp_path, monkeypatch):
     path.write_text(json.dumps(stale))
     monkeypatch.setattr(corpus_floors, "FLOORS_FILE", path)
     params, _ = make_battery.build()
-    assert all(p.threshold == make_battery.DEFAULT_FLOOR and p.floor_origin == "provisional_policy" for p in params)
+    assert all(p.threshold == make_battery.DEFAULT_FLOOR and p.floor_origin == "provisional_policy" for p in params if p.id != "faithful")
     current = {"rubric_hash": battery.rubric_hash(params), "parameters": {"voice": {"floor": .42}}}
     path.write_text(json.dumps(current))
     params, notes = make_battery.build()
     voice = next(p for p in params if p.id == "voice")
     assert voice.threshold == .42 and voice.floor_origin.startswith("proxy_corpus:")
-    assert next(p for p in params if p.id == "faithful").threshold == make_battery.DEFAULT_FLOOR
+    faithful = next(p for p in params if p.id == "faithful")
+    assert faithful.threshold == make_battery.preservation.AUTO_ACCEPT and faithful.floor_origin == "semantic_audit_floor"
