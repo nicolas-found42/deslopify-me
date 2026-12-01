@@ -5,7 +5,7 @@ For every text: the loop's own verdict (required parameters passing, mean, round
 not just the loop grading itself:
   holdout_slop   mean over Jev phrasings of each parameter that the battery does NOT use (slop_candidates.py), input vs output
   holdout_faith  two fidelity phrasings the gate does not use (lab_gate fid1, fid2), output against input
-  computed       the exact rule breaches left (spec.COMPUTED), input vs output
+  computed       deterministic candidate signals (not final quality judgments), input vs output
   words, the share of the input's words kept in order, and whether the output is the input unchanged
 
     zsh -c 'uv run python bench.py'                            # corpus pairs (sloppy side) + held-out texts
@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 import time
@@ -35,6 +36,10 @@ from slop_candidates import CANDIDATES
 from state import RunState
 
 HERE = Path(__file__).parent
+
+
+def at_floor(value, floor: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and floor <= value <= 1
 
 
 def texts_for(which: str) -> list[dict]:
@@ -91,24 +96,25 @@ async def run_one(item: dict, cfg: engine.Config, scorer, gens, out_dir: Path, s
             text = st.text or item["text"]
             st.outcome = f"ERROR {type(e).__name__}: {e}"
     bar = cfg.bar()
-    reqs = [p for p in battery.BATTERY if p.required]
+    reqs = list(battery.BATTERY)
     return dict(
         id=item["id"], genre=item["genre"], expect=item["expect"], success=st.success, outcome=st.outcome[:120], rounds=st.iteration, seconds=round(time.time() - t0, 1),
         cost=round(st.cost_jev + st.cost_gen, 4), words_in=spec.word_count(item["text"]), words_out=spec.word_count(text), text_in=item["text"], text_out=text,
         unchanged=text.strip() == item["text"].strip(), kept=round(engine.closeness_lex(item["text"], text), 3),
-        req_in=sum(st.baseline.get(p.id, 0) >= bar(p.id) for p in reqs), req_out=sum(st.scores.get(p.id, 0) >= bar(p.id) for p in reqs), n_req=len(reqs),
+        req_in=sum(at_floor(st.baseline.get(p.id), bar(p.id)) for p in reqs), req_out=sum(at_floor(st.scores.get(p.id), bar(p.id)) for p in reqs), n_req=len(reqs),
         mean_in=round(mean(st.baseline.values()), 3) if st.baseline else None, mean_out=round(mean(st.scores.values()), 3) if st.scores else None,
-        failing=[p.id for p in reqs if st.scores.get(p.id, 1) < bar(p.id)],
+        failing=[p.id for p in reqs if not at_floor(st.scores.get(p.id), bar(p.id))],
         computed_in={k: round(f(item["text"]), 2) for k, f in spec.COMPUTED.items() if f(item["text"]) < 0.8},
         computed_out={k: round(f(text), 2) for k, f in spec.COMPUTED.items() if f(text) < 0.8},
-        gates_ok=spec.check(text, spec.Source.of(item["text"])) if len(units.split_units(item["text"], cfg.unit_words)) == 1 else [],
-        funnel=dict(st.funnel), units=len(st.units),
+        gates_ok=not spec.check(text, spec.Source.of(item["text"], cfg.profile)),
+        funnel=dict(st.funnel), units=len(st.units), outcome_code=st.outcome_code,
+        evaluation=st.evaluation, final_validation=st.final_validation, evaluation_metadata=st.evaluation_metadata,
     )
 
 
 def summarise(rows: list[dict], meta: dict) -> str:
     n = len(rows)
-    lines = ["# Deslopify benchmark", "", f"{meta}", "",
+    lines = ["# Deslopify exploratory benchmark", "", "Synthetic/legacy examples and alternate questions are diagnostics, not an independent human validation or threshold calibration.", "", f"{meta}", "",
              "| text | genre | passes | req in→out | mean in→out | holdout slop in→out | holdout faith | words in→out | kept | rounds | s | $ | left failing |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         lines.append(f"| {r['id']} | {r['genre']} | {'yes' if r['success'] else 'no'}{' (unchanged)' if r['unchanged'] else ''} | {r['req_in']}→{r['req_out']}/{r['n_req']} | {r['mean_in']}→{r['mean_out']} | "
@@ -118,7 +124,7 @@ def summarise(rows: list[dict], meta: dict) -> str:
               f"**Texts that needed deslopifying ({len(ded)}):** required parameters {mean(r['req_in'] for r in ded):.1f} → {mean(r['req_out'] for r in ded):.1f} of {ded[0]['n_req'] if ded else 0}; "
               f"mean score {mean(r['mean_in'] for r in ded):.3f} → {mean(r['mean_out'] for r in ded):.3f}; "
               f"holdout slop {mean(r['holdout_slop_in'] for r in ded):.3f} → {mean(r['holdout_slop_out'] for r in ded):.3f}; holdout faithfulness {mean(r['holdout_faith'] for r in ded):.3f}.",
-              f"**Computed rule breaches left:** {sum(len(r['computed_out']) for r in rows)} (input: {sum(len(r['computed_in']) for r in rows)})."]
+              f"**Deterministic candidate signals left:** {sum(len(r['computed_out']) for r in rows)} (input: {sum(len(r['computed_in']) for r in rows)}); these require contextual adjudication."]
     keep = [r for r in rows if r["expect"] in ("unchanged", "formal")]
     for r in keep:
         lines.append(f"**{r['id']} ({r['expect']}):** unchanged={r['unchanged']}, kept {r['kept']:.0%} of its words, holdout faithfulness {r.get('holdout_faith')}.")
@@ -166,9 +172,9 @@ def parse() -> argparse.Namespace:
     ap.add_argument("--budget", type=float, default=0.25, help="$ per text (default 0.25)")
     ap.add_argument("--k", type=int, default=12)
     ap.add_argument("--patience", type=int, default=6)
-    ap.add_argument("--polish", type=int, default=3)
-    ap.add_argument("--tolerance", type=int, default=1)
-    ap.add_argument("--threshold", type=float, default=None)
+    ap.add_argument("--polish", type=int, default=0)
+    ap.add_argument("--tolerance", type=int, default=0, help="only 0 is valid; every parameter is mandatory")
+    ap.add_argument("--threshold", type=float, default=None, help="removed override; supplying it is an error")
     ap.add_argument("--temp", default="0.2,0.5", help="writer temperature range 'low,high'")
     ap.add_argument("--parallel", type=int, default=4, help="texts processed at the same time")
     ap.add_argument("--system-file", type=Path, help="a writer system prompt to test instead of engine.SYSTEM_PROMPT")

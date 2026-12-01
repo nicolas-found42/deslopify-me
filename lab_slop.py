@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""Jev screening of the slop parameters (TypeSafe SDK only, no writer model): which phrasing of each parameter separates plain
-text from sloppy text best?
+"""Explore wording on synthetic diagnostic cases; never generate production floors.
 
-For every candidate phrasing:
-  auc_all     plain texts (clean pairs + PLAIN) vs the hand-written sloppy texts
-  auc_inject  the same plain texts vs themselves with ONE pattern added by code (the targeted negative), when the parameter has an injector
-  fp          mean score on plain texts (a parameter that scores plain text low would make the loop chase nothing)
-  noise       sd of 3 scorings of one text in shuffled order is measured separately (E-noise)
-
-    zsh -c 'uv run python lab_slop.py screen'
-Results: lab/slop-<timestamp>/results.json and summary.md. The key is OPENROUTER_API_KEY and is never printed.
+Commands: lab_slop.py screen|prefix|noise. These commands make paid Jev requests
+when explicitly run. They write labeled diagnostic results and raw evidence.
+Production calibration is the separate, offline calibration.py workflow.
 """
 from __future__ import annotations
 
@@ -25,167 +19,161 @@ from slop_candidates import CANDIDATES
 
 HERE = Path(__file__).parent
 PREFIXES = {"none": "", "writing": "`text` is a piece of writing. "}
+# Development prompts may be tried here. Neither select() nor make_battery.py
+# can substitute these for the reviewed approval rubric.
+EXPERIMENTAL_PHRASINGS: dict[str, list[str]] = {}
 
 
-def question(spec: dict, i: int, prefix: str = ""):
+def candidates():
+    return {
+        pid: {**spec, "phrasings": [
+            spec.get("score_q") or spec["phrasings"][0],
+            *EXPERIMENTAL_PHRASINGS.get(pid, []),
+        ]}
+        for pid, spec in CANDIDATES.items() if spec["kind"] != "gate"
+    }
+
+
+def question(spec, index, prefix=""):
     from typesafe_sdk import Noul, Score
-
+    instructions = prefix + spec["phrasings"][index]
     if spec["kind"] == "score":
-        return Score(instructions=prefix + spec["phrasings"][i], criteria=list(spec["levels"]))
-    return Noul(instructions=prefix + spec["phrasings"][i])
+        return Score(instructions=instructions, criteria=list(spec["levels"]))
+    return Noul(instructions=instructions, criteria=spec["criteria"])
 
 
-def norm(spec: dict, v: float) -> float:
-    return v / max(1, len(spec["levels"]) - 1) if spec["kind"] == "score" else v
+def all_questions(prefix=""):
+    return {
+        f"{pid}#{index}": question(spec, index, prefix)
+        for pid, spec in candidates().items()
+        for index in range(len(spec["phrasings"]))
+    }
 
 
-async def score_all(lab: Lab, text: str, qs: dict, prefix_name: str = "none") -> dict[str, float]:
-    return await lab.ask_many({"text": text}, qs)
+def accepted_levels():
+    return {
+        f"{pid}#{index}": tuple(spec["acceptable_levels"])
+        for pid, spec in candidates().items() if spec["kind"] == "score"
+        for index in range(len(spec["phrasings"]))
+    }
 
 
-def all_questions(prefix: str = "") -> dict:
-    return {f"{pid}#{i}": question(spec, i, prefix) for pid, spec in CANDIDATES.items() for i in range(len(spec["phrasings"]))}
+def norm(spec, value):
+    # Score already means P(acceptable levels), not its normalized expectation.
+    return value
 
 
-async def screen(lab: Lab, out) -> dict:
-    clean = [(p["id"], p["clean"]) for p in corpus.PAIRS] + [(p["id"], p["clean"]) for p in corpus.PLAIN]
-    sloppy = [(p["id"], p["sloppy"]) for p in corpus.PAIRS]
-    texts: dict[str, str] = {f"clean:{i}": t for i, t in clean}
-    texts.update({f"sloppy:{i}": t for i, t in sloppy})
-    for name, fn in INJECTORS.items():
-        for i, t in clean:
-            texts[f"inj-{name}:{i}"] = fn(t)
-    qs = all_questions()
-    keys = list(texts)
-    rows = await asyncio.gather(*(score_all(lab, texts[k], qs) for k in keys))
-    S = dict(zip(keys, rows))  # text key -> question key -> raw
-    result: dict[str, dict] = {}
-    for pid, spec in CANDIDATES.items():
-        for i in range(len(spec["phrasings"])):
-            qk = f"{pid}#{i}"
-            val = lambda tk: norm(spec, S[tk][qk]) if qk in S[tk] else float("nan")  # noqa: E731
-            pos = [val(f"clean:{i2}") for i2, _ in clean]
-            neg = [val(f"sloppy:{i2}") for i2, _ in sloppy]
-            row = {"phrasing": spec["phrasings"][i], "auc_all": round(auc(pos, neg), 3), "fp": round(mean(pos), 3), "sloppy_mean": round(mean(neg), 3)}
-            if spec["inject"]:
-                inj = [val(f"inj-{spec['inject']}:{i2}") for i2, _ in clean]
-                row["auc_inject"] = round(auc(pos, inj), 3)
-                row["paired_inject"] = round(paired_win(pos, inj), 3)
-                row["inject_mean"] = round(mean(inj), 3)
-            result[qk] = row
-    # cross-talk: how much does each injector move each parameter's best phrasing? (specificity)
-    labkit.dump(out / "scores.json", S)
-    return result
-
-
-def summarise(res: dict) -> str:
-    lines = ["# Slop parameter screening (Jev only)", "", f"{len(res)} phrasings. auc_all = plain vs hand-written sloppy; auc_inject = plain vs plain + ONE injected pattern; "
-             "fp = mean score on plain text (should be high).", "", "| phrasing | auc_all | auc_inject | paired | fp | sloppy mean | text |", "|---|---|---|---|---|---|---|"]
-    for qk, r in res.items():
-        lines.append(f"| {qk} | {r['auc_all']} | {r.get('auc_inject', '')} | {r.get('paired_inject', '')} | {r['fp']} | {r['sloppy_mean']} | {r['phrasing'][:90]} |")
-    return "\n".join(lines) + "\n"
-
-
-def latest(name: str) -> Path:
-    return sorted((HERE / "lab").glob(f"slop-2*/{name}"))[-1]
-
-
-def pct(xs: list[float], q: float) -> float:
-    xs = sorted(xs)
-    return xs[min(len(xs) - 1, max(0, round(q * (len(xs) - 1))))]
-
-
-def select(S: dict) -> dict:
-    """Per parameter: the phrasing with the best separation, its pass threshold, and the evidence. Rule (documented in the README):
-    separation = AUC of plain text vs the text with the pattern added by code (vs the hand-written sloppy texts when no injector exists);
-    ties within 0.01 go to the higher mean on plain text. The threshold is the 10th percentile of the plain-text scores (so about 90% of plain texts pass),
-    rounded down to 0.05 and clamped to [0.5, 0.8]."""
-    clean = [k for k in S if k.startswith("clean:")]
-    chosen: dict[str, dict] = {}
-    for pid, spec in CANDIDATES.items():
-        rows: list[dict] = []
-        for i in range(len(spec["phrasings"])):
-            qk = f"{pid}#{i}"
-            val = lambda tk: norm(spec, S[tk][qk])  # noqa: E731
-            pos = [val(k) for k in clean]
-            negk = [f"inj-{spec['inject']}:{k.split(':', 1)[1]}" for k in clean] if spec["inject"] else [k for k in S if k.startswith("sloppy:")]
-            neg = [val(k) for k in negk]
-            a = auc(pos, neg)
-            t = min(0.8, max(0.5, int(pct(pos, 0.1) * 20) / 20))
-            row = dict(id=pid, qk=qk, phrasing=spec["phrasings"][i], auc=round(a, 3), plain_mean=round(mean(pos), 3), neg_mean=round(mean(neg), 3),
-                       threshold=round(t, 2), plain_pass=round(sum(p >= t for p in pos) / len(pos), 3), neg_fail=round(sum(n < t for n in neg) / len(neg), 3))
-            rows.append(row)
-        top = max(r["auc"] for r in rows)
-        best = max((r for r in rows if r["auc"] >= top - 0.01), key=lambda r: r["plain_mean"])
-        chosen[pid] = best
-    return chosen
-
-
-def corpus_texts() -> dict[str, str]:
-    texts: dict[str, str] = {}
-    clean = [(p["id"], p["clean"]) for p in corpus.PAIRS] + [(p["id"], p["clean"]) for p in corpus.PLAIN]
-    for i, t in clean:
-        texts[f"clean:{i}"] = t
-    for p in corpus.PAIRS:
-        texts[f"sloppy:{p['id']}"] = p["sloppy"]
-    for name, fn in INJECTORS.items():
-        for i, t in clean:
-            texts[f"inj-{name}:{i}"] = fn(t)
+def corpus_texts():
+    clean = [(p["id"], p["clean"]) for p in corpus.PAIRS + corpus.PLAIN]
+    texts = {f"clean:{pid}": text for pid, text in clean}
+    texts.update({f"sloppy:{p['id']}": p["sloppy"] for p in corpus.PAIRS})
+    for name, inject in INJECTORS.items():
+        for pid, text in clean:
+            texts[f"inj-{name}:{pid}"] = inject(text)
     return texts
 
 
-async def prefix_test(lab: Lab, chosen: dict, out) -> dict:
-    """Does a short instruction prefix change how well the chosen phrasings separate? (Jev is sensitive to the prefix: lab E9.)"""
+async def score_all(lab, text, questions, prefix_name="none"):
+    return await lab.ask_many(
+        {"text": text, "original": text, "profile": "general", "audience": "source",
+         "purpose": "synthetic diagnostic; no human gold labels", "allowed_terms": []},
+        questions, acceptable_levels=accepted_levels(),
+    )
+
+
+def select(scores):
+    """Diagnostic wording rankings only; no floors, optional flags or removals."""
+    clean = [key for key in scores if key.startswith("clean:")]
+    result = {}
+    for pid, spec in candidates().items():
+        rows = []
+        for index, phrasing in enumerate(spec["phrasings"]):
+            key = f"{pid}#{index}"
+            pos = [scores[k][key] for k in clean]
+            negatives = (
+                [f"inj-{spec['inject']}:{k.split(':', 1)[1]}" for k in clean]
+                if spec["inject"] else [k for k in scores if k.startswith("sloppy:")]
+            )
+            neg = [scores[k][key] for k in negatives]
+            rows.append({
+                "id": pid, "qk": key, "phrasing": phrasing,
+                "auc": auc(pos, neg), "plain_mean": mean(pos), "neg_mean": mean(neg),
+                "threshold": None, "required": True,
+                "calibration_status": "diagnostic_only",
+            })
+        best = max(rows, key=lambda row: (row["auc"], row["plain_mean"]))
+        result[pid] = {**best, "note": "Same synthetic development cases; not independent validation or permission to alter approval."}
+    return result
+
+
+async def screen(lab, out):
+    texts, questions = corpus_texts(), all_questions()
+    answers = await asyncio.gather(*(score_all(lab, text, questions) for text in texts.values()))
+    scores = dict(zip(texts, answers))
+    labkit.dump(out / "scores.json", scores)
+    diagnostics = select(scores)
+    labkit.dump(out / "wording-diagnostics.json", diagnostics)
+    return diagnostics
+
+
+def summarise(results):
+    lines = [
+        "# Synthetic wording diagnostics", "",
+        "These templated cases are not human-labeled calibration. No production floor or required flag changes.",
+        "A high AUC on repeated injected templates is not evidence of deployment performance.", "",
+        "| parameter | synthetic AUC | clean-style mean | injected/sloppy mean |",
+        "|---|---:|---:|---:|",
+    ]
+    for pid, row in results.items():
+        lines.append(f"| {pid} | {row['auc']:.3f} | {row['plain_mean']:.3f} | {row['neg_mean']:.3f} |")
+    return "\n".join(lines) + "\n"
+
+
+async def prefix_test(lab, out):
     texts = corpus_texts()
-    clean = [k for k in texts if k.startswith("clean:")]
-    res: dict[str, dict] = {}
-    for pname, prefix in PREFIXES.items():
-        qs = {pid: question(CANDIDATES[pid], int(c["qk"].split("#")[1]), prefix) for pid, c in chosen.items()}
-        rows = dict(zip(texts, await asyncio.gather(*(lab.ask_many({"text": t}, qs) for t in texts.values()))))
-        for pid in chosen:
-            spec = CANDIDATES[pid]
-            val = lambda k: norm(spec, rows[k][pid])  # noqa: E731
-            negk = [f"inj-{spec['inject']}:{k.split(':', 1)[1]}" for k in clean] if spec["inject"] else [k for k in texts if k.startswith("sloppy:")]
-            pos, neg = [val(k) for k in clean], [val(k) for k in negk]
-            res.setdefault(pid, {})[pname] = dict(auc=round(auc(pos, neg), 3), plain=round(mean(pos), 3), neg=round(mean(neg), 3))
-    return res
+    results = {}
+    for name, prefix in PREFIXES.items():
+        questions = all_questions(prefix)
+        rows = await asyncio.gather(*(score_all(lab, text, questions, name) for text in texts.values()))
+        results[name] = select(dict(zip(texts, rows)))
+    return results
 
 
-async def noise_test(lab: Lab, chosen: dict, n_texts: int = 8, reps: int = 4) -> dict:
-    """The same text scored `reps` times with the questions in shuffled order: per-parameter sd (the noise a threshold has to clear)."""
+async def noise_test(lab, out, n_texts=8, reps=4):
     import random
-
-    texts = list(corpus_texts().values())
-    pick = random.Random(2).sample(texts, n_texts)
-    qs = {pid: question(CANDIDATES[pid], int(c["qk"].split("#")[1])) for pid, c in chosen.items()}
-    sds: dict[str, list[float]] = {pid: [] for pid in chosen}
-    for t in pick:
+    texts = random.Random(2).sample(list(corpus_texts().values()), n_texts)
+    questions = all_questions()
+    deviations = {key: [] for key in questions}
+    for text in texts:
         runs = []
-        for r in range(reps):
-            order = list(qs)
-            random.Random(100 + r).shuffle(order)
-            runs.append(await lab.ask_many({"text": t}, {k: qs[k] for k in order}))
-        for pid in chosen:
-            sds[pid].append(labkit.sd([norm(CANDIDATES[pid], run[pid]) for run in runs if pid in run]))
-    return {pid: round(mean(v), 4) for pid, v in sds.items()}
+        for run in range(reps):
+            order = list(questions)
+            random.Random(100 + run).shuffle(order)
+            runs.append(await score_all(lab, text, {k: questions[k] for k in order}))
+        for key in deviations:
+            deviations[key].append(labkit.sd([row[key] for row in runs]))
+    return {
+        "status": "diagnostic_only",
+        "note": "Reordering is a repeatability probe, not an independent verifier or a confidence interval.",
+        "mean_standard_deviation": {key: mean(values) for key, values in deviations.items()},
+    }
 
 
-async def main(which: list[str]) -> int:
+async def main(which):
     mode = which[0] if which else "screen"
-    out = labkit.new_run_dir(f"slop-{mode}" if mode != "screen" else "slop")
+    if mode not in ("screen", "prefix", "noise"):
+        raise ValueError("choose screen, prefix or noise")
+    out = labkit.new_run_dir(f"slop-diagnostic-{mode}")
     async with Lab() as lab:
+        result = await {"screen": screen, "prefix": prefix_test, "noise": noise_test}[mode](lab, out)
+        labkit.dump(out / "metadata.json", lab.metadata())
+        labkit.dump(out / "requests.json", lab.records)
+        labkit.dump(out / "results.json", result)
         if mode == "screen":
-            res = await screen(lab, out)
-            labkit.dump(out / "chosen.json", select(json.loads((out / "scores.json").read_text())))
-            (out / "summary.md").write_text(summarise(res))
-        else:
-            chosen = json.loads(latest("chosen.json").read_text())
-            res = await (prefix_test(lab, chosen, out) if mode == "prefix" else noise_test(lab, chosen))
-        labkit.dump(out / "results.json", res)
-        print(json.dumps(res, indent=1) if mode != "screen" else summarise(res))
-        print(f"calls {lab.calls}, cost ${lab.cost:.4f}, errors {lab.errors[:3]}")
+            (out / "summary.md").write_text(summarise(result))
+        print(f"diagnostic_only: {mode}; {lab.calls} calls; cost ${lab.cost:.4f}; {out}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main(sys.argv[1:])))
+    raise SystemExit(asyncio.run(main(sys.argv[1:])))

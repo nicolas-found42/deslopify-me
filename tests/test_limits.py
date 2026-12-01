@@ -5,6 +5,7 @@ import time
 import pytest
 
 import engine
+import preservation
 import runner
 from state import RunState
 
@@ -23,6 +24,10 @@ class Scorer:
 
     async def faithful(self, original, text):
         return 1.0, 0
+
+    async def audit(self, original, text):
+        _, questions = preservation.audit_request(original, text)
+        return preservation.Audit(dict.fromkeys(questions, .99), tuple(questions)), 0
 
 
 class Writer:
@@ -48,11 +53,12 @@ def cfg(**kw):
     return engine.Config(**base)
 
 
-def test_target_grade_ends_the_run_as_a_success_once_reached():
+def test_target_grade_only_ends_polishing_after_every_floor_and_final_verifier_pass():
     result, st, _ = go(cfg(target_grade=0.8))
     assert result == EDITED
     assert st.success and st.status == 'done'
-    assert 'target grade 0.80' in st.outcome
+    assert st.outcome_code == 'PASS'
+    assert st.final_validation['final_verifier_checked']
     assert st.iteration == 1  # polish=50 would have kept going; the grade ended it
 
 
@@ -60,7 +66,20 @@ def test_target_grade_already_met_by_the_input_makes_no_edit():
     writer = Writer()
     result, st, _ = go(cfg(target_grade=0.3), writer, Scorer(bad=.9))
     assert result == SOURCE and writer.calls == 0
-    assert st.success and 'target grade' in st.outcome
+    assert st.success and st.outcome_code == 'PASS'
+
+
+def test_high_mean_cannot_override_one_failed_parameter():
+    class OneFailure(Scorer):
+        async def score(self, text, shuffle_seed=None):
+            scores = {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
+            scores['voice'] = .79
+            return scores, 0
+
+    result, st, _ = go(cfg(target_grade=.8, max_iters=1), scorer=OneFailure())
+    assert engine.mean(st.scores) > .95
+    assert not st.success
+    assert st.scores['voice'] < .8
 
 
 def test_target_grade_never_reached_does_not_stop_the_run_early():

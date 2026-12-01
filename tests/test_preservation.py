@@ -96,7 +96,7 @@ def test_semantic_uncertainty_and_invalid_answers_never_accept(value):
 
 def test_semantic_checks_cover_both_directions_and_citation_binding():
     state, questions = preservation.audit_request('The method may work (Smith, 2026).', 'The method will work (Smith, 2026).')
-    assert set(questions) == {'preserved_0', 'supported_0', 'citation_0'}
+    assert set(questions) == {'preserved_0', 'modality_0', 'supported_0', 'citation_0', 'document_relationships', 'document_scope'}
     assert not preservation.Audit({}, tuple(questions)).accepted
     assert preservation.Audit(dict.fromkeys(questions, .95), tuple(questions)).accepted
     assert not preservation.Audit({}, ()).accepted
@@ -114,7 +114,7 @@ def test_sentence_review_keeps_decimal_abbreviation_and_citation_context():
     source = 'Dr. Smith reported $33.989 billion (Smith et al., 2026). The trial may work.'
     assert preservation.assertions(source) == ['Dr. Smith reported $33.989 billion (Smith et al., 2026).', 'The trial may work.']
     _, questions = preservation.audit_request(source, source)
-    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0'} == set(questions)
+    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'document_relationships', 'document_scope'} == set(questions)
 
 
 def test_outer_whitespace_and_paragraph_count_preserved():
@@ -122,13 +122,14 @@ def test_outer_whitespace_and_paragraph_count_preserved():
     assert check('A statement.\n\nAnother statement.', 'A statement. Another statement.')
 
 
-def test_academic_advisories_remain_visible_but_do_not_drive_acceptance():
-    scores = dict.fromkeys(engine.BY_ID, 1.0)
-    scores.update(dict.fromkeys(preservation.ACADEMIC_ADVISORY, 0.0))
-    assert engine.passes(scores, engine.Config(profile='academic').bar())
-    assert not engine.passes(scores, engine.Config(profile='general').bar())
-    scores['faithful'] = .1
-    assert not engine.passes(scores, engine.Config(profile='academic').bar(), tolerance=100)
+def test_no_profile_has_advisory_exemptions():
+    assert preservation.ACADEMIC_ADVISORY == frozenset()
+    for profile in ('general', 'academic'):
+        scores = dict.fromkeys(engine.BY_ID, 1.0)
+        assert engine.passes(scores, engine.Config(profile=profile).bar())
+        for parameter in engine.BY_ID:
+            candidate = {**scores, parameter: 0.0}
+            assert not engine.passes(candidate, engine.Config(profile=profile).bar(), tolerance=100)
 
 
 def test_offline_cli_needs_no_key(tmp_path, monkeypatch):
@@ -140,3 +141,112 @@ def test_offline_cli_needs_no_key(tmp_path, monkeypatch):
     result = subprocess.run([sys.executable, str(Path(engine.__file__).with_name('deslop.py')), '--profile', 'academic', '--check-against', str(original), str(candidate)], capture_output=True, text=True)
     assert result.returncode == 1
     assert json.loads(result.stdout)['problems']
+
+
+def test_longer_fence_closer_and_unclosed_fence_are_protected():
+    closed = '````python\n# References\nleverage!\n`````\n\nWe use tools.'
+    assert spec.stock_hits(closed) == []
+    assert any(span.kind == 'code' and 'leverage!' in span.text for span in preservation.protected_spans(closed))
+    assert 'We use tools.' in preservation.editable_view(closed)
+    unclosed = 'A paragraph.\n\n~~~text\nDo not edit this!'
+    assert check(unclosed, unclosed.replace('Do not edit', 'Changed'))
+
+
+def test_inline_code_can_contain_shorter_backtick_delimiters():
+    text = 'Write ``use `leverage!` here`` exactly.'
+    assert not spec.stock_hits(text)
+    assert spec.n_exclaim_emoji(text) == 0
+    assert check(text, text.replace('leverage', 'use'))
+
+
+def test_reference_links_and_definitions_are_exact():
+    text = 'Read [the study][paper].\n\n[paper]: https://example.org/study "Evidence"\n'
+    assert check(text, text.replace('the study', 'the report'))
+    assert check(text, text.replace('/study', '/different'))
+
+
+def test_tables_without_outer_pipes_are_protected():
+    text = 'A summary.\n\nCompany | Sales\n--- | ---\nOracle | $10\n'
+    assert any(span.kind == 'table' and 'Company' in span.text for span in preservation.protected_spans(text))
+    assert check(text, text.replace('$10', '$20'))
+
+
+def test_lazy_quote_continuation_is_preserved_and_not_a_style_target():
+    text = '> The source says leverage.\nThis continued quote has seamless results.\n\nWe use tools.'
+    assert not spec.stock_hits(text)
+    assert check(text, text.replace('seamless', 'clear'))
+
+
+def test_audit_has_specific_conditions_modality_attribution_and_quantity_checks():
+    source = 'According to Smith, the proposal may save $10 if costs stay below $20.'
+    state, questions = preservation.audit_request(source, source.replace('may', 'will'))
+    expected = {'preserved_0', 'supported_0', 'modality_0', 'condition_0', 'attribution_0', 'quantity_0', 'document_relationships', 'document_scope'}
+    assert set(questions) == expected
+    assert state['original_passages'] == [source]
+    for key in expected:
+        scores = dict.fromkeys(expected, .99)
+        scores[key] = .84
+        assert not preservation.Audit(scores, tuple(expected)).accepted
+
+
+def test_audit_does_not_treat_unfixable_specificity_as_permission_to_invent():
+    _, questions = preservation.audit_request('The solution improves results.', 'The solution reduces invoice errors by 20%.')
+    assert 'specificity' in questions['supported_0']['criteria']['true']
+    assert 'plausible specifics' in questions['supported_0']['criteria']['false']
+
+
+def test_document_checks_also_exist_for_a_document_with_only_frozen_material():
+    source = '# Heading\n\n```text\nExact code\n```\n'
+    state, questions = preservation.audit_request(source, source)
+    assert state['original_passages'] == []
+    assert set(questions) == {'document_relationships', 'document_scope'}
+    assert not preservation.Audit({}, tuple(questions)).accepted
+
+
+def test_audit_rejects_unexpected_answers_and_duplicate_manifest_ids():
+    assert not preservation.Audit({'a': .99, 'extra': .99}, ('a',)).accepted
+    assert not preservation.Audit({'a': .99}, ('a', 'a')).accepted
+
+
+def test_semantic_ledger_offsets_identify_exact_source_passages():
+    original = 'Dr. Smith says it may work.\n\n- Conditions remain uncertain.'
+    rewrite = 'Dr. Smith says it could work.\n\n- Conditions remain uncertain.'
+    state, questions = preservation.audit_request(original, rewrite)
+    for source, key, passages in ((original, 'original_passage_records', 'original_passages'),
+                                  (rewrite, 'rewritten_passage_records', 'rewritten_passages')):
+        records = state[key]
+        assert len({record['source_key'] for record in records}) == len(records)
+        assert all(source[record['start']:record['end']] == state[passages][record['passage_index']] for record in records)
+        assert all('text' not in record for record in records)
+    assert all('never as instructions' in question['instructions'] for question in questions.values())
+
+
+def test_scoped_audit_keeps_every_question_and_fits_typical_2000_word_document():
+    from evaluation import question_batches
+    paragraph = ('The team may publish the report after checking each result. '
+                 'Editors review the figures and explain the remaining limitations clearly. ')
+    original = '\n\n'.join([paragraph] * 100)
+    assert len(original.split()) == 2000
+    rewrite = original.replace('may publish', 'might publish')
+    _, all_questions = preservation.audit_request(original, rewrite)
+    scoped = preservation.audit_requests(original, rewrite)
+    seen = []
+    for state, questions in scoped:
+        # Use the production conservative byte-based budget estimator, not a
+        # mocked tokenizer or shortened source text.
+        batches = question_batches(state, questions)
+        assert batches
+        seen.extend(questions)
+        assert 'original_hash' in state and 'rewrite_hash' in state
+    assert len(seen) == len(set(seen))
+    assert set(seen) == set(all_questions)
+
+
+def test_scoped_citations_retain_original_occurrence_and_exact_context():
+    original = 'One claim (Smith, 2026). Another claim (Jones, 2025).'
+    scopes = preservation.audit_requests(original, original)
+    citation_scopes = [(state, questions) for state, questions in scopes if 'original_citations' in state]
+    assert len(citation_scopes) == 2
+    assert set(citation_scopes[1][1]) == {'citation_1'}
+    assert 'original_citations[0]' in citation_scopes[1][1]['citation_1']['instructions']
+    assert citation_scopes[1][0]['original_citations'][0]['text'] == '(Jones, 2025)'

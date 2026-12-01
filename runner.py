@@ -1,12 +1,13 @@
 """Starting a run: everything between "here is a text and a team" and a thread that edits it. The CLI and the TUI both go through `start`.
 
 `Settings` is what the user chooses (team, judge, budget, search limits). The last choices are kept in ~/.config/deslopify-me/settings.json:
-model names, prices and numbers only. No key and no text is ever stored there.
+Model choices, writing preferences and search limits only. No key or input document is stored there.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import threading
 from collections import Counter
@@ -20,7 +21,7 @@ import providers
 from state import RunState
 
 HERE = Path(__file__).parent
-DEFAULT_JUDGE = "typesafe/jev-1.14"
+DEFAULT_JUDGE = battery.DEFAULT_JUDGE
 JUDGE_KEY = providers.PROVIDERS[providers.OPENROUTER]  # TypeSafe Jev is served through OpenRouter's System One endpoint
 
 
@@ -36,16 +37,17 @@ def default_team() -> list[providers.Member]:
 class Settings:
     team: list[providers.Member] = field(default_factory=default_team)
     profile: str = "general"
+    audience: str = "source"
     judge: str = DEFAULT_JUDGE
     budget: float = 1.0  # dollars; 0 = no limit
     k: int = 12
     patience: int = 6
-    tolerance: int = 1
-    polish: int = 3
+    tolerance: int = 0  # retained for compatibility; nonzero values are rejected
+    polish: int = 0
     max_iters: int = 0  # round limit; 0 = none
     time_limit: float = 0.0  # seconds; 0 = none
-    target_grade: float | None = None  # stop as a success at this grade (0..1); None = none
-    threshold: float | None = None
+    target_grade: float | None = None  # optional polishing aim; never waives a mandatory floor
+    threshold: float | None = None  # retained to give old callers an explicit migration error
     unit_words: int = 220
     temp: str = "0.2,0.5"
     allow: str = ""
@@ -55,7 +57,7 @@ class Settings:
     def config(self) -> engine.Config:
         low, high = (float(x) for x in self.temp.split(","))
         specs = {m.spec: engine.writer_spec(m) for m in self.team}
-        return engine.Config(profile=self.profile, k=self.k, threshold=self.threshold, budget=self.budget or None, max_iters=self.max_iters or None,
+        return engine.Config(profile=self.profile, audience=self.audience, k=self.k, threshold=self.threshold, budget=self.budget or None, max_iters=self.max_iters or None,
                              time_limit=self.time_limit or None, target_grade=self.target_grade, patience=self.patience,
                              polish=self.polish, tolerance=self.tolerance, writers=list(specs), temp_range=(low, high), jev_model=self.judge, unit_words=self.unit_words,
                              allow=frozenset(w.strip().lower() for w in self.allow.split(",") if w.strip()),
@@ -82,21 +84,33 @@ class Settings:
             out.append("Temperature must be 'low,high' between 0 and 2, like 0.2,0.5.")
         if self.profile not in ("general", "academic"):
             out.append("Profile must be general or academic.")
+        if not isinstance(self.audience, str) or not self.audience.strip():
+            out.append('Audience must describe the intended reader, or use "source" to preserve the source audience.')
+        if self.tolerance != 0 or isinstance(self.tolerance, bool):
+            out.append("Every parameter is mandatory: tolerance must be 0.")
+        if self.threshold is not None:
+            out.append("A global threshold override is no longer supported. Use the versioned per-parameter floors in the battery.")
         if self.target_grade is not None and not 0 < self.target_grade <= 1:
-            out.append("The target grade must be above 0 and at most 1, like 0.85.")
-        if self.time_limit < 0 or self.max_iters < 0 or self.budget < 0:
-            out.append("Budget, time limit and round limit cannot be negative.")
+            out.append("The optional polishing target must be above 0 and at most 1, like 0.85; it cannot establish success.")
+        for name in ("budget", "time_limit"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                out.append(f"{name.replace('_', ' ').capitalize()} must be a finite nonnegative number.")
+        for name, minimum in (("k", 1), ("patience", 1), ("polish", 0), ("max_iters", 0), ("unit_words", 20)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                out.append(f"{name.replace('_', ' ').capitalize()} must be an integer of at least {minimum}.")
         return out
 
     # -- saved choices --------------------------------------------------------------------------------------------------------
     def to_dict(self) -> dict:
-        return {"team": [{"provider": m.provider, "model": m.model, "price_in": m.price_in, "price_out": m.price_out, "unmetered": m.unmetered} for m in self.team],
-                "profile": self.profile, "judge": self.judge, "budget": self.budget, "k": self.k, "patience": self.patience, "tolerance": self.tolerance,
+        return {"settings_version": 2, "team": [{"provider": m.provider, "model": m.model, "price_in": m.price_in, "price_out": m.price_out, "unmetered": m.unmetered} for m in self.team],
+                "profile": self.profile, "audience": self.audience, "judge": self.judge, "budget": self.budget, "k": self.k, "patience": self.patience, "tolerance": self.tolerance,
                 "polish": self.polish, "max_iters": self.max_iters, "time_limit": self.time_limit, "target_grade": self.target_grade, "threshold": self.threshold, "unit_words": self.unit_words, "temp": self.temp, "allow": self.allow}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
-        """Tolerant of a hand-edited or older file: a field that is missing or of the wrong type keeps its default."""
+        """Load preferences while migrating old tolerance/threshold bypasses to the mandatory policy."""
         s = cls()
         team = []
         for row in d.get("team", []) if isinstance(d.get("team"), list) else []:
@@ -105,15 +119,15 @@ class Settings:
                 team.append(providers.Member(row["provider"], row["model"], num(row.get("price_in")), num(row.get("price_out")), bool(row.get("unmetered"))))
         if team:
             s.team = team
-        for name in ("profile", "judge", "temp", "allow"):
+        for name in ("profile", "audience", "judge", "temp", "allow"):
             if isinstance(d.get(name), str):
                 setattr(s, name, d[name])
         if isinstance(d.get("target_grade"), (int, float)) and not isinstance(d.get("target_grade"), bool) and 0 < d["target_grade"] <= 1:
             s.target_grade = float(d["target_grade"])
-        for name in ("budget", "threshold", "time_limit"):
-            if isinstance(d.get(name), (int, float)) and not isinstance(d.get(name), bool) and d[name] >= 0:
+        for name in ("budget", "time_limit"):
+            if isinstance(d.get(name), (int, float)) and not isinstance(d.get(name), bool) and math.isfinite(d[name]) and d[name] >= 0:
                 setattr(s, name, float(d[name]))
-        for name in ("k", "patience", "tolerance", "polish", "max_iters", "unit_words"):
+        for name in ("k", "patience", "polish", "max_iters", "unit_words"):
             if isinstance(d.get(name), int) and not isinstance(d.get(name), bool) and d[name] >= 0:
                 setattr(s, name, d[name])
         if s.profile not in ("general", "academic"):
@@ -180,15 +194,18 @@ def start(text: str, settings: Settings, out_dir: Path | None = None) -> Run:
         raise StartError(" ".join(problems))
     if not text.strip():
         raise StartError("The input is empty.")
-    battery.use(battery.load(settings.battery))
-    cfg = settings.config()
+    try:
+        battery.use(battery.load(settings.battery))
+        cfg = settings.config()
+    except (OSError, TypeError, ValueError) as e:
+        raise StartError(f"Invalid acceptance policy: {e}") from e
     out_dir = out_dir or HERE / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "input.txt").write_text(text)
     members = {m.spec: m for m in settings.team}
-    st = RunState(cfg={"profile": cfg.profile, "writers": cfg.writers, "copies": cfg.copies, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience,
+    st = RunState(cfg={"profile": cfg.profile, "audience": cfg.audience, "writers": cfg.writers, "copies": cfg.copies, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience,
                        "threshold": cfg.threshold, "polish": cfg.polish, "max_iters": cfg.max_iters, "time_limit": cfg.time_limit,
-                       "target_grade": cfg.target_grade}, out_dir=out_dir, source_text=text)
+                       "target_grade": cfg.target_grade, "tolerance": 0}, out_dir=out_dir, source_text=text)
     judge_key = JUDGE_KEY.key() or ""
     result: dict[str, str] = {}
 
@@ -203,7 +220,16 @@ def start(text: str, settings: Settings, out_dir: Path | None = None) -> Run:
             asyncio.run(go())
         except Exception as e:
             if st.status != "error":
-                st.set(status="error", success=False, outcome=f"ERROR: {type(e).__name__}: {str(e)[:200]}")
+                message = f"ERROR: {type(e).__name__}: {str(e)[:200]}"
+                evaluation = {**st.evaluation, "passed": False, "status": "INCOMPLETE",
+                              "errors": [*st.evaluation.get("errors", []), message]}
+                final = {**st.final_validation, "passed": False, "status": "INCOMPLETE", "runtime_error": message}
+                st.set(status="error", phase="error", success=False, outcome_code="INCOMPLETE", outcome=message,
+                       text=st.text or text, evaluation=evaluation, final_validation=final)
+                try:
+                    engine.write_report(st, cfg.bar())
+                except OSError as report_error:
+                    st.set(outcome=message + f" Report update also failed: {type(report_error).__name__}.")
 
     thread = threading.Thread(target=worker, daemon=True)
     thread.start()

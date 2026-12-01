@@ -306,7 +306,8 @@ class SetupScreen(Screen):
                     yield Input(str(s.k), type="integer", id="k")
                     yield Static("keep words", classes="label")
                     yield Input(s.allow, placeholder="robust,landscape", id="allow", tooltip="Stock words that may stay in the text")
-                yield Static("Stop the run when…  (the first one reached ends it; s stops it by hand, x stops it now)", classes="title")
+                yield Static("All 28 criteria must pass, followed by final document validation.", classes="hint")
+                yield Static("Search limits  (s stops after the round, x stops now)", classes="title")
                 with Horizontal(classes="options"):
                     yield Static("budget $", classes="label")
                     yield Input(f"{s.budget:g}" if s.budget else "", placeholder="off", type="number", id="budget", tooltip="Spend (judge + writers) that ends the run; blank or 0 = off")
@@ -314,21 +315,22 @@ class SetupScreen(Screen):
                     yield Input(str(s.max_iters) if s.max_iters else "", placeholder="off", type="integer", id="max_iters", tooltip="Round limit; blank or 0 = off")
                     yield Static("minutes", classes="label")
                     yield Input(f"{s.time_limit / 60:g}" if s.time_limit else "", placeholder="off", type="number", id="minutes", tooltip="Time limit; it cuts a round in progress. Blank or 0 = off")
-                    yield Static("grade ≥", classes="label")
-                    yield Input(f"{s.target_grade:g}" if s.target_grade else "", placeholder="off", type="number", id="target", tooltip="Stop as a success once the grade (mean over all parameters, 0 to 1) reaches this, like 0.85")
                 with Collapsible(title="More options", collapsed=True):
                     with Horizontal(classes="options"):
                         yield Static("patience", classes="label")
                         yield Input(str(s.patience), type="integer", id="patience")
-                        yield Static("tolerance", classes="label")
-                        yield Input(str(s.tolerance), type="integer", id="tolerance")
                         yield Static("polish", classes="label")
-                        yield Input(str(s.polish), type="integer", id="polish")
+                        yield Input(str(s.polish), type="integer", id="polish", tooltip="Optional extra search after all floors pass; 0 stops at the first complete pass")
+                        yield Static("mean aim", classes="label")
+                        yield Input(f"{s.target_grade:g}" if s.target_grade else "", placeholder="off", type="number", id="target", tooltip="Optional polishing aim only. A diagnostic mean never waives a mandatory floor or final validation.")
                     with Horizontal(classes="options"):
                         yield Static("unit words", classes="label")
                         yield Input(str(s.unit_words), type="integer", id="unit_words")
                         yield Static("temperature", classes="label")
                         yield Input(s.temp, id="temp")
+                    with Horizontal(classes="options"):
+                        yield Static("audience", classes="label")
+                        yield Input(s.audience, placeholder="source", id="audience", tooltip="The intended reader; source preserves the audience implied by the original")
                 yield Static("", id="problems")
                 yield Button("▶  Start deslopifying   ctrl+r", id="start", variant="success")
         yield Footer()
@@ -523,12 +525,13 @@ class SetupScreen(Screen):
             target = float(target_text) if target_text and float(target_text) else None
             if target is not None and not 0 < target <= 1:
                 self.query_one("#target", Input).focus()
-                self.notify("The target grade must be above 0 and at most 1, like 0.85. Blank turns it off.", severity="error")
+                self.notify("The optional polishing aim must be above 0 and at most 1. Blank turns it off; every floor remains mandatory.", severity="error")
                 return None
-            return Settings(team=list(self.team), profile=str(self.query_one("#profile", Select).value), judge=str(self.query_one("#judge", Select).value),
+            return Settings(team=list(self.team), profile=str(self.query_one("#profile", Select).value),
+                            audience=self.query_one("#audience", Input).value.strip() or "source", judge=str(self.query_one("#judge", Select).value),
                             allow=self.query_one("#allow", Input).value, temp=self.query_one("#temp", Input).value.strip() or "0.2,0.5",
-                            threshold=self.settings.threshold, system=self.settings.system, battery=self.settings.battery,
-                            budget=number("budget", float), k=number("k", int, 1), patience=number("patience", int, 1), tolerance=number("tolerance", int),
+                            system=self.settings.system, battery=self.settings.battery,
+                            budget=number("budget", float), k=number("k", int, 1), patience=number("patience", int, 1), tolerance=0,
                             polish=number("polish", int), unit_words=number("unit_words", int, 20), max_iters=number("max_iters", int),
                             time_limit=number("minutes", float) * 60, target_grade=target)
         except ValueError:

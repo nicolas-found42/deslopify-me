@@ -1,8 +1,9 @@
-"""Test corpus for the deslopifier: hand-written pairs of the same content, once sloppy and once plain.
+"""Legacy illustrative fixtures for synthetic diagnostics, not human calibration.
 
 `sloppy` carries the patterns the deslopifier must remove (stock AI vocabulary, hedges, filler, chatbot phrases, meta-commentary,
-pep-talk, em dashes, "not X but Y", parataxis, run-ons). `clean` says the same things plainly. Both hold the same facts, so
-(sloppy, clean) is a positive pair for the meaning gates and clean is a positive for every slop parameter.
+pep-talk, em dashes, "not X but Y", parataxis, run-ons). `clean` is an intended
+simpler version. The labels were not independently adjudicated: a pair may omit
+or reinterpret a claim, and a clean example may fail a contextual requirement.
 
 `PLAIN` are human-style texts that are not slop: false-positive checks. `corrupt()` makes meaning-breaking variants by code
 (a fact dropped, a claim invented, a number changed, an unrelated text), the negatives for the gates.
@@ -11,6 +12,9 @@ from __future__ import annotations
 
 import random
 import re
+
+CORPUS_PROVENANCE = "legacy_synthetic_diagnostic"
+CALIBRATION_ELIGIBLE = False
 
 PAIRS: list[dict] = [
     {

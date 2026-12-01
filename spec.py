@@ -1,16 +1,9 @@
-"""What "deslopified" means, computed in code wherever it is countable.
+"""Shared prose analysis, localized screening evidence, and preservation checks.
 
-Three groups, all generic (nothing here knows what the text is about):
-
-  * `COMPUTED`: slop parameters scored 0..1 from the text itself: run-ons, sentence length, "and" chains, comma splices, staccato runs,
-    dashes, exclamation marks and emoji, stock AI vocabulary, chatbot and meta phrases, "not X but Y". Exact, so they carry no Jev noise
-    (Jev cannot see comma splices: lab E6, AUC 0.59-0.77).
-  * `check(text, source)`: hard gates a rewrite must pass before it is scored. They protect the content: every number, URL, code span and
-    proper name of the source survives, the document structure (headings, list items, code blocks) is unchanged, the length stays in range.
-  * `sentence_report(text)`: the concrete breaches, quoted back to the writer so a repair is a precise edit.
-
-Protected spans (fenced code, inline code, URLs, e-mail addresses) are masked before any prose check, so a URL with a dash or a
-code sample with "!" is never counted as slop.
+Counts and regex matches are deterministic observations, not quality judgments.
+The eleven historical COMPUTED scores remain diagnostic compatibility helpers;
+mandatory hybrid criteria require contextual judgments in the engine. The same
+offset-preserving analysis view feeds words, sentences, findings, and Jev.
 """
 from __future__ import annotations
 
@@ -18,6 +11,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 import preservation
+
+NORMALIZER_VERSION = '2.0'
+SEGMENTER_VERSION = '2.0'
 
 # --------------------------------------------------------------------------- text structure
 _FENCE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?^[ \t]*\1[ \t]*$")
@@ -28,15 +24,53 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
 _TABLE = re.compile(r"^\s*\|.*\|\s*$")
 _QUOTE = re.compile(r"^\s*>")
 _BOLD = re.compile(r"\*\*[^*\n]+\*\*|__[^_\n]+__")
-_EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿⭐⭕️]")
+# Explicit emoji presentation characters/sequences, not the whole dingbat or
+# mathematical-symbol blocks. A variation selector by itself is not an emoji.
+_EMOJI_BASE = (r"[\U0001F300-\U0001FAFF]"
+               r"|[⌚⌛⏩⏪⏫⏬⏰⏳☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➰➿⬛⬜⭐⭕]"
+               r"|[☀☁☂☃☄☎☑☘☝☠☢☣☦☪☮☯☸☹☺♀♂♟♠♣♥♦♨♻⚒⚔⚕⚖⚗⚙⚛⚜⚠⚰⚱⛏⛑⛓⛩⛰⛱⛴⛷⛸⛹✂✈✉✌✍✏✒✔✖✝✡✳✴❄❇❣❤➡]\ufe0f")
+_EMOJI = re.compile(r"(?:[\U0001F1E6-\U0001F1FF]{2}|[0-9#*]\ufe0f?\u20e3|(?:" + _EMOJI_BASE +
+                    r")(?:\ufe0f|[\U0001F3FB-\U0001F3FF])*(?:\u200d(?:" + _EMOJI_BASE +
+                    r")(?:\ufe0f|[\U0001F3FB-\U0001F3FF])*)*)")
 _DASH = re.compile(r"[–—]|\s-{1,2}\s|--")
 
 _CURLY = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
 
 
+def analysis_view(text: str, profile: str = 'general', *, semantic: bool = False) -> str:
+    """Offset-preserving prose, with protected material and Markdown syntax masked.
+
+    Both profiles analyze the same characters; their rubrics supply context.
+    List contents are visible. Smart apostrophes are normalized only in this
+    analysis copy, never in the returned document. Semantic mode retains inline
+    evidence for preservation checks while still excluding frozen block content.
+    This is a bounded Markdown recognizer, not a complete CommonMark parser.
+    """
+    if profile not in {'general', 'academic'}:
+        raise ValueError(f'Unknown profile: {profile}')
+    chars = list(text)
+    for span in preservation.protected_spans(text):
+        is_block = span.kind in {'references', 'heading', 'table', 'footnote'} or (
+            span.kind == 'code' and '\n' in span.text) or (
+            span.kind == 'quotation' and span.text.lstrip().startswith('>'))
+        if not semantic or is_block:
+            chars[span.start:span.end] = ['\n' if c == '\n' else '\r' if c == '\r' else ' ' for c in span.text]
+    view = ''.join(chars)
+    # Mask markers, not the list contents; preserve coordinates into original.
+    for m in re.finditer(r'(?m)^\s{0,3}(?:[-*+•]|\d+[.)])[^\S\n]+', view):
+        chars[m.start():m.end()] = ['\n' if c == '\n' else ' ' for c in m[0]]
+    for m in re.finditer(r'(?m)^[ \t]*(?:[-*_][ \t]*){3,}$', view):
+        chars[m.start():m.end()] = [' ' for _ in m[0]]
+    # Emphasis markup is not a word and is not itself punctuation evidence.
+    for m in re.finditer(r'(?<!\w)(\*{1,3}|_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)', view):
+        for a, b in ((m.start(), m.start() + len(m[1])), (m.end() - len(m[1]), m.end())):
+            chars[a:b] = [' '] * (b - a)
+    return ''.join(chars).translate(str.maketrans({'‘': "'", '’': "'"}))
+
+
 def mask(text: str) -> str:
-    """Editable prose with protected material blanked for style checks."""
-    return preservation.editable_view(text)
+    """Compatibility name for the shared editable analysis view."""
+    return analysis_view(text)
 
 
 def kind_of(line: str) -> str:
@@ -60,23 +94,82 @@ def _strip_inline_md(s: str) -> str:
     return re.sub(r"(?<!\w)(_{1,3})(?=\S)([^_\n]+?)(?<=\S)\1(?!\w)", r"\2", s)
 
 
-def prose_sentences(text: str) -> list[str]:
-    """The sentences of the running prose: no headings, list items, tables or code. A short line ending in ':' (a lead-in) and a
-    greeting or sign-off line of three words or fewer are not sentences."""
-    out = []
-    for line in mask(text).split("\n"):
-        if kind_of(line) not in ("prose", "quote"):
-            continue
-        line = _strip_inline_md(line.strip().lstrip(">").strip())
-        for s in re.split(r"(?<=[.?!])\s+(?=[A-Z\"'(\[])", line):
-            s = s.strip()
-            if s and not (s.endswith(":") and len(s.split()) <= 6) and not (len(s.split()) <= 3 and "," in s and s.endswith(",")):
-                out.append(s)
+_WORD = re.compile(r"\d+(?:[,.]\d+)*(?:[eE][+−-]?\d+)?|[^\W_]+(?:'[^\W_]+)*(?:-[^\W_]+(?:'[^\W_]+)*)*", re.UNICODE)
+_ABBREVIATION = re.compile(r'(?:\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Inc|Corp|Ltd|vs|etc|Fig|Figs|Eq|Eqs|No|Nos|Vol|pp|p)|\bet al|\bU\.S|\bU\.K|\be\.g|\bi\.e)\.$', re.I)
+
+
+@dataclass(frozen=True)
+class Sentence:
+    start: int
+    end: int
+    text: str
+    block: int
+
+    @property
+    def words(self) -> tuple[str, ...]:
+        return tuple(m[0] for m in _WORD.finditer(self.text))
+
+
+def sentence_spans(text: str, profile: str = 'general', *, semantic: bool = False) -> list[Sentence]:
+    """Prose sentences with stable source offsets, including prose in list items.
+
+    Soft-wrapped lines are one paragraph. A new list item is a separate block.
+    Decimal points, initials, common abbreviations, and inline evidence do not
+    create accidental boundaries. The detector is deliberately conservative.
+    """
+    view = analysis_view(text, profile, semantic=semantic)
+    blocks: list[tuple[int, int]] = []
+    start: int | None = None
+    offset = 0
+    for original_line in text.splitlines(keepends=True):
+        end = offset + len(original_line)
+        line = view[offset:end]
+        if not line.strip():
+            if start is not None:
+                blocks.append((start, offset))
+                start = None
+        else:
+            if _LIST_ITEM.match(original_line) and start is not None:
+                blocks.append((start, offset))
+                start = None
+            if start is None:
+                start = offset
+        offset = end
+    if start is not None:
+        blocks.append((start, len(text)))
+    out: list[Sentence] = []
+    inline = preservation.protected_spans(text) if semantic else []
+    for block, (lo, hi) in enumerate(blocks):
+        begin = lo
+        for m in re.finditer(r'[.!?]+(?=\s|$)', view[lo:hi]):
+            end = lo + m.end()
+            punctuation = lo + m.start()
+            if any(s.start <= punctuation < s.end for s in inline):
+                continue
+            prefix = view[begin:end]
+            if m[0] == '.' and (_ABBREVIATION.search(prefix) or re.search(r'\b[A-Z]\.$', prefix)):
+                continue
+            _append_sentence(out, view, begin, end, block)
+            begin = end
+        _append_sentence(out, view, begin, hi, block)
     return out
 
 
+def _append_sentence(out: list[Sentence], view: str, lo: int, hi: int, block: int) -> None:
+    while lo < hi and view[lo].isspace():
+        lo += 1
+    while hi > lo and view[hi - 1].isspace():
+        hi -= 1
+    if hi > lo and _WORD.search(view[lo:hi]):
+        out.append(Sentence(lo, hi, view[lo:hi], block))
+
+
+def prose_sentences(text: str) -> list[str]:
+    return [s.text for s in sentence_spans(text)]
+
+
 def words(text: str) -> list[str]:
-    return re.findall(r"[A-Za-z0-9$%][A-Za-z0-9$%'_.-]*", mask(text))
+    return [m[0] for m in _WORD.finditer(analysis_view(text))]
 
 
 def word_count(text: str) -> int:
@@ -84,10 +177,16 @@ def word_count(text: str) -> int:
 
 
 def structure(text: str) -> dict[str, int]:
-    """Counts the rewrite has to keep: headings, list items, table rows, fenced code blocks."""
-    kinds = [kind_of(line) for line in _FENCE.sub("", text).split("\n")]
-    return {"headings": kinds.count("heading"), "list items": kinds.count("list"), "table rows": kinds.count("table"),
-            "code blocks": len(_FENCE.findall(text)),
+    """Document counts derived from the same protected-span parser as scoring."""
+    protected = preservation.protected_spans(text)
+    chars = list(text)
+    for span in protected:
+        if span.kind in {'code', 'table', 'quotation', 'footnote'}:
+            chars[span.start:span.end] = ['\n' if c == '\n' else ' ' for c in span.text]
+    kinds = [kind_of(line) for line in ''.join(chars).split('\n')]
+    return {"headings": kinds.count("heading"), "list items": kinds.count("list"),
+            "table rows": sum(len(span.text.strip().splitlines()) for span in protected if span.kind == 'table'),
+            "code blocks": sum(bool(re.match(r'^ {0,3}(?:`{3,}|~{3,})', span.text)) for span in protected if span.kind == 'code'),
             "paragraphs": len([p for p in re.split(r'\n[ \t]*\n', text) if p.strip()])}
 
 
@@ -130,8 +229,8 @@ FILLER_RX = _rx(r"really", r"very", r"truly", r"incredibly", r"extremely", r"abs
 def stock_hits(text: str, allow: frozenset[str] = frozenset()) -> list[str]:
     """Stock AI words and phrases in the prose (not in code or links). `allow` holds lower-case words that may stay (the user's own
     words, or proper nouns the source capitalises)."""
-    hits = [m.group(0) for m in STOCK_RX.finditer(mask(text))]
-    return [h for h in hits if h.lower() not in allow]
+    allowed = {str(a).translate(_CURLY).casefold() for a in allow}
+    return [m[0] for m in STOCK_RX.finditer(mask(text)) if m[0].casefold() not in allowed]
 
 
 def phrase_hits(text: str) -> list[str]:
@@ -153,7 +252,7 @@ SHORT_WORDS, SHORT_RUN_MAX = 8, 3  # anti-ai-slop parataxis: no run of 4+ senten
 
 def _shape(excess: float, step: float) -> float:
     """1.0 when the rule holds; otherwise below the 0.80 line and falling with the size of the breach."""
-    return 1.0 if excess <= 0 else max(0.0, 0.79 - step * (excess - 1))
+    return 1.0 if excess <= 0 else max(0.0, 0.79 - step * max(0.0, excess - 1))
 
 
 def _longest_short_run(sents: list[str]) -> int:
@@ -185,82 +284,148 @@ OPEN_RX = re.compile(r"^(?:then|overall|however|notably|finally|first|second|thi
 
 
 def comma_splices(text: str) -> list[str]:
-    hits = []
-    for s in prose_sentences(text):
-        for m in SPLICE_RX.finditer(s):
-            before = s[: m.start()]
-            if before.count(",") == 0 and (INTRO_RX.match(s) or (OPEN_RX.match(s) and len(before.split()) <= 4)):  # an introductory word or clause, not two joined sentences
-                continue
-            hits.append(s[max(0, m.start() - 30) : m.end()])
-    return hits
+    """Compatibility view of possible splices from the shared evidence path."""
+    return [row['text'] for row in findings(text) if row['parameter_id'] == 'splice']
+
+
+def _dash_matches(view: str):
+    for match in _DASH.finditer(view):
+        # Numeric ranges and signs are content, not rhetorical punctuation.
+        before, after = view[:match.start()].rstrip(), view[match.end():].lstrip()
+        if before and after and before[-1].isdigit() and after[0].isdigit():
+            continue
+        yield match
+
+
+def _comma_count(text: str) -> int:
+    return sum(not (i and i + 1 < len(text) and text[i - 1].isdigit() and text[i + 1].isdigit())
+               for i, ch in enumerate(text) if ch == ',')
 
 
 def n_dashes(text: str) -> int:
-    lines = [ln for ln in mask(text).split("\n") if kind_of(ln) != "table" and not re.fullmatch(r"\s*[-=*_]{3,}\s*", ln)]  # table rules and --- are not dashes
-    return len(_DASH.findall("\n".join(_LIST_ITEM.sub("", ln, count=1) for ln in lines)))  # a list marker is not a dash
+    return sum(1 for _ in _dash_matches(analysis_view(text)))
 
 
 def n_exclaim_emoji(text: str) -> int:
-    return mask(text).count("!") + len(_EMOJI.findall(mask(text)))
+    view = analysis_view(text)
+    return len(list(re.finditer(r'!(?!=)', view))) + len(list(_EMOJI.finditer(view)))
 
 
 def _and_excess(text: str) -> float:
-    w = max(1, len(prose_words(text)))
-    return len(AND_RX.findall(mask(text))) - AND_PER_100 * max(1.0, w / 100)
+    view = analysis_view(text)
+    w = max(1, len(words(text)))
+    return len(AND_RX.findall(view)) - AND_PER_100 * max(1.0, w / 100)
 
 
 def prose_words(text: str) -> list[str]:
-    return " ".join(prose_sentences(text)).split()
+    return words(text)
 
 
-# the computed parameters: id -> score 0..1
-COMPUTED: dict = {
-    "len_sentence": lambda t: _shape(_max(len(s.split()) for s in prose_sentences(t)) - SENT_MAX_WORDS, 0.03),
-    "conj": lambda t: _shape(_max(len(CONJ_RX.findall(s)) for s in prose_sentences(t)) - CONJ_MAX, 0.15),
-    "and_chain": lambda t: _shape(_and_excess(t), 0.06),
-    "commas": lambda t: _shape(_max(s.count(",") for s in prose_sentences(t)) - COMMA_MAX, 0.15),
-    "staccato": lambda t: _shape(_longest_short_run(prose_sentences(t)) - SHORT_RUN_MAX, 0.2),
-    "splice": lambda t: _shape(len(comma_splices(t)), 0.2),
-    "dash": lambda t: _shape(n_dashes(t), 0.2),
-    "bang": lambda t: _shape(n_exclaim_emoji(t), 0.2),
-    "lex_stock": lambda t: _shape(len(stock_hits(t)), 0.2),
-    "lex_phrase": lambda t: _shape(len(phrase_hits(t)), 0.2),
-    "negpar_rx": lambda t: _shape(len(negpar_hits(t)), 0.2),
-}
+def findings(text: str, allow=(), profile: str = 'general') -> list[dict]:
+    """Localized candidates for contextual review, never acceptance decisions.
+
+    ``start``/``end`` are Unicode character offsets into the unmodified input,
+    so ``text[start:end]`` always equals each record's ``text``. Counts and
+    screening limits only explain why a span was selected. Absence of findings
+    never supplies a passing model answer. All eleven hybrid rules are judged.
+    """
+    view = analysis_view(text, profile)
+    allowed = {str(a).translate(_CURLY).casefold() for a in allow}
+    out: list[dict] = []
+
+    def add(pid, start, end, reason, observed, limit, *, scope='sentence'):
+        out.append({'parameter_id': pid, 'start': start, 'end': end, 'text': text[start:end],
+                    'reason': reason, 'observed': observed, 'screening_limit': limit,
+                    'scope': scope})
+
+    sentences = sentence_spans(text, profile)
+    short_run: list[Sentence] = []
+
+    def flush_short():
+        if len(short_run) > SHORT_RUN_MAX:
+            add('staccato', short_run[0].start, short_run[-1].end,
+                'Consecutive short sentences; assess whether their rhythm is repetitive in context.',
+                len(short_run), SHORT_RUN_MAX, scope='paragraph')
+        short_run.clear()
+
+    for sentence in sentences:
+        for pid, count, limit, reason in (
+            ('len_sentence', len(sentence.words), SENT_MAX_WORDS, 'Long sentence; assess readability and whether splitting preserves meaning.'),
+            ('conj', len(CONJ_RX.findall(sentence.text)), CONJ_MAX, 'Several conjunctions; assess clause nesting and clarity.'),
+            ('commas', _comma_count(sentence.text), COMMA_MAX, 'Several non-numeric commas; assess grammatical role and readability.'),
+        ):
+            if count > limit:
+                add(pid, sentence.start, sentence.end, reason, count, limit)
+        if short_run and (sentence.block != short_run[-1].block or len(sentence.words) > SHORT_WORDS):
+            flush_short()
+        if len(sentence.words) <= SHORT_WORDS:
+            short_run.append(sentence)
+        for match in SPLICE_RX.finditer(sentence.text):
+            before = sentence.text[:match.start()]
+            if _comma_count(before) == 0 and (INTRO_RX.match(sentence.text) or (OPEN_RX.match(sentence.text) and len(_WORD.findall(before)) <= 4)):
+                continue
+            add('splice', sentence.start, sentence.end,
+                'Possible comma splice; confirm both sides are independent clauses before editing.', 1, 0)
+    flush_short()
+    n_and = len(AND_RX.findall(view))
+    n_words = len(words(text))
+    and_limit = AND_PER_100 * max(1.0, n_words / 100)
+    if n_and > and_limit:
+        for match in AND_RX.finditer(view):
+            add('and_chain', match.start(), match.end(),
+                'Frequent "and"; assess whether coordination is repetitive or needed for a list/relationship.',
+                n_and, and_limit, scope='document')
+    for match in _dash_matches(view):
+        # Regex whitespace belongs to the context, not the highlighted mark.
+        lo, hi = match.start(), match.end()
+        while lo < hi and view[lo].isspace():
+            lo += 1
+        while hi > lo and view[hi - 1].isspace():
+            hi -= 1
+        add('dash', lo, hi, 'Rhetorical dash candidate; assess its grammatical purpose.', 1, 0, scope='occurrence')
+    for match in list(re.finditer(r'!(?!=)', view)) + list(_EMOJI.finditer(view)):
+        add('bang', match.start(), match.end(), 'Exclamation or emoji candidate; assess whether tone and purpose justify it.', 1, 0, scope='occurrence')
+    for pid, rx, reason in (
+        ('lex_stock', STOCK_RX, 'Stock wording candidate; preserve allowed terminology and judge its actual use.'),
+        ('lex_phrase', PHRASE_RX, 'Formulaic phrase candidate; assess whether it carries useful intent.'),
+        ('lex_phrase', TRANSITION_RX, 'Generic transition candidate; assess whether it clarifies the connection.'),
+        ('negpar_rx', NEGPAR_RX, 'Contrast construction candidate; distinguish useful correction from decorative contrast.'),
+    ):
+        for match in rx.finditer(view):
+            if pid == 'lex_stock' and match[0].casefold() in allowed:
+                continue
+            add(pid, match.start(), match.end(), reason, 1, 0, scope='occurrence')
+    return sorted(out, key=lambda f: (f['start'], f['end'], f['parameter_id']))
 
 
-def sentence_report(text: str, allow: frozenset[str] = frozenset()) -> str:
-    """The concrete breaches of the computed rules, for the writer's prompt. Empty when there are none."""
-    out = []
-    for s in prose_sentences(text):
-        why = []
-        n, c, k = len(s.split()), len(CONJ_RX.findall(s)), s.count(",")
-        if n > SENT_MAX_WORDS:
-            why.append(f"{n} words (max {SENT_MAX_WORDS})")
-        if c > CONJ_MAX:
-            why.append(f"{c} conjunctions (max {CONJ_MAX})")
-        if k > COMMA_MAX:
-            why.append(f"{k} commas (max {COMMA_MAX})")
-        if why:
-            out.append(f'- "{s[:70]}{"..." if len(s) > 70 else ""}" has ' + ", ".join(why))
-    if _and_excess(text) > 0:
-        out.append(f'- "and" appears {len(AND_RX.findall(mask(text)))} times (about {AND_PER_100:.0f} per 100 words is the limit)')
-    for h in comma_splices(text):
-        out.append(f'- comma splice: "...{h}..." joins two sentences with only a comma: use a period or a conjunction')
-    run = _longest_short_run(prose_sentences(text))
-    if run > SHORT_RUN_MAX:
-        out.append(f"- {run} short sentences in a row (max {SHORT_RUN_MAX}): join two of them")
-    if n_dashes(text):
-        out.append("- dashes (em dash, en dash, spaced hyphen): use a comma, a colon or a new sentence")
-    if n_exclaim_emoji(text):
-        out.append("- exclamation marks or emoji: remove them")
-    if (h := stock_hits(text, allow)):
-        out.append("- stock AI words: " + ", ".join(sorted({x.lower() for x in h})) + ": use plain words")
-    if (h := phrase_hits(text)):
-        out.append("- chatbot, filler or announcing phrases: " + "; ".join(f'"{x[:40]}"' for x in h[:6]) + ": cut or say the point directly")
-    if (h := negpar_hits(text)):
-        out.append("- 'not X but Y' construction: " + "; ".join(f'"{x[:50]}"' for x in h[:3]) + ": state the point directly")
-    return "\n".join(out)
+def computed_scores(text: str, allow=(), profile: str = 'general') -> dict[str, float]:
+    """Historical count-based diagnostic scores; never a contextual pass gate."""
+    rows = findings(text, allow, profile)
+    groups = {pid: [f for f in rows if f['parameter_id'] == pid] for pid in COMPUTED}
+    steps = {'len_sentence': .03, 'conj': .15, 'and_chain': .06, 'commas': .15, 'staccato': .20}
+    result = {}
+    for pid, candidates in groups.items():
+        if pid in steps:
+            excess = max((f['observed'] - f['screening_limit'] for f in candidates), default=0)
+        else:
+            excess = len(candidates)
+        result[pid] = _shape(excess, steps.get(pid, .2))
+    return result
+
+
+# Backward-compatible helpers for diagnostic tools and old lab records. The
+# battery marks these IDs as hybrid, so their numeric proxies cannot approve text.
+COMPUTED: dict = {pid: (lambda text, _pid=pid: computed_scores(text)[_pid]) for pid in (
+    'len_sentence', 'conj', 'and_chain', 'commas', 'staccato', 'splice', 'dash', 'bang',
+    'lex_stock', 'lex_phrase', 'negpar_rx')}
+
+
+def sentence_report(text: str, allow: frozenset[str] = frozenset(), profile: str = 'general') -> str:
+    """Concrete candidates for writers; avoid instructing deletion on a count alone."""
+    return '\n'.join(
+        f"- {row['parameter_id']} [{row['start']}:{row['end']}]: {row['text'][:180]!r}. {row['reason']} "
+        f"(observed {row['observed']}; screening reference {row['screening_limit']})"
+        for row in findings(text, allow, profile))
 
 
 # --------------------------------------------------------------------------- the source: what a rewrite must keep
@@ -274,8 +439,8 @@ def numbers(text: str) -> list[str]:
 
 
 def spans(text: str) -> list[str]:
-    """Code spans, fenced blocks and URLs: they must come back unchanged."""
-    return sorted([m.group(0) for m in _FENCE.finditer(text)] + [m.group(0) for m in _INLINE.finditer(_FENCE.sub("", text))] + [m.group(0).rstrip(".,;:") for m in _URL.finditer(_FENCE.sub("", text))])
+    """Code and link occurrences from the shared exact-preservation parser."""
+    return sorted(span.text for span in preservation.protected_spans(text) if span.kind in {'code', 'link', 'url'})
 
 
 _FUNCTION = {"the", "a", "an", "and", "or", "but", "if", "so", "we", "you", "they", "he", "she", "it", "this", "that", "these", "those", "there", "here",
@@ -359,31 +524,21 @@ def content_recall(source: str, new: str) -> float:
 
 
 # --------------------------------------------------------------------------- hard gates
-LEN_MIN, LEN_MAX = 0.20, 1.30  # the rewrite's word count over the source's
+# Resource safeguards are deliberately separate from style/meaning criteria.
+# Expansion and compression do not establish whether meaning was preserved.
 DEGENERATE_WORDS = 6000
 
 
 
 
-def _tidy(p: str) -> str:
-    p = p.translate(_CURLY)
-    p = re.sub(r"(?<=\d)\u2013(?=\d)", "-", p)  # a numeric range keeps its hyphen
-    p = re.sub(r"(?<=[\w\"')\]])[ \t]*[\u2013\u2014][ \t]*(?=\S)|[ \t]+--?[ \t]+(?=\w)", ", ", p)
-    p = re.sub(r"[ \t]+\n", "\n", p)
-    return re.sub(r",(?:[ \t]*,)+", ",", p)
-
-
 def normalize(text: str, profile: str = 'general') -> str:
-    """Quotes straightened and dashes turned into commas. A formatting repair, not a content change, so not worth a rejected try.
-    Paragraph breaks and list lines are kept; fenced code, inline code and links are left exactly as they are."""
-    if profile == 'academic':
-        return text
-    out, last = [], 0
-    for s in preservation.protected_spans(text):
-        out += [_tidy(text[last:s.start]), s.text]
-        last = s.end
-    out.append(_tidy(text[last:]))
-    return ''.join(out)
+    """Return source bytes unchanged; punctuation edits need contextual review.
+
+    Analysis normalizes apostrophes on an offset-preserving copy. Previously
+    replacing every prose dash with a comma could introduce comma splices or
+    change numeric ranges before either the writer or the judge saw the text.
+    """
+    return text
 
 
 def restore_edges(text: str, original: str) -> str:
@@ -396,18 +551,17 @@ def restore_edges(text: str, original: str) -> str:
 
 
 def check(text: str, src: Source) -> list[str]:
-    """The reasons a rewrite may not be scored (empty = fine): lost or invented numbers, links, code and names; a changed structure; a length
-    outside the range. Each reason reads as an instruction, because it goes back to the writer in the repair."""
+    """Exact preservation and output-resource failures, before semantic review.
+
+    Word-retention and length-ratio heuristics do not prove faithfulness and are
+    not acceptance gates. Every candidate still needs the bidirectional audit.
+    """
     problems: list[str] = preservation.exact_problems(src.text, text)
     n = word_count(text)
-    if n > DEGENERATE_WORDS:
-        problems.append(f"degenerate output: {n} words")
-    if src.words:
-        ratio = n / src.words
-        if ratio < LEN_MIN:
-            problems.append(f"too short: {n} words for a {src.words}-word text. Keep every fact, only shorten the wording")
-        elif ratio > LEN_MAX:
-            problems.append(f"too long: {n} words for a {src.words}-word text. Deslopifying removes words, it does not add them")
+    if src.text.strip() and not text.strip():
+        problems.append('empty output: retain the source content')
+    if n > max(DEGENERATE_WORDS, 4 * src.words):
+        problems.append(f"output resource limit exceeded: {n} words for a {src.words}-word source")
     a, b = list(src.numbers), numbers(text)
     lost = list((Counter(a) - Counter(b)).elements())
     new = list((Counter(b) - Counter(a)).elements())

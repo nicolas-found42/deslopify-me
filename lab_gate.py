@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Jev screening of the meaning gates (TypeSafe SDK only): which questions tell "the same meaning, plainer" from a rewrite that
+"""Synthetic diagnostic exploration of meaning gates (not production calibration).
+
+The illustrative pair labels are not independently human-adjudicated. Cuts and
+means below are exploratory measurements and cannot promote a production floor.
+The shared Lab pins the production judge and records version/provenance metadata.
+
+Which questions tell "the same meaning, plainer" from a rewrite that
 drops a fact, invents a claim, changes a number, flips a statement or is about something else?
 
 Positives: (sloppy -> clean) and (clean -> sloppy) of every corpus pair: the same content in two wordings.
@@ -134,7 +140,8 @@ async def run() -> dict:
         rows = await asyncio.gather(*(lab.ask({"original": c["orig"], "rewrite": c["new"]}, qs) for c in cases))
         guards = await asyncio.gather(*(guard(lab, c["orig"], c["new"]) for c in cases))
         covers = await asyncio.gather(*(coverage(lab, c["orig"], c["new"]) for c in cases))
-        meta = dict(calls=lab.calls, cost=round(lab.cost, 4), errors=lab.errors[:3])
+        meta = dict(**lab.metadata(), calls=lab.calls, cost=round(lab.cost, 4), errors=lab.errors[:3])
+        requests = lab.records
     for c, cv in zip(cases, covers):
         c["cover"] = cv
     for c, r, g in zip(cases, rows, guards):
@@ -155,7 +162,7 @@ async def run() -> dict:
                 c["scores"][f"{ik}x{ck}_min"] = min([1 - i * (1 - v) for i, v in zip(cv[ik], cov)] or [1.0])
         c["scores"]["lcs"] = lcs_share(c["orig"], c["new"])
         c["scores"]["recall"] = spec.content_recall(c["orig"], c["new"])
-    return dict(cases=cases, meta=meta)
+    return dict(cases=cases, meta=meta, requests=requests)
 
 
 def analyse(cases: list[dict], direction: str = "down") -> dict:
@@ -184,7 +191,7 @@ def analyse(cases: list[dict], direction: str = "down") -> dict:
 
 
 def summarise(res: dict) -> str:
-    lines = ["# Meaning gates (Jev only)", "", f"{res['meta']}", "", "| question | AUC | cut | bal. acc | faithful mean | faithful min | corrupt mean | " + " | ".join(
+    lines = ["# Meaning-gate synthetic diagnostics", "", "Not independently adjudicated human calibration; exploratory cuts never change production floors.", "", f"{res['meta']}", "", "| question | AUC | exploratory cut | bal. acc | faithful mean | faithful min | corrupt mean | " + " | ".join(
         k for k in next(iter(res["analysis"].values())) if k.startswith("auc_")) + " |", "|---|---|---|---|---|---|---|" + "---|" * sum(k.startswith("auc_") for k in next(iter(res["analysis"].values())))]
     for k, r in res["analysis"].items():
         lines.append(f"| {k} | {r['auc']} | {r['cut']} | {r['balanced_acc']} | {r['pos_mean']} | {r['pos_min']} | {r['neg_mean']} | " + " | ".join(str(v) for kk, v in r.items() if kk.startswith("auc_")) + " |")

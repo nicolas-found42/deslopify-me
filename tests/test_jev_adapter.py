@@ -1,0 +1,145 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+import engine
+import preservation
+from evaluation import ContextBudgetExceeded, EvaluationError, question_batches
+
+
+class WireClient:
+    """Exercise real SDK question construction and raw response adaptation without an API."""
+
+    def __init__(self, transform=None):
+        self.requests = []
+        self.transform = transform
+
+    async def system_one(self, state, questions):
+        self.requests.append((state, questions))
+        answers = {}
+        for key, question in questions.items():
+            q = question.model_dump()
+            if q['type'] == 'score':
+                answers[key] = {'type': 'score', 'score': 1., 'confidence': 1.,
+                                'legend': {str(i): level for i, level in enumerate(q['criteria'])},
+                                'probabilities': {str(i): float(i == 1) for i in range(len(q['criteria']))}}
+            else:
+                answers[key] = {'type': 'noul', 'noul': .99}
+        raw = {'model': engine.DEFAULT_JUDGE, 'id': f'offline-{len(self.requests)}',
+               'answers': answers, 'usage': {'cost': 0}}
+        if self.transform:
+            self.transform(raw)
+        return SimpleNamespace(raw_http_response=SimpleNamespace(json=lambda: raw))
+
+
+def scorer(client):
+    result = object.__new__(engine.JevScorer)
+    result.client = client
+    result.model = engine.DEFAULT_JUDGE
+    result.request_dir = None
+    result.request_number = 0
+    result.max_request_tokens = 60000
+    result.max_state_question_tokens = 30000
+    result.served_models = set()
+    result.response_ids = {}
+    return result
+
+
+def test_typed_scores_preserve_distribution_and_use_acceptable_mass():
+    client = WireClient()
+    records, cost = asyncio.run(scorer(client).score_detailed('The sample was measured.', original='The sample was measured.'))
+    assert set(records) == {p.id for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
+    assert records['plain'].score == 1.0  # expected ordinal 1 is not a normalized quality score .5
+    assert records['plain'].expected_level == 1.0
+    assert records['plain'].raw['probabilities'] == {'0': 0., '1': 1., '2': 0.}
+    assert records['plain'].candidate_hash == engine.text_hash('The sample was measured.')
+    assert records['plain'].model == engine.DEFAULT_JUDGE
+    assert cost == 0
+
+
+def test_allowed_term_policy_reaches_hybrid_judge_and_localizer():
+    client = WireClient()
+    asyncio.run(scorer(client).score_detailed('We use Harness.', original='We use Harness.', allow=frozenset({'harness'})))
+    assert all(state['allowed_terms'] == ['harness'] for state, _ in client.requests)
+    assert not any('lex_stock__occurrence' in key for _, questions in client.requests for key in questions)
+    assert any('lex_stock' in questions for _, questions in client.requests)  # aggregate criterion still mandatory
+
+
+def test_a_bad_occurrence_cannot_be_averaged_away_by_global_hybrid_score():
+    def fail_occurrence(raw):
+        for key, value in raw['answers'].items():
+            if key.startswith('lex_stock__occurrence'):
+                value['noul'] = .1
+
+    records, _ = asyncio.run(scorer(WireClient(fail_occurrence)).score_detailed('We leverage methods.'))
+    assert records['lex_stock'].score == .1
+    assert records['lex_stock'].raw['noul'] == .99
+    assert records['lex_stock'].evidence[0]['probability'] == .1
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda raw: raw['answers'].pop(next(iter(raw['answers']))),
+    lambda raw: raw['answers'].update({'unknown': {'type': 'noul', 'noul': .99}}),
+    lambda raw: raw['answers'].update({'voice': {'type': 'noul', 'noul': True}}),
+    lambda raw: raw.update({'model': 'typesafe/different-model'}),
+])
+def test_raw_response_contract_and_model_pin_are_mandatory(mutate):
+    client = WireClient(mutate)
+    with pytest.raises(EvaluationError):
+        asyncio.run(scorer(client).score_detailed('The sample was measured.'))
+    assert len(client.requests) == 1  # invalid output is not retried until lucky
+
+
+def test_sdk_owns_retry_policy_and_adapter_does_not_retry_permanent_errors(monkeypatch):
+    import typesafe_sdk
+
+    captured = {}
+    monkeypatch.setattr(typesafe_sdk, 'AsyncTypeSafeClient', lambda **kw: captured.update(kw) or SimpleNamespace())
+    engine.JevScorer('offline-placeholder')
+    assert captured['retry'].max_retries == 2
+    assert captured['retry'].timeout == 20
+
+    class BadClient:
+        calls = 0
+
+        async def system_one(self, *args):
+            self.calls += 1
+            raise ValueError('permanent request schema error')
+
+    client = BadClient()
+    with pytest.raises(ValueError):
+        asyncio.run(scorer(client).faithful('A.', 'B.'))
+    assert client.calls == 1
+
+
+def test_token_budget_splits_questions_without_truncating_evidence():
+    state = {'text': 'complete source evidence ' * 30}
+    questions = {f'q{i}': {'instructions': 'check the passage ' * 30} for i in range(12)}
+    batches = question_batches(state, questions, max_request_tokens=1500, max_state_question_tokens=1500)
+    assert len(batches) > 1
+    assert [key for batch in batches for key in batch] == list(questions)
+    with pytest.raises(ContextBudgetExceeded):
+        question_batches({'text': 'x' * 100000}, questions, max_state_question_tokens=1000)
+
+
+def test_real_serialized_final_questions_and_audit_fit_a_two_thousand_word_document():
+    sentence = 'The team records sample values each morning and compares the results with earlier measurements collected at the same outdoor location.'
+    document = '\n\n'.join([' '.join([sentence] * 5) for _ in range(20)])
+    assert len(document.split()) >= 2000
+    client = WireClient()
+    adapter = scorer(client)
+
+    async def go():
+        records, _ = await adapter.score_detailed(document, original=document, context={'scope': 'document'}, stage='final_verification')
+        audit, _ = await adapter.audit(document, document)
+        return records, audit
+
+    records, audit = asyncio.run(go())
+    assert audit.accepted
+    assert set(audit.expected) == set(preservation.audit_request(document, document)[1])
+    assert set(records) == {p.id for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
+    assert all(len(questions) > 0 for _, questions in client.requests)
+    # The adapter's own configured context budget has assessed the actual SDK
+    # question objects for every request above. No text was removed to fit them.
+    assert any(state.get('original') == document or state.get('rewrite') == document for state, _ in client.requests)
