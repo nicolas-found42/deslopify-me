@@ -10,6 +10,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+# The steps a try passes through, in order; a try's `reached` is the last of these it entered, so a rejected try still shows where it stopped.
+STAGES = ("queued", "generating", "checking", "repairing", "faithful?", "scoring")
+
+
 @dataclass
 class Cand:
     k: int
@@ -25,6 +29,20 @@ class Cand:
     unit: str = ""  # the unit (island) this try belongs to
     mean: float | None = None
     scores: dict[str, float] | None = None
+    base: str = ""  # the text this try was written from (its parent), so the dashboard can show what the try changed
+    raw: str = ""  # the writer's reply as it streams in (JSON, possibly cut mid-string); the dashboard shows its text live
+    started: float | None = None  # wall-clock time the writer call began
+    ended: float | None = None  # wall-clock time the try reached its final state
+    reached: str = "queued"  # the last in-progress step entered (see STAGES); kept when the try ends
+
+    def __post_init__(self) -> None:
+        if self.status in STAGES:  # the constructor assigns `reached` after `status`
+            object.__setattr__(self, "reached", self.status)
+
+    def __setattr__(self, name: str, value) -> None:
+        if name == "status" and value in STAGES:
+            object.__setattr__(self, "reached", value)
+        object.__setattr__(self, name, value)
 
 
 @dataclass
@@ -59,6 +77,11 @@ class RunState:
     units: list[dict] = field(default_factory=list)  # one dict per unit (island): best text, scores, counts, history, archive
     lead: int = 0  # index into units of the unit with the best objective
     view: int | None = None  # the unit the TUI shows in detail (None = follow the lead); digit keys set it
+    spotlight: int | None = None  # the try (index into cands) the TUI shows in the text panel; None = the best text
+    diff_mode: str = "source"  # how the TUI draws the text: "source" (changes since the input), "latest" (the last winning edit), "clean"
+    prev_text: str = ""  # the whole text before the latest new best
+    changed_at: float | None = None  # wall-clock time of the latest new best
+    win: dict = field(default_factory=dict)  # the latest new best: model, label, unit, before, after (failing counts)
     n_units: int = 1
     n_frozen: int = 0  # units with nothing to deslopify (code, headings, tables)
     n_params: int = 0
@@ -151,6 +174,7 @@ class RunState:
             snap.archive = [dict(a) for a in self.archive]
             snap.units = [dict(a) for a in self.units]
             snap.funnel = dict(self.funnel)
+            snap.win = dict(self.win)
             snap.rounds = list(self.rounds)
             snap.logq = list(self.logq)  # type: ignore[assignment]
             return snap

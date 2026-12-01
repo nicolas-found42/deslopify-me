@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import importlib.metadata
 import json
 import math
@@ -545,6 +546,11 @@ class Reply(tuple):
         return self
 
 
+# Set by the engine around one writer call: receives each streamed content fragment, so the dashboard can show the reply as it is written.
+# A context variable keeps it task-local (every try runs in its own asyncio task) and leaves the Generator protocol unchanged.
+STREAM_SINK: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar("STREAM_SINK", default=None)
+
+
 class ChatGenerator:
     """One writer model behind OpenRouter's chat endpoint, streamed so the time to the first token can be measured.
     Raises on an empty or unparsable reply."""
@@ -610,6 +616,7 @@ class ChatGenerator:
             first: float | None = None
             parts: list[str] = []
             usage = None
+            sink = STREAM_SINK.get()
             try:
                 stream = await self.client.chat.completions.create(**kw)
                 async for ch in stream:
@@ -622,6 +629,8 @@ class ChatGenerator:
                             first = self.clock()
                         if content:
                             parts.append(content)
+                            if sink is not None:
+                                sink(content)
             except Exception as e:
                 if self._degrade(e, kw):
                     continue
@@ -641,6 +650,18 @@ class ChatGenerator:
         tokens = getattr(usage, "completion_tokens", None)
         timing = Timing(ttft=(first if first is not None else end) - t0, latency=end - t0, tokens=int(tokens) if tokens else None)
         return Reply((text, str(d.get("change", "")), cost), timing)
+
+
+async def _streamed(c: Cand, call):
+    """Await one writer call with STREAM_SINK pointing at the try, so its streamed fragments land in `c.raw` as they arrive."""
+    def sink(fragment: str) -> None:
+        c.raw += fragment
+
+    token = STREAM_SINK.set(sink)
+    try:
+        return await call
+    finally:
+        STREAM_SINK.reset(token)
 
 
 def writer_spec(member: providers.Member) -> WriterSpec:
@@ -987,6 +1008,8 @@ class Island:
     why: str = ""
     wins: int = 0
     history: list = field(default_factory=list)  # per round: [required failing, mean]
+    prev_text: str = ""  # the unit's best text before its latest win (the dashboard highlights what that win changed)
+    changed_at: float | None = None
 
 
 async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Generator], text: str) -> str:
@@ -1145,7 +1168,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         b = i.archive.best
         return dict(key=i.key, name=i.name, text=b.text, source=i.source.text, scores=dict(b.scores), n_fail=nf(b), mean=round(mean(b.scores), 4), done=i.done,
                     passed=i.passed, why=i.why, stagnant=i.stagnant, wins=i.wins, words=spec.word_count(b.text), history=[list(h) for h in i.history],
-                    confirmed=b.text in i.confirmed,
+                    confirmed=b.text in i.confirmed, prev_text=i.prev_text, changed_at=i.changed_at,
                     archive=[dict(text=e.text, n_fail=nf(e), mean=round(mean(e.scores), 4), origin=e.origin) for e in i.archive.entries])
 
     def publish() -> None:
@@ -1419,6 +1442,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             src = isl.source
             try:
                 parent = entries[slot.parent]
+                c.base = parent.text
                 other = entries[slot.other].text if slot.other is not None else None
                 focus = slot.focus if (slot.label != CROSS or other) else FOCI[1][1]
                 if slot.label == CONTRAST:
@@ -1437,11 +1461,11 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     if breaker.tripped(slot.model):
                         c.status, c.reason = "skipped", "writer skipped after repeated errors"
                         return
-                    c.status = "generating"
+                    c.status, c.started, c.raw = "generating", time.time(), ""
                     st.bump(slot.model, "tries")
                     st.count("tries")
                     try:
-                        reply = await gens[slot.model].rewrite(prompt, slot.temp)
+                        reply = await _streamed(c, gens[slot.model].rewrite(prompt, slot.temp))
                         new, change, cost = reply
                     except Exception as e:
                         if isinstance(e, CostUnavailable):
@@ -1477,7 +1501,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     c.status = "repairing"
                     try:
                         async with model_sems.get(slot.model, contextlib.nullcontext()), writer_sem:
-                            fixed = await gens[slot.model].rewrite(repair_prompt(prompt, new, problems), slot.temp)
+                            c.raw = ""
+                            fixed = await _streamed(c, gens[slot.model].rewrite(repair_prompt(prompt, new, problems), slot.temp))
                         st.add_cost("gen", fixed[2], slot.model)
                         if getattr(fixed, "timing", None) is not None:
                             st.record_timing(slot.model, fixed.timing)
@@ -1538,6 +1563,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 c.status, c.reason = "error", f"{type(e).__name__}: {str(e)[:90]}"
                 st.count("errors")
                 st.log(f"  try {tag} error: {c.reason}", "red")
+            finally:
+                c.ended = time.time()
 
         tasks = [asyncio.create_task(work(c, isl, entries, sl)) for c, (isl, entries, sl) in zip(cands, plan)]
         cut = False
@@ -1571,6 +1598,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         else:
             dead = 0
         any_accepted, n_valid_all = False, 0
+        doc_before, last_win = st.text, {}
         for isl in active:
             mine = [c for c, (owner_, _, _) in zip(cands, plan) if owner_ is isl]
             valid = sorted((c for c in mine if c.scores and c.status == "scored"), key=lambda c: objective(c.scores, bar))  # type: ignore[arg-type]
@@ -1587,6 +1615,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 isl.wins += 1
                 isl.stagnant = 0
                 any_accepted = True
+                isl.prev_text, isl.changed_at = b0.text, time.time()
+                last_win = dict(model=win.model, label=win.label, unit=isl.name, before=nf(b0), after=win.n_fail)
                 st.set(prev_scores=dict(b0.scores), change=win.change)
                 st.log(f"  {isl.name + ': ' if isl.name else ''}new best from {_short(win.model)} [{win.label}]: {nf(b0)} -> {win.n_fail} failing, mean {mean(isl.archive.best.scores):.3f}", "green")
             else:
@@ -1598,6 +1628,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             b = isl.archive.best
             isl.history.append([nf(b), round(mean(b.scores), 4)])
         publish()
+        if any_accepted:
+            st.set(prev_text=doc_before, changed_at=time.time(), win=last_win)
         _record_round(st, it, islands, any_accepted, n_valid_all, nf)
         st.set(phase=f"round {it} done")
 

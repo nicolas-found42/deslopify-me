@@ -1,7 +1,7 @@
 """The app: build a writer team from every provider you have a key for, give it a text, watch the run, take the result.
 
     setup screen  team (add / price / remove / test) | the text (type, paste, load a file) | options        ctrl+r starts
-    run screen    the live dashboard from tui.py                                                           s stops, then c copies the result
+    run screen    the live dashboard from tui.py: v changes the text view, ←/→ spotlight a try          s stops, then c copies the result
 
 The screen only reads `RunState` snapshots from the run thread (`runner.start`), exactly as the old dashboard did, and it never shows a key.
 """
@@ -570,7 +570,8 @@ class Dashboard(Widget):
 
 class RunScreen(Screen):
     BINDINGS = [Binding("s,q,escape", "stop_or_back", "Stop after round"), Binding("x", "stop_now", "Stop now"), Binding("c", "copy", "Copy result"), Binding("w", "save", "Save as…"), Binding("u", "reuse", "Use result as input"),
-                Binding("b", "back", "Back to setup"), *[Binding(str(i), f"view({i})", show=False) for i in range(10)]]
+                Binding("b", "back", "Back to setup"), Binding("v", "diff_mode", "Text view"), Binding("right", "spotlight(1)", "Next try", key_display="→"),
+                Binding("left", "spotlight(-1)", "Previous try", key_display="←"), *[Binding(str(i), f"view({i})", show=False) for i in range(10)]]
 
     def __init__(self, run: Run):
         super().__init__()
@@ -606,8 +607,29 @@ class RunScreen(Screen):
         return not self.run.alive if action in ("copy", "save", "reuse", "back") else True
 
     def action_view(self, n: int) -> None:
+        """A digit shows that unit; 0 follows the lead again and leaves any spotlighted try."""
         st = self.run.state
         st.view = None if n == 0 else n - 1 if n <= len(st.units) else st.view
+        if n == 0:
+            st.spotlight = None
+
+    def action_diff_mode(self) -> None:
+        """Cycle the text panel: changes since the input, the latest winning edit, the clean text."""
+        st = self.run.state
+        modes = tui.DIFF_MODES
+        st.diff_mode = modes[(modes.index(st.diff_mode) + 1) % len(modes)] if st.diff_mode in modes else modes[0]
+        self.notify(f"Text view: {tui.MODE_TITLE[st.diff_mode]}", timeout=2)
+
+    def action_spotlight(self, step: int) -> None:
+        """Walk the tries of the round in the text panel (→ next, ← previous); past either end it returns to the best text."""
+        st = self.run.state
+        n = len(st.cands)
+        if not n:
+            st.spotlight = None
+            return
+        order = [None, *range(n)]
+        current = st.spotlight if st.spotlight is not None and st.spotlight < n else None
+        st.spotlight = order[(order.index(current) + step) % len(order)]
 
     def action_stop_or_back(self) -> None:
         """First press: finish the round in progress, then stop. A second press while it is stopping drops the tries in flight (stop now)."""
