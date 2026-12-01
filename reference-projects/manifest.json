@@ -1,0 +1,32 @@
+[
+  {
+    "name": "humanizer",
+    "from": "/Users/nicolas/Documents/github/humanizer",
+    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/humanizer",
+    "commit": "0ef9fe5bc3572734fd3ae6c448fe00a30cd5dcf0"
+  },
+  {
+    "name": "avoid-ai-writing",
+    "from": "/Users/nicolas/Documents/github/avoid-ai-writing",
+    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/avoid-ai-writing",
+    "commit": "30971f1c50c6412a0c414e8c7b15032a32b21939"
+  },
+  {
+    "name": "stop-slop",
+    "from": "/Users/nicolas/Documents/github/stop-slop",
+    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/stop-slop",
+    "commit": "8da1f030185bdfe8471220585162991eaeb970e9"
+  },
+  {
+    "name": "write-good",
+    "from": "/Users/nicolas/Documents/github/write-good",
+    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/write-good",
+    "commit": "6940b034c6f5a7e101c01a24d651a778fc3fe435"
+  },
+  {
+    "name": "proselint",
+    "from": "/Users/nicolas/Documents/github/proselint",
+    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/proselint",
+    "commit": "dbed789caae662d06c7c8a5a13dd31f1acd36f5c"
+  }
+]

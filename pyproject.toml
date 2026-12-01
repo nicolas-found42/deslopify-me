@@ -1,0 +1,16 @@
+[project]
+name = "deslopify-me"
+version = "0.1.0"
+description = "Take any text, return the same text without AI-slop patterns: cheap writers edit, TypeSafe Jev (via the TypeSafe Python SDK) grades."
+requires-python = ">=3.11"
+dependencies = ["typesafe-sdk>=0.7", "openai>=1.50", "rich>=13"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = [".", "tests"]
+testpaths = ["tests"]

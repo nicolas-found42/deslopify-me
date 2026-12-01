@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+runs/
+lab/
+bench/
+# Independent research clones; keep their manifest and README in the parent project.
+reference-projects/*/
+
+# Personal coursework and run artifacts, not part of the tool
+artifacts/
+tmp/
+output/
+.DS_Store
