@@ -692,8 +692,8 @@ class DeslopApp(App[None]):
     .buttons Button { margin-right: 1; }
     #count { width: 1fr; color: $text-muted; padding-top: 1; }
     #main { height: 1fr; padding: 0 1; }
-    #left { width: 46%; margin-right: 2; }
-    #right { width: 1fr; }
+    #left { width: 46%; margin-right: 2; overflow-y: auto; }
+    #right { width: 1fr; overflow-y: auto; }
     .-narrow #main { layout: vertical; overflow-y: auto; }
     .-narrow #left, .-narrow #right { width: 100%; height: auto; margin: 0; }
     .-narrow #text { height: 10; }

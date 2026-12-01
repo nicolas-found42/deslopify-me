@@ -250,3 +250,32 @@ def test_scoped_citations_retain_original_occurrence_and_exact_context():
     assert set(citation_scopes[1][1]) == {'citation_1'}
     assert 'original_citations[0]' in citation_scopes[1][1]['citation_1']['instructions']
     assert citation_scopes[1][0]['original_citations'][0]['text'] == '(Jones, 2025)'
+
+
+SLOP = ("In today's digital landscape, it is more crucial than ever to delve into the rich tapestry of innovation. "
+        "Indeed, this is not merely about embracing paradigms; rather, it is a testament to our resilience.")
+
+
+def test_audit_names_detected_filler_per_passage_so_dropping_it_is_not_an_omission():
+    state, questions = preservation.audit_request(SLOP, 'Innovation matters. It shows our resilience.')
+    filler = state['original_passage_filler']
+    assert len(filler) == len(state['original_passages']) == 2
+    assert {'digital landscape', 'crucial', 'delve', 'tapestry'} <= set(filler[0])
+    assert 'Indeed' in filler[1] and any('not merely' in f for f in filler[1])
+    assert 'original_passage_filler[0]' in questions['preserved_0']['criteria']['true']
+    forward = next(s for s, q in preservation.audit_requests(SLOP, 'x') if 'preserved_0' in q)
+    assert forward['original_passage_filler'] == filler
+
+
+def test_filler_allowance_never_waives_real_claims():
+    _, questions = preservation.audit_request(SLOP, 'x')
+    true, false = questions['preserved_1']['criteria']['true'], questions['preserved_1']['criteria']['false']
+    assert 'claims it decorates' in true and 'technical meaning' in true
+    assert 'A higher style score does not justify omission' in false
+
+
+def test_not_merely_rather_frame_alone_does_not_raise_a_modality_question():
+    _, questions = preservation.audit_request(SLOP, SLOP)
+    assert 'modality_1' not in questions
+    _, questions = preservation.audit_request('This is not merely cheap; rather, it may fail.', 'x')
+    assert 'modality_0' in questions  # a real hedge outside the frame still counts

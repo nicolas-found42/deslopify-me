@@ -242,6 +242,14 @@ def negpar_hits(text: str) -> list[str]:
     return [m.group(0) for m in NEGPAR_RX.finditer(mask(text))]
 
 
+def filler_hits(text: str) -> list[str]:
+    """Stock words, stock phrases, "not merely X; rather Y" frames, padding transitions and intensifiers, in order of appearance.
+    The meaning check may treat these as removable decoration; the judge still decides whether one carries a claim."""
+    t = mask(text)
+    found = sorted({(m.start(), m.group(0).strip(" ,")) for rx in (STOCK_RX, PHRASE_RX, NEGPAR_RX, TRANSITION_RX, FILLER_RX) for m in rx.finditer(t)})
+    return list(dict.fromkeys(phrase for _, phrase in found))
+
+
 # --------------------------------------------------------------------------- limits (from GitHub rule sets; each checked against the corpus plain texts in tests)
 SENT_MAX_WORDS = 25  # marketingskills copy-editing, slatedb simple-english, testng/circleci SentenceLength
 CONJ_MAX = 3  # marketingskills copy-editing caps 3 per sentence
@@ -529,6 +537,14 @@ def content_recall(source: str, new: str) -> float:
 DEGENERATE_WORDS = 6000
 
 
+
+
+_LOOKALIKES = str.maketrans({'\u2010': '-', '\u2011': '-', '\u00a0': ' ', '\u202f': ' ', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"'})
+
+
+def edit_key(text: str) -> str:
+    """Fold look-alike hyphens, spaces and quotes, so a try that only swaps them counts as no edit."""
+    return text.translate(_LOOKALIKES)
 
 
 def normalize(text: str, profile: str = 'general') -> str:

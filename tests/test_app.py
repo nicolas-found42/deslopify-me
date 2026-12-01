@@ -320,3 +320,23 @@ def test_any_model_can_be_added_again_as_another_writer(tmp_path):
         assert '2 writers' in str(screen.query_one('#team-note').render())
 
     drive(scenario, tmp_path)
+
+
+def test_setup_screen_scrolls_to_start_in_a_short_window(tmp_path):
+    """A zoomed-in terminal leaves few rows; the Start button and options must stay reachable."""
+    calls = []
+    app = DeslopApp(Settings(team=[Member('openrouter', 'deepseek/deepseek-v4-flash')]), '', launcher=fake_launcher(tmp_path, calls))
+
+    async def go():
+        async with app.run_test(size=(150, 30)) as pilot:
+            await pilot.pause()
+            screen = app.screen
+            screen.query_one('Collapsible').collapsed = False
+            await settle(pilot)
+            start = screen.query_one('#start')
+            start.scroll_visible(animate=False)
+            await settle(pilot)
+            assert start.region.y >= 1 and start.region.bottom <= screen.size.height - 1
+            assert screen.get_widget_at(*start.region.center)[0] is start
+
+    asyncio.run(go())
