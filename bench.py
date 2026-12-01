@@ -78,7 +78,8 @@ async def holdout(lab: Lab, src: str, out: str, qs: dict, meta: dict) -> dict:
         vals = [(v / max(1, len(meta[k][1]["levels"]) - 1)) if meta[k][1]["kind"] == "score" else v for k, v in r.items() if k in meta]
         return mean(vals)
 
-    s_in, s_out = await asyncio.gather(slop(src), slop(out))
+    # Rubric 3.0 keeps one phrasing per parameter, so there may be no held-out style phrasings left to ask.
+    s_in, s_out = await asyncio.gather(slop(src), slop(out)) if qs else (float("nan"), float("nan"))
     fid = await lab.ask({"original": src, "rewrite": out}, {f"f{i}": Noul(instructions=q) for i, q in enumerate(FIDELITY)})
     return dict(holdout_slop_in=round(s_in, 3), holdout_slop_out=round(s_out, 3), holdout_faith=round(mean(fid.values()), 3) if fid else float("nan"))
 

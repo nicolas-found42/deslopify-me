@@ -1,4 +1,4 @@
-"""Strict, versioned contract for the 28 mandatory editorial requirements.
+"""Strict, versioned contract for the 56 mandatory editorial requirements.
 
 Floors are explicit policy decisions until independently calibrated. Hybrid
 detectors provide evidence to contextual judgments; they do not determine truth.
@@ -13,17 +13,25 @@ from pathlib import Path
 
 DEFAULT_THRESHOLD = 0.80  # compatibility only; loaded manifests require explicit floors
 DEFAULT_JUDGE = "typesafe/jev-1.14-20261014"
-SCHEMA_VERSION = 2
-RUBRIC_VERSION = "2.0"
+SCHEMA_VERSION = 3
+RUBRIC_VERSION = "3.0"
 BATTERY_FILE = Path(__file__).parent / "battery_deslop.json"
 EXPECTED_IDS = frozenset((
-    "len_sentence", "conj", "and_chain", "commas", "staccato", "splice",
-    "dash", "bang", "lex_stock", "lex_phrase", "negpar_rx", "faithful",
-    "attrib", "chatbot", "closer", "filler", "hedge", "meta", "negpar",
-    "padding", "participle", "pep", "plain", "puffery", "stock", "throat",
-    "vague", "voice",
+    "abstract_agency", "ai_disclosure", "and_chain", "attrib", "bang",
+    "bold_emphasis", "bold_leadin", "both_sides", "certainty_boost", "challenges_formula",
+    "chatbot", "cliche", "closer", "commas", "conj",
+    "copula_avoid", "dash", "doublets", "enumeration_scaffold", "faithful",
+    "false_range", "filler", "format_mismatch", "heading_style", "hedge",
+    "len_sentence", "list_overuse", "meta", "negpar", "nominalization",
+    "opener_repetition", "over_explanation", "padding", "paragraph_uniformity", "paragraph_wrapup",
+    "parenthetical", "participle", "passive", "pep", "placeholder",
+    "plain", "puffery", "reader_address", "rhetorical_question", "rule_of_three",
+    "section_summary", "setup_reveal", "splice", "staccato", "stock",
+    "synonym_cycling", "throat", "transition_overuse", "urgency_frame", "vague",
+    "voice",
 ))
 KINDS = frozenset(("hybrid", "jev", "score", "gate"))
+AGGREGATES = frozenset(("worst_occurrence", "document_rate", "global"))
 SCOPES = frozenset(("unit", "document", "both"))
 CALIBRATION_STATUSES = frozenset(("pending", "insufficient_data", "validated"))
 SCORER_CONTEXT_FIELDS = (
@@ -52,6 +60,8 @@ class Param:
     calibration_status: str = "pending"
     floor_origin: str = "provisional_policy"
     calibration_context: dict[str, str] = field(default_factory=dict)
+    fix: str = ""  # the one-line repair instruction a writer sees when this parameter fails
+    aggregate: str = "global"  # how located candidates combine; see slop_candidates
 
 
 BATTERY: list[Param] = []
@@ -75,13 +85,15 @@ def validate(params: list[Param], *, require_complete: bool = True) -> None:
             f"unexpected={sorted(set(ids) - EXPECTED_IDS)}"
         )
     for p in params:
-        for key in ("id", "group", "label", "q", "source", "rubric_version", "floor_origin"):
+        for key in ("id", "group", "label", "q", "source", "rubric_version", "floor_origin", "fix"):
             if not _nonempty(getattr(p, key)):
                 raise ValueError(f"{p.id}: {key} must be nonempty")
         if p.required is not True:
             raise ValueError(f"{p.id}: every parameter must be mandatory")
         if p.kind not in KINDS or p.scope not in SCOPES:
             raise ValueError(f"{p.id}: invalid kind or scope")
+        if p.aggregate not in AGGREGATES or (p.kind == "hybrid") != (p.aggregate != "global"):
+            raise ValueError(f"{p.id}: only hybrid parameters aggregate located candidates, and every hybrid must")
         if isinstance(p.threshold, bool) or not isinstance(p.threshold, (int, float)):
             raise ValueError(f"{p.id}: explicit numeric floor required")
         if not math.isfinite(p.threshold) or not 0 < p.threshold <= 1:

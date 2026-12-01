@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Source code for the scoring logic
 
 Read-only **snapshot copies** of the files that implement the parameters, taken at commit `4eadaaf`. They are byte-identical to the originals in the repository root at that commit. They are embedded here, line for line, in fenced code blocks in [code-scoring-rules.md](code-scoring-rules.md), [code-engine.md](code-engine.md) and [code-battery-build.md](code-battery-build.md). The one exception is `verify_examples.py`, which stays a runnable script in this folder.

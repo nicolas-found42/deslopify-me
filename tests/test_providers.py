@@ -130,7 +130,7 @@ def test_a_fatal_writer_is_skipped_at_once_and_the_run_continues_on_the_others()
     class Scorer:
         async def score(self, text, shuffle_seed=None):
             scores = {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
-            scores['lex_stock'] = .2 if 'leverage' in text else .99
+            scores['stock'] = .2 if 'leverage' in text else .99
             return scores, 0
 
         async def faithful(self, original, text):

@@ -83,8 +83,13 @@ class ScoreRecord:
 def answer_record(pid: str, raw: Any, *, kind: str, levels: tuple = (), acceptable_levels: tuple = (),
                   candidate: str = "", original: str = "", context: Any = None, stage: str = "search",
                   model: str = "", request_id: str = "", rubric_version: str = "",
-                  calibration_status: str = "provisional", evidence: list[dict] | None = None) -> ScoreRecord:
-    """Validate raw wire fields before SDK coercion and keep the full distribution."""
+                  calibration_status: str = "provisional", evidence: list[dict] | None = None,
+                  invert: bool = False) -> ScoreRecord:
+    """Validate raw wire fields before SDK coercion and keep the full distribution.
+
+    `invert` is for a Noul that asks whether a defect is present: the parameter's
+    score is then 1 - P(defect), and the raw probability stays in `raw`.
+    """
     if not isinstance(raw, dict):
         raise EvaluationError(f"{pid}: missing typed answer")
     expected_type = "score" if kind == "score" else "noul"
@@ -93,6 +98,9 @@ def answer_record(pid: str, raw: Any, *, kind: str, levels: tuple = (), acceptab
     probs, legend, expectation, confidence, normalization = {}, {}, None, None, {}
     if expected_type == "noul":
         value = probability(raw.get("noul"), pid)
+        if invert:
+            normalization = {'polarity': 'defect_present', 'defect_probability': value, 'score': '1 - defect_probability'}
+            value = 1.0 - value
     else:
         if len(levels) < 2 or not acceptable_levels or any(type(i) is not int or i not in range(len(levels)) for i in acceptable_levels):
             raise EvaluationError(f"{pid}: Score rubric requires explicit valid acceptable levels")

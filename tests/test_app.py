@@ -19,7 +19,7 @@ EDITED = 'We use reliable methods to study the sample.'
 class Scorer:
     async def score(self, text, shuffle_seed=None):
         scores = {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
-        scores['lex_stock'] = .2 if 'leverage' in text else .99
+        scores['stock'] = .2 if 'leverage' in text else .99
         return scores, 0
 
     async def faithful(self, original, text):

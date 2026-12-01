@@ -522,7 +522,7 @@ def _outcome(st: RunState, c: Cand, now: float) -> Text:
     delta.append(f" −{cut_n}", style=DELETED)
     if c.status in IN_PROGRESS:
         verb = {"checking": "checking the content gates", "repairing": "repairing what the gates caught", "faithful?": "Jev: same meaning?",
-                "scoring": "Jev: scoring 28 parameters"}.get(c.status, c.status)
+                "scoring": f"Jev: scoring {len(BATTERY)} parameters"}.get(c.status, c.status)
         out = Text(f"{spin(now)} {verb}", style=ACCENT)
         return out.append_text(delta) if c.text else out
     if c.status == "scored":
@@ -691,11 +691,33 @@ def _geometry(n_items: int, rows_avail: int, avail_w: int) -> tuple[int, int, in
     return 4, 4, 0, max(6, (avail_w - 6) // 4 - 13)
 
 
+def param_rows(st: RunState, scores: dict) -> list:
+    """Failing, unresolved and just-changed parameters one per row, worst first; settled passing ones folded into one row per group."""
+    changed = set()
+    if st.prev_scores and len(st.units) < 2:
+        for p in BATTERY:
+            was, now_ = st.prev_scores.get(p.id), scores.get(p.id)
+            if valid_score(was) and valid_score(now_) and (was < thr_of(st, p)) != (now_ < thr_of(st, p)):
+                changed.add(p.id)
+    shown, folded = [], {}
+    for p in BATTERY:
+        s = scores.get(p.id)
+        if valid_score(s) and s >= thr_of(st, p) and p.id not in changed:
+            folded.setdefault(p.group, []).append(p)
+        else:
+            shown.append(p)
+    shown.sort(key=lambda p: scores[p.id] - thr_of(st, p) if valid_score(scores.get(p.id)) else -math.inf)
+    totals = {}
+    for p in BATTERY:
+        totals[p.group] = totals.get(p.group, 0) + 1
+    return shown + [("group", g, len(ps), totals[g]) for g, ps in folded.items()]
+
+
 def params_panel(st: RunState, rows_avail: int, avail_w: int, now: float | None = None) -> Panel:
     now = time.time() if now is None else now
     level = glow(None if st.changed_at is None else now - st.changed_at)
     _, scores = _view_text_scores(st)
-    order = list(BATTERY)
+    order = param_rows(st, scores)
     ncols, bar_w, delta_w, label_w = _geometry(len(order), rows_avail, avail_w)
     trimmed = 0
     if label_w < 14 or ncols * rows_avail < len(order):  # still too small: the lowest required ones
@@ -703,7 +725,7 @@ def params_panel(st: RunState, rows_avail: int, avail_w: int, now: float | None 
         bar_w, delta_w = 6, 0
         label_w = (avail_w - 2 * (ncols - 1)) // ncols - 15
         cap = ncols * max(1, rows_avail - 1)
-        keep = sorted(order, key=lambda p: scores[p.id] - thr_of(st, p) if valid_score(scores.get(p.id)) else -math.inf)[:cap]
+        keep = order[:cap]  # already worst first, folded groups last
         trimmed = len(order) - len(keep)
         order = keep
     per = math.ceil(len(order) / ncols)
@@ -718,6 +740,10 @@ def params_panel(st: RunState, rows_avail: int, avail_w: int, now: float | None 
         if delta_w:
             t.add_column(width=delta_w, no_wrap=True)
         for p in order[i * per : (i + 1) * per]:
+            if isinstance(p, tuple):
+                _, group, n_ok, n_all = p
+                t.add_row(*([Text("✔", style="green"), Text(f"{group}: {n_ok}/{n_all} pass", style="grey62"), "", ""] + ([""] if delta_w else [])))
+                continue
             s = scores.get(p.id)
             if not valid_score(s):
                 t.add_row(*([Text("?", style=WARN), Text(p.label, style="grey70"), "", Text("—", style=WARN)] + ([""] if delta_w else [])))
@@ -741,10 +767,10 @@ def params_panel(st: RunState, rows_avail: int, avail_w: int, now: float | None 
     for _ in tables:
         grid.add_column()
     grid.add_row(*tables)
-    sub = Text("All parameters mandatory · ? missing/invalid blocks approval · final document audit required · ★ passed / ▼ broke with the latest best", style="grey50")
+    sub = Text("passing folded by group · ? blocks · ★ passed / ▼ broke with the latest best", style="grey50")
     if trimmed:
         sub.append(f"\nshowing the {len(order)} furthest from their line; {trimmed} more hidden to fit", style="grey50 italic")
-    clipped = ncols * rows_avail < len(order)
+    clipped = trimmed > 0
     i, u = selected(st)
     who = f" · [{_unit_colour(i)}]{u['name']}[/{_unit_colour(i)}]" if u else ""
     n_ok, n_req = _n_pass(st, scores)

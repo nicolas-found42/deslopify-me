@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Computed parameters: structure and lexical
 
 *The 11 parameters that are scored in code, with no model call. Combined from `structure.md` and `lexical.md`.*

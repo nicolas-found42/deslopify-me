@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Source: the engine
 
 The file that asks Jev, applies the pass rule, computes the grade and runs the confirmation and the report. Line-for-line copies, taken at commit `4eadaaf`. Read-only: edit the originals in the repository root. See [code-index.md](code-index.md) for where each rule lives.

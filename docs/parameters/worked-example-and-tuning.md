@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Worked example and tuning the battery
 
 *One real run worked through by hand, then how to change the battery. Combined from `worked-example.md` and `changing-the-battery.md`.*

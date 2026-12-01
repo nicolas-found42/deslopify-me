@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Source: the scoring rules
 
 The files that define the parameters and implement the computed, exact-preservation and unit-splitting rules. Line-for-line copies, taken at commit `4eadaaf`. Read-only: edit the originals in the repository root. See [code-index.md](code-index.md) for where each rule lives.

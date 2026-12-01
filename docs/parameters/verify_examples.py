@@ -12,6 +12,11 @@ ROOT = next(p for p in Path(__file__).resolve().parents if (p / "spec.py").exist
 sys.path.insert(0, str(ROOT))
 import spec  # noqa: E402
 
+if "lex_stock" not in spec.COMPUTED:
+    # The numbers below belong to the historical rubric-2.0 pages; rubric 3.0 merged lex_stock, lex_phrase and negpar_rx.
+    print("verify_examples.py checks the historical rubric-2.0 example; the current rubric is in docs/parameters/README.md.")
+    raise SystemExit(0)
+
 INPUT = ("In today's fast-paced digital landscape, it's worth noting that our Q3 rollout of the new billing system, which cut invoice errors "
          "from 4.2% to 0.9% across 1,800 customers, isn't just a technical upgrade — it's a testament to how a holistic, robust approach can "
          "unlock seamless efficiency and delve into the intricate tapestry of customer trust, ultimately paving the way for an exciting future!")

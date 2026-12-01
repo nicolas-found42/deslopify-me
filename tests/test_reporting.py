@@ -22,13 +22,13 @@ def test_missing_or_invalid_results_never_display_as_passing(profile, invalid):
         del state.scores['voice']
     else:
         state.scores['voice'] = invalid
-    assert tui._n_pass(state, state.scores) == (27, 28)
+    assert tui._n_pass(state, state.scores) == (len(battery.BATTERY) - 1, len(battery.BATTERY))
     assert tui.diagnostic_mean(state.scores) == 'unavailable'
     output = io.StringIO()
     console = Console(file=output, width=130, color_system=None)
     tui.final_summary(state, console)
     assert 'missing/invalid' in output.getvalue()
-    assert '27/28 mandatory' in output.getvalue()
+    assert f'{len(battery.BATTERY) - 1}/{len(battery.BATTERY)} mandatory' in output.getvalue()
 
 
 def test_finished_dashboard_defaults_to_returned_document_evidence():
