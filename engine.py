@@ -1646,7 +1646,11 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             # Near-floor readings of the assembled document get the same re-check as during the search: agreeing readings
             # settle at the lower one, a split goes to the median of three. Document-level properties such as
             # paragraph_uniformity are first seen here (config docs: 0.66, then 0.74, 0.73, 0.69 against 0.70).
-            readings = {pid: [final_scores[pid]] for pid in uncertain(candidate, final_scores) if pid in BY_ID}
+            # A final reading that contradicts the search's verdict (passed for every unit, fails here) gets the same treatment,
+            # however far below the floor: the review read positive_skew 0.75-0.83 in ten search readings, then 0.56 once.
+            contradicted = [pid for pid in final_scores if pid in BY_ID and pid != 'faithful' and BY_ID[pid].kind in JEV_KINDS
+                            and final_scores[pid] < bar(pid) <= st.scores.get(pid, 0.0)]
+            readings = {pid: [final_scores[pid]] for pid in dict.fromkeys(uncertain(candidate, final_scores) + contradicted) if pid in BY_ID}
             open_, seed = list(readings), 101
             while open_:
                 again = await jev_score(candidate, original=text, context=final_context, stage='final_recheck', allow=final_allow,

@@ -486,6 +486,26 @@ def test_a_document_whose_units_passed_their_audits_is_audited_only_across_units
     assert 'Original retained' not in st.outcome and st.text.startswith('We use reliable methods'), st.outcome
 
 
+def test_a_final_reading_that_contradicts_the_search_is_rechecked_however_low():
+    class OutlierFinal(Scorer):
+        readings = []
+
+        async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
+            scores, cost = await self.score(text, shuffle_seed)
+            if stage in ('final_verification', 'final_recheck'):
+                floor = engine.BY_ID['positive_skew'].threshold
+                scores['positive_skew'] = floor - .12 if stage == 'final_verification' else floor + .07
+                self.readings.append(scores['positive_skew'])
+            return scores, cost
+
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source)
+    scorer = OutlierFinal()
+    cfg = engine.Config(profile='academic', k=1, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=0)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert len(scorer.readings) == 3 and st.success, st.outcome
+
+
 def test_one_noisy_near_floor_reading_of_the_final_document_does_not_fail_it():
     class NoisyFinal(Scorer):
         readings = []
