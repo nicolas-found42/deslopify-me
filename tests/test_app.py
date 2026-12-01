@@ -259,3 +259,57 @@ def test_second_stop_press_stops_now(tmp_path):
         assert 'dropped' in run.state.outcome
 
     drive(scenario, tmp_path, text=SOURCE, auto_start=True, delay=30)
+
+
+# --------------------------------------------------------------------------- the same model more than once
+def test_a_model_with_copies_writes_that_many_shares_of_the_tries(tmp_path):
+    class Counting(Writer):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def rewrite(self, prompt, temperature):
+            self.calls += 1
+            return await super().rewrite(prompt, temperature)
+
+    a, b = Counting(), Counting()
+    cfg = engine.Config(k=6, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=0, copies={'x:a': 2})
+    st = RunState(cfg={'writers': ['x:a', 'x:b']}, source_text=SOURCE)
+    asyncio.run(engine.run(cfg, st, Scorer(), {'x:a': a, 'x:b': b}, SOURCE))
+    assert (a.calls, b.calls) == (4, 2)  # six tries, three shares: two for a, one for b
+
+
+def test_settings_remember_a_model_added_twice():
+    s = Settings(team=[Member('groq', 'allam-2-7b'), Member('ollama', 'glm-5.3-flash'), Member('groq', 'allam-2-7b')])
+    back = Settings.from_dict(s.to_dict())
+    assert [m.spec for m in back.team] == ['groq:allam-2-7b', 'ollama:glm-5.3-flash', 'groq:allam-2-7b']
+    assert s.config().copies == {'groq:allam-2-7b': 2, 'ollama:glm-5.3-flash': 1}
+    assert s.config().writers == ['groq:allam-2-7b', 'ollama:glm-5.3-flash']  # the engine still sees each model once
+
+
+def test_a_model_listed_twice_is_two_writers():
+    members = providers.resolve_members(['ollama:glm-5.3-flash', 'ollama:glm-5.3-flash', 'ollama:other'])
+    assert [m.spec for m in members] == ['ollama:glm-5.3-flash', 'ollama:glm-5.3-flash', 'ollama:other']
+
+
+def test_any_model_can_be_added_again_as_another_writer(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        assert str(screen.query_one('#add').label) == 'Add writer'
+        for _ in range(2):  # the picker lists deepseek first, and it is already on the team
+            await pilot.press('ctrl+n')
+            await settle(pilot)
+            picker = app.screen
+            assert isinstance(picker, ModelPicker)
+            picker.set_focus(picker.query_one('#models'))
+            await pilot.press('enter')
+            await settle(pilot)
+        assert [m.spec for m in screen.team] == ['openrouter:deepseek/deepseek-v4-flash'] * 3
+        assert screen.query_one('#team').row_count == 3
+        screen.query_one('#team').focus()
+        await pilot.press('d')  # removes the selected row only
+        assert len(screen.team) == 2
+        assert screen.query_one('#team').row_count == 2
+        assert '2 writers' in str(screen.query_one('#team-note').render())
+
+    drive(scenario, tmp_path)

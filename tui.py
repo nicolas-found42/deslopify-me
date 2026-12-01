@@ -116,8 +116,9 @@ def header(st: RunState) -> Panel:
         t.append(f" / ${bud:.2f} ", style="grey62")
         _meter(t, spent / bud, 16, GOOD if spent < 0.7 * bud else WARN if spent < bud else BAD)
     writers = st.cfg.get("writers") or []
+    copies = st.cfg.get("copies") or {}
     t.append(f"\n {len(writers)} writers", style="bold")
-    t.append(" (" + ", ".join(providers.short(w) for w in writers) + ")", style="grey58")
+    t.append(" (" + ", ".join(providers.short(w) + (f"×{copies[w]}" if copies.get(w, 1) > 1 else "") for w in writers) + ")", style="grey58")
     t.append(f"  ·  graded by {st.cfg.get('jev_model', 'jev')} via typesafe-sdk", style="grey58")
     n_ok, n_req = _n_pass(st, st.scores)
     t.append(f"  ·  {n_ok}/{n_req} required parameters pass", style="bold")

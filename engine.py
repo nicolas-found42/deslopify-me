@@ -74,6 +74,7 @@ class Config:
     dead_rounds: int = 3  # rounds in a row in which no writer call got through before the run gives up
     backoff: float = 2.0  # seconds of waiting per dead round, so a network blip is waited out
     model_concurrency: dict[str, int] = field(default_factory=dict)
+    copies: dict[str, int] = field(default_factory=dict)  # writer -> copies of it on the team (default 1): each copy is one more share of the round's tries
     archive_size: int = 5  # elite texts kept as parents
     seed: int = 7
     unit_words: int = 220  # a long text is split into units of about this many words
@@ -964,12 +965,13 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         writers = breaker.active(models)
         if not writers:
             return finish("stopped", "STOPPED: all writers were skipped after repeated errors." + "".join(f" {_short(m)}: {why}." for m, why in skipped.items()))
+        shares = [m for m in writers for _ in range(max(1, cfg.copies.get(m, 1)))]  # a model with copies appears once per copy, so it gets that many slots
 
         it = st.iteration + 1
         plan: list[tuple[Island, list[Entry], Slot]] = []
         for j, isl in enumerate(active):
             entries = [isl.seed_entry] if it <= cfg.seed_rounds else list(isl.archive.entries)
-            plan += [(isl, entries, sl) for sl in plan_slots(writers, cfg.k, it + j, len(entries), rng, cfg.contrast_share, cfg.temp_range)]
+            plan += [(isl, entries, sl) for sl in plan_slots(shares, cfg.k, it + j, len(entries), rng, cfg.contrast_share, cfg.temp_range)]
         cands = [Cand(k=n, focus=sl.focus, label=sl.label, model=sl.model, parent=sl.parent, unit=isl.name) for n, (isl, _, sl) in enumerate(plan)]
         st.set(iteration=it, phase=f"round {it}: {len(plan)} tries across {len(writers)} writers" + (f" and {len(active)} units" if len(islands) > 1 else ""), cands=cands)
         before = {i.key: i.archive.best for i in active}

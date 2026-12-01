@@ -274,7 +274,7 @@ def resolve_members(specs: list[str], overrides: dict[str, tuple[float | None, f
     """Specs -> members with prices filled in. Providers whose listing carries prices (Groq) are listed once; a listing failure only leaves
     those models unpriced, which the caller reports. `overrides` maps a spec to a user-set (in, out, unmetered)."""
     overrides = overrides or {}
-    seen: dict[str, Member] = {}
+    resolved: list[Member] = []
     for spec in specs:
         member = member_from(spec)
         if member.billing == "unpriced" and member.provider in ("groq",):
@@ -286,8 +286,8 @@ def resolve_members(specs: list[str], overrides: dict[str, tuple[float | None, f
                 member = member_from(found)
         if member.spec in overrides:
             member = member.with_price(*overrides[member.spec])
-        seen.setdefault(member.spec, member)
-    return list(seen.values())
+        resolved.append(member)  # the same model listed again is another writer
+    return resolved
 
 
 def provider_status() -> list[tuple[Provider, bool]]:

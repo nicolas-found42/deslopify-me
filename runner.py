@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import threading
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -58,14 +59,15 @@ class Settings:
                              time_limit=self.time_limit or None, target_grade=self.target_grade, patience=self.patience,
                              polish=self.polish, tolerance=self.tolerance, writers=list(specs), temp_range=(low, high), jev_model=self.judge, unit_words=self.unit_words,
                              allow=frozenset(w.strip().lower() for w in self.allow.split(",") if w.strip()),
-                             model_concurrency={m: s.concurrency for m, s in specs.items() if s.concurrency})
+                             model_concurrency={m: s.concurrency for m, s in specs.items() if s.concurrency},
+                             copies=dict(Counter(m.spec for m in self.team)))
 
     def problems(self) -> list[str]:
         """Everything that stops a run from starting, in the order the user should fix it."""
         out: list[str] = []
         if not self.team:
             out.append("The team is empty: add at least one writer model.")
-        for m in self.team:
+        for m in {m.spec: m for m in self.team}.values():  # a model on the team twice is checked once
             if m.problem():
                 out.append(m.problem() or "")
             elif providers.PROVIDERS[m.provider].key() is None:
@@ -102,7 +104,7 @@ class Settings:
                 num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None  # noqa: E731
                 team.append(providers.Member(row["provider"], row["model"], num(row.get("price_in")), num(row.get("price_out")), bool(row.get("unmetered"))))
         if team:
-            s.team = list({m.spec: m for m in team}.values())
+            s.team = team
         for name in ("profile", "judge", "temp", "allow"):
             if isinstance(d.get(name), str):
                 setattr(s, name, d[name])
@@ -184,7 +186,7 @@ def start(text: str, settings: Settings, out_dir: Path | None = None) -> Run:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "input.txt").write_text(text)
     members = {m.spec: m for m in settings.team}
-    st = RunState(cfg={"profile": cfg.profile, "writers": cfg.writers, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience,
+    st = RunState(cfg={"profile": cfg.profile, "writers": cfg.writers, "copies": cfg.copies, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience,
                        "threshold": cfg.threshold, "polish": cfg.polish, "max_iters": cfg.max_iters, "time_limit": cfg.time_limit,
                        "target_grade": cfg.target_grade}, out_dir=out_dir, source_text=text)
     judge_key = JUDGE_KEY.key() or ""

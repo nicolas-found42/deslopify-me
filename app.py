@@ -120,14 +120,14 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker"):
-            yield Static("Add writer models", classes="title")
+            yield Static("Add writers", classes="title")
             with Horizontal(id="picker-body"):
                 yield OptionList(*[Option(self._provider_label(p), id=p.id) for p in providers.PROVIDERS.values()], id="provider-list")
                 with Vertical(id="model-pane"):
                     yield Input(placeholder="filter models: type part of a name", id="filter")
                     yield DataTable(id="models", cursor_type="row", zebra_stripes=True)
                     yield Static("", id="picker-status", classes="hint")
-            yield Static("space marks a model, enter adds the marked ones (or the highlighted one) · click a column title to sort · tab switches pane · esc cancels", classes="hint")
+            yield Static("space marks a model, enter adds the marked ones (or the highlighted one); ● = already on the team (you can add it again) · click a column title to sort · tab switches pane · esc cancels", classes="hint")
 
     @staticmethod
     def _provider_label(p: providers.Provider) -> Text:
@@ -198,7 +198,7 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
         table = self.query_one("#models", DataTable)
         table.clear()
         for m in self.shown:
-            mark = Text("●", style="cyan") if m.spec in self.on_team else Text("✓", style="bold green") if m.spec in self.marked else Text(" ")
+            mark = Text("✓", style="bold green") if m.spec in self.marked else Text("●", style="cyan") if m.spec in self.on_team else Text(" ")
             ctx = f"{m.context // 1000}k" if m.context else ""
             flat = providers.PROVIDERS[m.provider].billing == "flat"
             pin, pout = ("plan", "plan") if flat else tuple("?" if x is None else f"{x:g}" for x in (m.price_in, m.price_out))
@@ -229,7 +229,7 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
 
     def action_mark(self) -> None:
         m = self._cursor_model()
-        if m is None or m.spec in self.on_team or not isinstance(self.focused, DataTable):
+        if m is None or not isinstance(self.focused, DataTable):
             return
         if m.spec in self.marked:
             del self.marked[m.spec]
@@ -246,7 +246,7 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
         picked = list(self.marked.values())
         if not picked:
             m = self._cursor_model()
-            if m is not None and m.spec not in self.on_team:
+            if m is not None:
                 picked = [m]
         self.dismiss(picked)
 
@@ -256,13 +256,13 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
 
 # --------------------------------------------------------------------------- the setup screen
 class TeamTable(DataTable):
-    BINDINGS = [Binding("a", "screen.add", "Add models"), Binding("p", "screen.price", "Set price"), Binding("delete,backspace,d", "screen.remove", "Remove"),
+    BINDINGS = [Binding("a", "screen.add", "Add writer"), Binding("p", "screen.price", "Set price"), Binding("delete,backspace,d", "screen.remove", "Remove"),
                 Binding("t", "screen.test", "Test team")]
 
 
 class SetupScreen(Screen):
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (110, "-wide")]
-    BINDINGS = [Binding("ctrl+r", "start", "Start"), Binding("ctrl+n", "add", "Add models"), Binding("ctrl+t", "test", "Test team"), Binding("ctrl+o", "load", "Load file")]
+    BINDINGS = [Binding("ctrl+r", "start", "Start"), Binding("ctrl+n", "add", "Add writer"), Binding("ctrl+t", "test", "Test team"), Binding("ctrl+o", "load", "Load file")]
 
     def __init__(self, settings: Settings, text: str = ""):
         super().__init__()
@@ -280,7 +280,7 @@ class SetupScreen(Screen):
                 yield Static("Writer team", classes="title")
                 yield TeamTable(id="team", cursor_type="row", zebra_stripes=True)
                 with Horizontal(classes="buttons"):
-                    yield Button("Add models", id="add", variant="primary")
+                    yield Button("Add writer", id="add", variant="primary")
                     yield Button("Set price", id="price")
                     yield Button("Remove", id="remove")
                     yield Button("Test team", id="test")
@@ -368,7 +368,7 @@ class SetupScreen(Screen):
         table.clear()
         for m in self.team:
             prov = providers.PROVIDERS[m.provider]
-            table.add_row(prov.label, m.model, Text(price_cell(m), style="red" if m.billing == "unpriced" else ""), self.status.get(m.spec, Text("")), key=m.spec)
+            table.add_row(prov.label, m.model, Text(price_cell(m), style="red" if m.billing == "unpriced" else ""), self.status.get(m.spec, Text("")))
         if self.team:
             table.move_cursor(row=min(row, len(self.team) - 1))
         notes = [m.problem() for m in self.team if m.problem()]
@@ -381,7 +381,7 @@ class SetupScreen(Screen):
         if missing:
             text.append(("\n" if text else "") + "✘ no key set for: " + ", ".join(missing), style="red")
         if not text and self.team:
-            text.append(f"{len(self.team)} writer{'s' if len(self.team) > 1 else ''}. Each try is made by one of them; the Jev judge grades all of them.", style="dim")
+            text.append(f"{len(self.team)} writer{'s' if len(self.team) > 1 else ''}. Each try is made by one of them; the Jev judge grades all of them. Add the same model again for more of its tries.", style="dim")
         self.query_one("#team-note", Static).update(text)
         lines = Text()
         for prov, ok in providers.provider_status():
@@ -399,18 +399,17 @@ class SetupScreen(Screen):
         self.app.push_screen(ModelPicker({m.spec for m in self.team}), self.add_models)
 
     def add_models(self, picked: list[ModelInfo] | None) -> None:
-        have = {m.spec for m in self.team}
-        for info in picked or []:
-            if info.spec not in have:
-                self.team.append(providers.member_from(info))
-                have.add(info.spec)
+        for info in picked or []:  # a model already on the team is added again as another writer
+            known = next((m for m in self.team if m.spec == info.spec), None)
+            self.team.append(known or providers.member_from(info))
         self.refresh_team()
 
     def action_remove(self) -> None:
         m = self.selected_member()
         if m is not None:
-            self.team.remove(m)
-            self.status.pop(m.spec, None)
+            del self.team[self.query_one("#team", DataTable).cursor_row]  # this row only; the same model may be on the team more than once
+            if not any(x.spec == m.spec for x in self.team):
+                self.status.pop(m.spec, None)
             self.refresh_team()
 
     def action_price(self) -> None:
@@ -431,7 +430,7 @@ class SetupScreen(Screen):
             except ValueError as e:
                 self.notify(str(e), severity="error")
                 return
-            self.team[self.team.index(m)] = m.with_price(pin, pout, skip)
+            self.team[:] = [x.with_price(pin, pout, skip) if x.spec == m.spec else x for x in self.team]  # one price per model, however many rows it has
             self.refresh_team()
 
         self.app.push_screen(PromptDialog(f"Price of {m.spec}", "Dollars per million tokens, input then output: 0.10,0.50. Or “free”, or “skip” to leave this model's spend out of the budget.",
@@ -444,7 +443,7 @@ class SetupScreen(Screen):
         for m in self.team:
             self.status[m.spec] = Text("testing…", style="dim")
         self.refresh_team()
-        self.test_team(list(self.team))
+        self.test_team(list({m.spec: m for m in self.team}.values()))  # once per model
 
     @work(exclusive=True, group="test")
     async def test_team(self, team: list[Member]) -> None:
