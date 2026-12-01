@@ -101,7 +101,7 @@ def summarize(events: list[dict], finished: bool = False) -> dict:
     start = next((e for e in events if e["kind"] == "run_start"), {})
     end = next((e for e in reversed(events) if e["kind"] == "run_end"), None)
     tries = [e for e in events if e["kind"] == "try"]
-    from_log = not tries
+    from_log = not tries and not start  # a current run has run_start; only older runs need their log lines
     if from_log:
         tries = _tries_from_logs(events)
     rounds = [e for e in events if e["kind"] == "round"]
