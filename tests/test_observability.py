@@ -36,7 +36,7 @@ def test_a_run_records_each_try_jev_call_and_round_with_timings(tmp_path):
 
 class RateLimitError(Exception):
     status_code = 429
-    response = SimpleNamespace(headers={"retry-after": "30", "authorization": "Bearer secret", "set-cookie": "x"})
+    response = SimpleNamespace(headers={"retry-after": "0", "authorization": "Bearer secret", "set-cookie": "x"})
 
 
 class Throttled:
@@ -49,7 +49,7 @@ def test_a_run_whose_writers_never_get_through_is_invalid_not_unchanged(tmp_path
     tries = [e for e in ev if e["kind"] == "try"]
     assert tries and all(t["outcome"] == "writer_transient" for t in tries)
     err = tries[0]["writer_error"]
-    assert err["status"] == 429 and err["rate_headers"] == {"retry-after": "30"}  # allow-listed headers only
+    assert err["status"] == 429 and err["rate_headers"] == {"retry-after": "0"}  # allow-listed headers only
     assert "secret" not in (tmp_path / "events.jsonl").read_text()
     assert [e["streak"] for e in ev if e["kind"] == "writers_unreachable"] == [1, 2]
     s = observe.summarize(ev)
@@ -73,3 +73,65 @@ def test_report_renders_a_benchmark_directory(tmp_path):
     console = Console(width=170, record=True, file=open("/dev/null", "w"))
     console.print(view)
     assert "VALID" in console.export_text()
+
+
+def test_copies_of_a_writer_each_keep_their_own_error_allowance():
+    b = engine.Breaker(3, {"w": 5})
+    assert not any(b.fail("w") for _ in range(14)) and b.fail("w")  # 3 per copy x 5 copies
+    single = engine.Breaker(3)
+    assert [single.fail("x") for _ in range(3)] == [False, False, True]
+
+
+def test_retry_after_is_read_from_seconds_milliseconds_or_absent():
+    def err(headers):
+        return SimpleNamespace(response=SimpleNamespace(headers=headers))
+    assert engine.retry_after_seconds(err({"retry-after": "59"})) == 59
+    assert engine.retry_after_seconds(err({"retry-after-ms": "1500"})) == 1.5
+    assert engine.retry_after_seconds(err({})) is None
+    assert engine.retry_after_seconds(ValueError("no response")) is None
+
+
+class ThrottledOnce:
+    def __init__(self, text, wait="0.05"):
+        self.text, self.wait, self.calls = text, wait, 0
+
+    async def rewrite(self, prompt, temperature):
+        self.calls += 1
+        if self.calls == 1:
+            e = RateLimitError("slow down")
+            e.response = SimpleNamespace(headers={"retry-after": self.wait})
+            raise e
+        return self.text, 'Simplified wording.', 0
+
+
+def test_a_throttled_round_waits_as_asked_and_does_not_use_up_patience(tmp_path):
+    st, ev = run(tmp_path, ThrottledOnce('We use reliable methods to study the sample.\n'), max_iters=3, patience=1, backoff=0)
+    (wait,) = [e for e in ev if e["kind"] in ("writers_unreachable", "writers_throttled")]
+    assert wait["retry_after"] == 0.05 and wait["wait"] == 0.05
+    assert st.success  # round 2 got the writer through and the edit passed
+
+
+class Fixability(Scorer):
+    def __init__(self):
+        super().__init__()
+        self.fix_calls = 0
+
+    async def fixability(self, text, failing):
+        self.fix_calls += 1
+        await asyncio.sleep(0.01)
+        return {p: .5 for p in failing}, 0
+
+
+def test_the_tries_of_a_round_share_one_fixability_request_per_parent(tmp_path):
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source, out_dir=tmp_path)
+    scorer = Fixability()
+    cfg = engine.Config(profile='academic', k=4, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=1)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We leverage robust methods to study the samples.\n'), source))
+    assert scorer.fix_calls == 1
+
+
+def test_opencode_go_writers_run_without_reasoning():
+    import providers
+    (member,) = providers.resolve_members(["opencode-go:deepseek-v4.1-flash"])
+    assert engine.writer_spec(member).extra_body == {"reasoning_effort": "none"}

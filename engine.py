@@ -74,6 +74,7 @@ class Config:
     breaker_limit: int = 3  # consecutive errors before a writer is skipped for the rest of the run (transient errors do not count)
     dead_rounds: int = 3  # rounds in a row in which no writer call got through before the run gives up
     backoff: float = 2.0  # seconds of waiting per dead round, so a network blip is waited out
+    max_rate_wait: float = 120.0  # longest wait for a provider's retry-after before the next round (a throttled round is waited out, not lost)
     model_concurrency: dict[str, int] = field(default_factory=dict)
     copies: dict[str, int] = field(default_factory=dict)  # writer -> copies of it on the team (default 1): each copy is one more share of the round's tries
     archive_size: int = 5  # elite texts kept as parents
@@ -167,6 +168,27 @@ def error_details(e: BaseException) -> dict:
         if getattr(e, k, None) is not None:
             d[k] = getattr(e, k)
     return d
+
+
+def retry_after_seconds(e: BaseException) -> float | None:
+    """How long the provider asked us to wait (Retry-After seconds or HTTP date, or retry-after-ms), or None."""
+    headers = getattr(getattr(e, "response", None), "headers", None)
+    if headers is None:
+        return None
+    ms = headers.get("retry-after-ms")
+    try:
+        if ms is not None:
+            return max(0.0, float(ms) / 1000)
+        value = headers.get("retry-after")
+        if value is None:
+            return None
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            from email.utils import parsedate_to_datetime
+            return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError):
+        return None
 
 
 class UnparsableReply(ValueError):
@@ -792,7 +814,9 @@ def writer_spec(member: providers.Member) -> WriterSpec:
         extra = {"reasoning_effort": "low"} if "gpt-oss" in model else {"reasoning_effort": "none"} if "qwen3" in model else None
     elif provider in ("zai", "zai-coding"):
         extra = {"thinking": {"type": "disabled"}}
-    elif provider == "ollama":
+    elif provider in ("ollama", "opencode-go"):
+        # OpenCode Go's deepseek-v4.1-flash thinks by default and some replies spent all 4,000 tokens thinking with no text;
+        # reasoning_effort "none" gives 0 reasoning tokens there (probed 2026-12-01). A model that rejects the field has it dropped (adaptive).
         extra = {"reasoning_effort": "low" if "gpt-oss" in model else "none"}
     return WriterSpec(extra, max_tokens=4000, concurrency=providers.PROVIDERS[provider].concurrency)
 
@@ -1063,17 +1087,25 @@ class Archive:
 
 
 class Breaker:
-    """Per-model circuit breaker: `limit` errors in a row and the model is skipped for the rest of the run."""
+    """Per-model circuit breaker: `limit` errors in a row per copy on the team and the model is skipped for the rest of the run.
 
-    def __init__(self, limit: int = 3):
+    Copies of one model share a generator, so their errors interleave in one streak. Scaling the limit by the number of copies keeps
+    each team member's allowance at `limit`: five copies of a writer are not all disabled by three errors in a row.
+    """
+
+    def __init__(self, limit: int = 3, copies: dict[str, int] | None = None):
         self.limit = limit
+        self.copies = dict(copies or {})
         self.streak: dict[str, int] = {}
         self._tripped: set[str] = set()
+
+    def limit_for(self, model: str) -> int:
+        return self.limit * max(1, self.copies.get(model, 1))
 
     def fail(self, model: str) -> bool:
         """Record an error. True exactly when this error trips the model."""
         self.streak[model] = self.streak.get(model, 0) + 1
-        if self.streak[model] >= self.limit and model not in self._tripped:
+        if self.streak[model] >= self.limit_for(model) and model not in self._tripped:
             self._tripped.add(model)
             return True
         return False
@@ -1187,7 +1219,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
     jev_sem, writer_sem = asyncio.Semaphore(cfg.jev_concurrency), asyncio.Semaphore(cfg.writer_concurrency)
     model_sems = {m: asyncio.Semaphore(n) for m, n in cfg.model_concurrency.items()}
     rng = random.Random(cfg.seed)
-    breaker = Breaker(cfg.breaker_limit)
+    breaker = Breaker(cfg.breaker_limit, cfg.copies)
 
     st.cfg['profile'] = cfg.profile
     parts = units_mod.split_units(text, cfg.unit_words)
@@ -1399,7 +1431,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
 
     seen = {spec.edit_key(t) for t in starts.values()}
     dead = 0
-    fix_cache: dict[tuple[str, str], dict[str, float]] = {}
+    fix_cache: dict[tuple[str, str], asyncio.Task] = {}  # one fixability request per parent, shared by the round's tries
     diagnostic_tasks: dict[tuple[str, str, str], asyncio.Task] = {}
 
     async def diagnostics(isl: Island, entry: Entry) -> list[dict]:
@@ -1444,12 +1476,22 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         fn = getattr(scorer, "fixability", None)
         key = (isl.key, entry.text)
         if fn is not None and key not in fix_cache:
-            async with jev_call('fixability', 'search', unit=isl.key, candidate_hash=text_hash(entry.text)) as call:
-                fx, c = await fn(preservation.editable_view(entry.text), failing)
-                call['cost'] = c
-            st.add_cost("jev", c)
-            fix_cache[key] = fx
-        fx = fix_cache.get(key, {})
+            async def ask() -> dict[str, float]:
+                async with jev_call('fixability', 'search', unit=isl.key, candidate_hash=text_hash(entry.text)) as call:
+                    fx, c = await fn(preservation.editable_view(entry.text), failing)
+                    call['cost'] = c
+                st.add_cost("jev", c)
+                return fx
+            fix_cache[key] = asyncio.create_task(ask())
+        fx = {}
+        if key in fix_cache:
+            task = fix_cache[key]
+            try:
+                fx = await asyncio.shield(task)  # one try being cancelled must not cancel the request its siblings share
+            except Exception:
+                if fix_cache.get(key) is task:
+                    del fix_cache[key]  # a later try asks again instead of inheriting this failure
+                raise
         return sorted(failing, key=lambda pid: -(bar(pid) - entry.scores[pid]) * fx.get(pid, 0.5))[:k]
 
     async def settle(isl: Island) -> None:
@@ -1633,7 +1675,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         before = {i.key: i.archive.best for i in active}
         st.log(f"round {it}: " + "; ".join(f"{i.name + ': ' if i.name else ''}best has {nf(before[i.key])} failing" for i in active)
                + f"; {len(plan)} tries over {', '.join(_short(m) for m in writers)}", "cyan")
-        round_t0, round_outcomes = time.time(), {}
+        round_t0, round_outcomes, round_retry = time.time(), {}, []
 
         async def work(c: Cand, isl: Island, entries: list[Entry], slot: Slot) -> None:
             tag = f"{c.k + 1} {_short(slot.model)}" + (f" {isl.name}" if isl.name else "")
@@ -1697,13 +1739,16 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                             return
                         if kind == "transient":  # the provider is throttling or the network blinked, the model is not broken: no breaker
                             st.count("transient")
+                            wait = retry_after_seconds(e)
+                            if wait is not None:
+                                round_retry.append(wait)
                             st.log(f"  try {tag} {type(e).__name__}, will retry in the next round", "dim")
                             return
                         st.log(f"  try {tag} error: {c.reason}", "red")
                         if breaker.fail(slot.model):
                             st.trip(slot.model)
-                            st.event('writer_skipped', model=slot.model, why=f'{breaker.limit}_errors_in_a_row', error=error_details(e))
-                            st.log(f"  {slot.model}: {breaker.limit} errors in a row, skipping it for the rest of the run", "yellow")
+                            st.event('writer_skipped', model=slot.model, why=f'{breaker.limit_for(slot.model)}_errors_in_a_row', error=error_details(e))
+                            st.log(f"  {slot.model}: {breaker.limit_for(slot.model)} errors in a row, skipping it for the rest of the run", "yellow")
                         return
                     lap("writer")
                     breaker.success(slot.model)
@@ -1840,15 +1885,31 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             raise
 
         reached = sum(c.status not in ("error", "skipped", "generating", "queued") for c in cands)
+        throttled = round_outcomes.get("writer_transient", 0)
+        # A round in which most writer calls were throttled did not test the text: it must not use up patience, and the provider's
+        # retry-after is waited out (capped by max_rate_wait and the time limit) instead of a two-second back-off.
+        mostly_throttled = not cut and throttled * 2 > len(plan)
         if reached == 0 and not cut:  # nothing got through this round: wait it out, give up after `dead_rounds` in a row
             dead += 1
-            st.event('writers_unreachable', iteration=it, streak=dead, limit=cfg.dead_rounds, wait=cfg.backoff * dead)
-            st.log(f"no writer call got through in round {it} ({dead}/{cfg.dead_rounds})", "yellow")
-            if dead >= cfg.dead_rounds:
-                return await finish("stopped", f"STOPPED: the writers could not be reached in {cfg.dead_rounds} rounds in a row.")
-            await asyncio.sleep(cfg.backoff * dead)
-        else:
+        elif not cut:
             dead = 0
+        if mostly_throttled or (reached == 0 and not cut):
+            wait = max(cfg.backoff * max(dead, 1), max(round_retry, default=0.0))
+            wait = min(wait, cfg.max_rate_wait)
+            if cfg.time_limit is not None:
+                wait = max(0.0, min(wait, cfg.time_limit - (time.time() - st.started)))
+            st.event('writers_unreachable' if reached == 0 else 'writers_throttled', iteration=it, streak=dead, limit=cfg.dead_rounds,
+                     throttled=throttled, tries=len(plan), retry_after=max(round_retry, default=None), wait=round(wait, 2))
+            if reached == 0:
+                st.log(f"no writer call got through in round {it} ({dead}/{cfg.dead_rounds})", "yellow")
+                if dead >= cfg.dead_rounds:
+                    return await finish("stopped", f"STOPPED: the writers could not be reached in {cfg.dead_rounds} rounds in a row.")
+            else:
+                st.log(f"round {it}: {throttled} of {len(plan)} writer calls throttled; not counted toward patience", "yellow")
+            if wait > 0:
+                st.set(phase=f"waiting {wait:.0f}s for the writers' rate limit")
+                st.log(f"waiting {wait:.0f}s before the next round" + (f" (the provider asked for {max(round_retry):.0f}s)" if round_retry else ""), "yellow")
+                await asyncio.sleep(wait)
         any_accepted, n_valid_all = False, 0
         doc_before, last_win = st.text, {}
         for isl in active:
@@ -1871,6 +1932,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 last_win = dict(model=win.model, label=win.label, unit=isl.name, before=nf(b0), after=win.n_fail)
                 st.set(prev_scores=dict(b0.scores), change=win.change)
                 st.log(f"  {isl.name + ': ' if isl.name else ''}new best from {_short(win.model)} [{win.label}]: {nf(b0)} -> {win.n_fail} failing, mean {mean(isl.archive.best.scores):.3f}", "green")
+            elif mostly_throttled:
+                st.log(f"  {isl.name + ': ' if isl.name else ''}nothing beat the best; round throttled, patience unchanged ({isl.stagnant}/{cfg.patience})", "yellow")
             else:
                 isl.stagnant += 1
                 for c in valid:

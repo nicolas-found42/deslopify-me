@@ -190,6 +190,11 @@ def summarize(events: list[dict], finished: bool = False) -> dict:
     if blocked_rounds:
         verdict = "degraded" if verdict == "valid" else verdict
         reasons.append(f"rounds with no writer call through: {blocked_rounds}")
+    throttled = [e for e in events if e["kind"] == "writers_throttled"]
+    if throttled:
+        verdict = "degraded" if verdict == "valid" else verdict
+        reasons.append(f"rounds mostly throttled (not counted toward patience): {[e['iteration'] for e in throttled]}, "
+                       f"waited {sum(e.get('wait', 0) for e in throttled):.0f}s")
     if tripped:
         verdict = "degraded" if verdict == "valid" else verdict
         reasons += [m.strip() for m in tripped]

@@ -23,6 +23,7 @@ import math
 import os
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -155,7 +156,8 @@ async def main(args: argparse.Namespace) -> int:
     battery.use(battery.load(battery.BATTERY_FILE))
     writers = [w.strip() for w in args.writers.split(",") if w.strip()]
     cfg = engine.Config(k=args.k, budget=args.budget, patience=args.patience, polish=args.polish, tolerance=args.tolerance, writers=writers, threshold=args.threshold, temp_range=tuple(float(x) for x in args.temp.split(",")),
-                        model_concurrency={m: engine.WRITER_SPECS[m].concurrency for m in writers if m in engine.WRITER_SPECS and engine.WRITER_SPECS[m].concurrency})
+                        model_concurrency={m: engine.WRITER_SPECS[m].concurrency for m in writers if m in engine.WRITER_SPECS and engine.WRITER_SPECS[m].concurrency},
+                        copies=dict(Counter(writers)))  # as the app does: a writer listed five times is five team members
     items = texts_for(args.set)
     if args.ids:
         items = [i for i in items if i["id"] in args.ids.split(",")]

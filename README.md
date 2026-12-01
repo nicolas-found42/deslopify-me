@@ -94,7 +94,7 @@ A normal CLI run writes under `runs/<timestamp>/`:
 - the audit questions it failed;
 - the parameters it fixed and broke.
 
-A writer error keeps its HTTP status, the provider's message and allow-listed rate-limit headers. Each `jev_call` records how long a Jev request waited for a slot, how long it ran and what it cost. Each `round` records its duration and how its tries ended. `writer_skipped` and `writers_unreachable` record a writer being dropped and rounds that got no writer call through.
+A writer error keeps its HTTP status, the provider's message and allow-listed rate-limit headers. Each `jev_call` records how long a Jev request waited for a slot, how long it ran and what it cost. Each `round` records its duration and how its tries ended. `writer_skipped` records a writer being dropped, after three errors in a row for each copy of it on the team. `writers_unreachable` and `writers_throttled` record rounds that got no writer call through, or mostly throttled calls. Such a round waits as long as the provider's `Retry-After` asks, up to two minutes, and does not use up patience.
 
 `observe.py` turns those events into an explanation of the run:
 
