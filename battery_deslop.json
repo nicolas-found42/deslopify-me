@@ -5,7 +5,7 @@
     "schema_version": 3,
     "rubric_version": "3.0",
     "judge_model": "typesafe/jev-1.14-20261014",
-    "manifest_hash": "1ecc913732bc8a94d858de0f51f369e7a18132904ca0f975ca4e3330b4081002",
+    "manifest_hash": "4171285d90ebce8273a2c49627baad303deea69a050e9085b9732ca80e9de8ed",
     "calibration_status": "pending",
     "acceptance": "all_parameters_all_scopes"
   },
@@ -439,7 +439,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Replace the stock word with the plain or specific word the context supports; keep allowed and technical terms.",
+      "fix": "Replace the stock word with a plain word that keeps the same meaning and the same evaluation ('game-changer' -> 'made a big difference'); keep allowed and technical terms.",
       "aggregate": "worst_occurrence"
     },
     {
@@ -806,7 +806,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Replace the formula with the specific challenge and outcome the source states, or cut it.",
+      "fix": "Replace the formula with the specific challenge and outcome the source states; if it states none, keep the plain claim the formula carries. Never invent specifics.",
       "aggregate": "worst_occurrence"
     },
     {
@@ -878,7 +878,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Cut the frame or replace it with the specific time or reason the source gives.",
+      "fix": "Cut the frame words ('now more than ever', 'of our time') and keep the claim they decorate, said plainly; add a specific time or reason only if the source gives one.",
       "aggregate": "worst_occurrence"
     },
     {
@@ -1046,7 +1046,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Cut the announcement and state the point.",
+      "fix": "Cut the announcement and state the point; keep any request or claim it carries.",
       "aggregate": "worst_occurrence"
     },
     {
@@ -1070,7 +1070,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Start with the first substantive sentence; keep a greeting if the genre uses one.",
+      "fix": "Make the opening state its point plainly. Cut warm-up words, never a claim: an opening that asserts something ('X is one of the most pressing problems') stays, restated plainly. Keep a greeting if the genre uses one.",
       "aggregate": "global"
     },
     {
@@ -1094,7 +1094,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "End on the last substantive point or the real next step.",
+      "fix": "End on the last substantive point or the real next step. A closing that makes a claim, recommendation or request stays, restated plainly.",
       "aggregate": "global"
     },
     {
@@ -1214,7 +1214,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Delete the intensifier; keep adverbs that change meaning.",
+      "fix": "Delete the intensifier outright; never swap it for a milder one (very, really, quite). Keep adverbs that change meaning.",
       "aggregate": "global"
     },
     {
@@ -1262,7 +1262,7 @@
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Replace the superlative with the supported fact, or cut it.",
+      "fix": "Restate the claim plainly, keeping the evaluation and any ranking or comparison the author makes ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays); drop the inflation, never the verdict.",
       "aggregate": "global"
     },
     {

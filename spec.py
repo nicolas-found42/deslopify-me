@@ -294,6 +294,18 @@ def negpar_frame(match: str) -> str:
     return f"{head[0]} … {tail[0]}"
 
 
+def without_filler(text: str) -> str:
+    """The text with every listed filler span (stock words and phrases, contrast frames, padding transitions, intensifiers) blanked.
+
+    Used to decide which meaning checks a passage needs: a negation or condition word that only occurs inside removable
+    filler ("don't hesitate to", "not just X, but") is not a claim the rewrite must keep.
+    """
+    t = mask(text)
+    for rx in (STOCK_RX, PHRASE_RX, NEGPAR_RX, TRANSITION_RX, FILLER_RX):
+        t = rx.sub(lambda m: " " * len(m.group(0)), t)
+    return t
+
+
 def filler_hits(text: str) -> list[str]:
     """Stock words, stock phrases, "not merely X; rather Y" frames, padding transitions and intensifiers, in order of appearance.
     The meaning check may treat these as removable decoration; the judge still decides whether one carries a claim.

@@ -437,3 +437,16 @@ def test_low_confidence_score_answer_is_re_asked_even_far_from_its_floor():
     output, st, _ = run(source, rewrite, Detailed())
     assert st.success
     assert st.funnel['rechecks'] >= 1  # plain was answered with confidence .3
+
+
+def test_writer_guidance_cuts_hype_but_keeps_verdicts_rankings_and_claims():
+    prompt = engine.SYSTEM_PROMPT
+    assert 'Cut the hype, never the verdict' in prompt
+    assert 'Rankings, comparisons and scope are claims' in prompt
+    assert 'Never make it more specific than the source' in prompt
+    assert 'not by swapping in a milder one' in prompt
+    for p in engine.BATTERY:
+        assert 'or cut it' not in p.fix, p.id  # deleting the claim along with its slop is what the meaning audit rejects
+    assert 'never the verdict' in engine.BY_ID['puffery'].fix
+    assert 'keep the claim' in engine.BY_ID['urgency_frame'].fix
+    assert 'never a claim' in engine.BY_ID['throat'].fix

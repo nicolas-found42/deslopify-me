@@ -172,7 +172,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use generic stock vocabulary (delve, tapestry, seamless, leverage, robust and similar) where a plain or specific word would do?",
         "A flagged or canned word is replaceable generic inflation rather than a technical term, proper name, allowed term or source-specific meaning.",
         "Technical senses (financial leverage, robust regression, test harness), proper names, explicitly allowed terms and a single context-justified use.",
-        "Replace the stock word with the plain or specific word the context supports; keep allowed and technical terms.",
+        "Replace the stock word with a plain word that keeps the same meaning and the same evaluation ('game-changer' -> 'made a big difference'); keep allowed and technical terms.",
         group="lexical", inject="stock"),
     "plain": rule(
         "accessible precise vocabulary",
@@ -278,7 +278,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use the formula 'Despite its challenges, X continues to thrive' or similar challenges-then-bright-future framing?",
         "A stock challenges-and-prospects frame replaces specific information about problems or outlook.",
         "Specific, sourced discussion of problems and outlook.",
-        "Replace the formula with the specific challenge and outcome the source states, or cut it.",
+        "Replace the formula with the specific challenge and outcome the source states; if it states none, keep the plain claim the formula carries. Never invent specifics.",
         group="rhetoric"),
     "enumeration_scaffold": rate(
         "no enumeration scaffolding",
@@ -299,7 +299,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use stock urgency or era framing ('now more than ever', 'in today's fast-paced world', 'in an era of')?",
         "A stock frame inflates timeliness or importance without information.",
         "Specific, dated or sourced statements about timing.",
-        "Cut the frame or replace it with the specific time or reason the source gives.",
+        "Cut the frame words ('now more than ever', 'of our time') and keep the claim they decorate, said plainly; add a specific time or reason only if the source gives one.",
         group="rhetoric"),
     "certainty_boost": located(
         "no unsupported certainty",
@@ -349,21 +349,21 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use self-referential signposting or announce what it is about to say ('It's important to note', 'In this article we will')?",
         "Meta-commentary announces the writing or its importance without helping the intended reader.",
         "Navigation in long documents, scope statements the reader needs and academic roadmaps where conventional.",
-        "Cut the announcement and state the point.",
+        "Cut the announcement and state the point; keep any request or claim it carries.",
         inject="meta"),
     "throat": rule(
         "purposeful opening",
         "Does the document open with warm-up framing (scene-setting, restating the request, generic context) instead of substance?",
         "A generic warm-up or announcement delays the useful point without necessary orientation.",
         "Necessary orientation, greetings in messages and a middle unit that need not repeat the opening.",
-        "Start with the first substantive sentence; keep a greeting if the genre uses one.",
+        "Make the opening state its point plainly. Cut warm-up words, never a claim: an opening that asserts something ('X is one of the most pressing problems') stays, restated plainly. Keep a greeting if the genre uses one.",
         scope="document", inject="throat"),
     "closer": rule(
         "useful document ending",
         "Does the document end with a generic upbeat takeaway, moral or bigger-picture prediction?",
         "The ending is a generic upbeat prediction, repetitive moral or unsupported bigger-picture claim.",
         "Endings that summarize a long document usefully, state next steps, sign off in a message, or carry a sourced conclusion.",
-        "End on the last substantive point or the real next step.",
+        "End on the last substantive point or the real next step. A closing that makes a claim, recommendation or request stays, restated plainly.",
         scope="document", inject="generic"),
     "section_summary": located(
         "no mid-text recaps",
@@ -398,7 +398,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use empty emphasis adverbs (really, truly, incredibly, significantly) that only make a claim sound stronger?",
         "Emphasis-only adverbs or intensifiers pad the prose without changing information or intended stance.",
         "Adverbs that carry degree, measurement or author stance, and statistical 'significantly'.",
-        "Delete the intensifier; keep adverbs that change meaning.",
+        "Delete the intensifier outright; never swap it for a milder one (very, really, quite). Keep adverbs that change meaning.",
         inject="filler"),
     "hedge": rule(
         "precise uncertainty",
@@ -412,7 +412,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the text use promotional superlatives, inflated claims of significance or legacy, or cheerleading?",
         "Unsupported promotional significance inflates a claim beyond what the source supports.",
         "Documented comparisons, measured results and attributed opinions from the source.",
-        "Replace the superlative with the supported fact, or cut it.",
+        "Restate the claim plainly, keeping the evaluation and any ranking or comparison the author makes ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays); drop the inflation, never the verdict.",
         inject="puffery"),
     "pep": rule(
         "appropriate tone",

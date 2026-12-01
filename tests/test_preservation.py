@@ -89,7 +89,7 @@ def test_units_round_trip_whitespace_and_protected_multiline_quotes():
         units.join_units([], [units.Unit('x', '', False)])
 
 
-@pytest.mark.parametrize('value', [None, float('nan'), float('inf'), -.1, 1.1, True, .5, .84])
+@pytest.mark.parametrize('value', [None, float('nan'), float('inf'), -.1, 1.1, True, .5, preservation.AUTO_ACCEPT - .01])
 def test_semantic_uncertainty_and_invalid_answers_never_accept(value):
     assert not preservation.Audit({'preserved_0': value}, ('preserved_0',)).accepted
 
@@ -185,7 +185,7 @@ def test_audit_has_specific_conditions_modality_attribution_and_quantity_checks(
     assert state['original_passages'] == [source]
     for key in expected:
         scores = dict.fromkeys(expected, .99)
-        scores[key] = .84
+        scores[key] = preservation.AUTO_ACCEPT - .01
         assert not preservation.Audit(scores, tuple(expected)).accepted
 
 
@@ -302,3 +302,26 @@ def test_author_date_citations_are_protected(citation):
 @pytest.mark.parametrize('aside', ['(in 2024 to seamlessly revolutionize the landscape)', '(launched in 2024)', '(between 2020 and 2024)'])
 def test_prose_that_mentions_a_year_is_not_a_citation(aside):
     assert not [s for s in preservation.protected_spans(f'We shipped it {aside} last year.') if s.kind == 'citation']
+
+
+def test_a_negation_inside_filler_does_not_trigger_a_modality_question():
+    """'Please don't hesitate to reach out' carries no negated claim; asking whether its negation survived rejected plain rewrites."""
+    _, questions = preservation.audit_request("Please don't hesitate to reach out if you have any questions or concerns.",
+                                              'Reach out if you have any questions or concerns.')
+    assert 'modality_0' not in questions and 'condition_0' in questions
+    _, questions = preservation.audit_request('The patch may not fix older devices.', 'The patch fixes older devices.')
+    assert 'modality_0' in questions
+
+
+def test_reducing_emphasis_is_allowed_but_dropping_or_changing_an_evaluation_is_not():
+    _, questions = preservation.audit_request('It is incredibly quiet.', 'It is quiet.')
+    criteria = questions['preserved_0']['criteria']
+    assert preservation.EMPHASIS_ALLOWANCE in criteria['true']
+    assert criteria['false'] == preservation.MEANING_CHANGE
+    assert 'made more specific' in criteria['false'] and 'audience' in criteria['false']
+
+
+def test_meaning_floor_rejects_a_coin_flip_and_accepts_a_leaning_yes():
+    assert not preservation.Audit({'preserved_0': .5}, ('preserved_0',)).accepted
+    assert preservation.Audit({'preserved_0': preservation.AUTO_ACCEPT}, ('preserved_0',)).accepted
+    assert .5 < preservation.AUTO_ACCEPT < .62  # inside the measured gap between meaning changes and acceptable edits

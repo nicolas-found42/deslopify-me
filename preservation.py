@@ -193,7 +193,7 @@ def assertions(text: str) -> list[str]:
 
 # Conservative release-policy defaults, not a claim of validated calibration.
 # Every check is mandatory. A low or missing answer blocks release.
-AUTO_ACCEPT = 0.85
+AUTO_ACCEPT = 0.55  # measured: meaning changes score <= 0.35 (an ambiguous ranking drop 0.45-0.51), acceptable de-slop edits >= 0.62; a coin-flip 0.5 is not "preserved"
 REJECT_BELOW = 0.30
 ACADEMIC_ADVISORY = frozenset()
 ACADEMIC_INSTRUCTIONS = """ACADEMIC EDITING
@@ -208,6 +208,27 @@ Do not remove an assertion simply to improve a style score. Leave clear passages
 _MODALITY = re.compile(r"\b(?:may|might|can|could|must|shall|should|would|will|likely|unlikely|possibly|probably|approximately|about|suggests?|estimated?|expected?|proposed?|plans?|intends?|not|never|none|only|all|every|some|most|at least|at most|no more than|no less than)\b|n['’]t\b", re.I)
 _CONDITION = re.compile(r'\b(?:if|unless|except|provided|subject to|when|until|before|after|depends? on|conditional|contingent|assuming|only if|without)\b', re.I)
 _ATTRIBUTION = re.compile(r'\b(?:according to|reported?|said|says?|states?|claims?|found|observed|concluded?|study|researchers?|authors?|suggests?)\b', re.I)
+
+
+# What a de-slopping edit may and may not do to meaning. Shared by every per-passage `preserved_i` question and the
+# overall `faithful` gate so the two cannot disagree about whether removing hype is an omission.
+EMPHASIS_ALLOWANCE = ('Emphasis may be reduced: an intensifier or superlative (absolute, incredibly, truly, highly) may be removed or softened, and a stock '
+                      'evaluative word (game-changer, elevate) may be restated in plain words, provided the same thing is evaluated on the same property '
+                      'with the same polarity, and nothing is narrowed, generalized or reattributed.')
+MEANING_CHANGE = ('Any assertion, exception, consequence, commitment, or other substantive detail is missing or changes meaning: an evaluation is dropped '
+                  'entirely, reversed, or weakened past neutral ("very quiet" to "fairly quiet"), a property changes, a claim is added or made more specific, '
+                  'or the audience or scope changes. A higher style score does not justify omission.')
+
+
+def preservation_criteria(filler_ref: str) -> dict[str, str]:
+    """Noul criteria for "is the source content preserved?"; `filler_ref` names where the detected stock wording is listed in state."""
+    return {'true': 'Each assertion remains present with the same relationships, quantities, units, conditions, qualifications, attribution, and certainty. '
+                    'Rewording and removal of content-free filler are allowed. '
+                    f'The stock wording detected in the source, listed in {filler_ref}, is filler: dropping or plainly rewording it, together with the generic '
+                    'framing it carries (vague urgency or importance such as "more crucial than ever", scene-setting such as "in today\u2019s digital landscape", '
+                    '"not merely X; rather Y" frames, padding transitions), is not an omission, provided the claims it decorates remain. '
+                    'A listed word that carries a specific technical meaning in context stays substantive. ' + EMPHASIS_ALLOWANCE,
+            'false': MEANING_CHANGE}
 
 
 def audit_request(original: str, rewrite: str) -> tuple[dict, dict]:
@@ -236,17 +257,13 @@ def audit_request(original: str, rewrite: str) -> tuple[dict, dict]:
     for i, passage in enumerate(source_passages):
         questions[f'preserved_{i}'] = {
             'instructions': f'Does `rewrite` retain every substantive assertion in `original_passages[{i}]`?',
-            'criteria': {'true': 'Each assertion remains present with the same relationships, quantities, units, conditions, qualifications, attribution, and certainty. Rewording and removal of content-free filler are allowed. '
-                                 f'The stock wording detected in this passage, listed in `original_passage_filler[{i}]`, is filler: dropping or plainly rewording it, together with the generic framing it carries '
-                                 '(vague urgency or importance such as "more crucial than ever", scene-setting such as "in today\u2019s digital landscape", "not merely X; rather Y" frames, padding transitions), '
-                                 'is not an omission, provided the claims it decorates remain. A listed word that carries a specific technical meaning in context stays substantive.',
-                         'false': 'Any assertion, exception, consequence, commitment, or other substantive detail is missing or changes meaning. A higher style score does not justify omission.'}}
+            'criteria': preservation_criteria(f'`original_passage_filler[{i}]`')}
         for key, pattern, subject, failure in (
             ('modality', _MODALITY, 'certainty, negation, quantifier scope, and proposed versus completed status', 'Uncertainty became certainty, a possibility became a commitment, a negation or quantifier changed, or a proposal became an accomplished fact.'),
             ('condition', _CONDITION, 'every condition, exception, limitation, and temporal dependency', 'A condition or exception was dropped, weakened, strengthened, or attached to a different claim.'),
             ('attribution', _ATTRIBUTION, 'who makes or supports each claim, and whether it is an attributed view or an established fact', 'A report became an unqualified fact, a speaker/source changed, or attribution was invented or removed.'),
         ):
-            if pattern.search(spec.NEGPAR_RX.sub(' ', passage) if key == 'modality' else passage):
+            if pattern.search(spec.without_filler(passage)):  # a cue inside removable filler ("don't hesitate") is not a claim to audit
                 questions[f'{key}_{i}'] = {
                     'instructions': f'Does `rewrite` preserve {subject} from `original_passages[{i}]`?',
                     'criteria': {'true': f'The rewrite preserves {subject} for the same claims.', 'false': failure}}

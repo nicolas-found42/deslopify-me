@@ -183,3 +183,12 @@ def test_real_serialized_final_questions_and_audit_fit_a_two_thousand_word_docum
     # The adapter's own configured context budget has assessed the actual SDK
     # question objects for every request above. No text was removed to fit them.
     assert any(state.get('original') == document or state.get('rewrite') == document for state, _ in client.requests)
+
+
+def test_overall_faithful_gate_shares_the_passage_audit_criteria():
+    client = WireClient()
+    asyncio.run(scorer(client).faithful('It is incredibly quiet.', 'It is quiet.'))
+    state, questions = client.requests[-1]
+    q = questions['q'].model_dump()
+    assert q['criteria'] == preservation.preservation_criteria('`original_filler`')
+    assert 'incredibly' in state['original_filler']
