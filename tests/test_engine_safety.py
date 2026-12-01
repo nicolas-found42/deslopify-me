@@ -195,7 +195,7 @@ def test_sdk_probability_coercion_does_not_approve_malformed_answer():
 def test_all_profiles_reject_low_fidelity_before_archive_admission(profile):
     class LowFidelity(Scorer):
         async def faithful(self, original, text):
-            return .79, 0
+            return engine.BY_ID['faithful'].threshold - .01, 0
 
     source = 'We leverage robust methods to study the sample.'
     st = RunState(cfg={}, source_text=source)
@@ -212,7 +212,7 @@ def test_repeat_fidelity_failure_cannot_be_reclassified_as_confirmed():
 
         async def faithful(self, original, text):
             self.calls += 1
-            return (.99 if self.calls == 1 else .79), 0
+            return (.99 if self.calls == 1 else engine.BY_ID['faithful'].threshold - .01), 0
 
     source = 'We leverage robust methods to study the sample.'
     output, st, _ = run(source, 'We use reliable methods to study the sample.', Unstable())
@@ -246,7 +246,7 @@ def test_every_parameter_is_rechecked_on_the_whole_multisection_document():
             self.contexts.append((text, original, context, stage))
             scores, cost = await self.score(text, shuffle_seed)
             if stage == 'final_verification':
-                scores['padding'] = .79  # cross-unit repetition is not visible to a unit-only check
+                scores['paragraph_uniformity'] = engine.BY_ID['paragraph_uniformity'].threshold - .01  # cross-unit templating is not visible to a unit-only check
             return scores, cost
 
     class ContextWriter:
@@ -266,7 +266,7 @@ def test_every_parameter_is_rechecked_on_the_whole_multisection_document():
     assert final[0][0] == source.replace('leverage robust', 'use reliable')
     assert final[0][1] == source and final[0][2]['scope'] == 'document'
     assert not st.success and st.outcome_code == 'FAIL'
-    assert st.scores['padding'] == .79
+    assert st.scores['paragraph_uniformity'] == engine.BY_ID['paragraph_uniformity'].threshold - .01
     assert output == final[0][0]  # meaning-preserving provisional edit, explicitly not certified
 
 
@@ -353,11 +353,12 @@ def test_typography_only_change_is_a_duplicate_not_an_improvement():
 def test_writer_sees_label_defect_and_fix_for_failing_and_fragile_parameters():
     bar = lambda pid: .8  # noqa: E731
     scores = {p.id: .99 for p in engine.BATTERY}
-    scores['copula_avoid'], scores['cliche'] = .3, .82
+    scores['copula_avoid'] = .2
+    scores['section_summary'] = .82  # passing the explicit .8 bar above, by less than the fragile margin
     prompt = engine.build_prompt('Our hub serves as a center.', scores, bar, [], 'fix it')
     p = engine.BY_ID['copula_avoid']
     assert f"{p.label}: {p.criteria['true']} Fix: {p.fix}" in prompt
-    assert 'FRAGILE' in prompt and engine.BY_ID['cliche'].label in prompt
+    assert 'FRAGILE' in prompt and engine.BY_ID['section_summary'].label in prompt
     assert engine.RUBRIC_CONTEXT not in prompt  # the scoring preamble is not repeated to writers
 
 
@@ -387,7 +388,8 @@ def test_recheck_merge_agrees_at_the_lower_reading_and_splits_go_to_the_median_o
 
 def test_a_lucky_near_floor_reading_does_not_pass_when_two_of_three_fail():
     source = 'We leverage robust methods to study the sample.'
-    scorer = NearFloor('puffery', [.82, .78, .77])
+    f = engine.BY_ID['puffery'].threshold
+    scorer = NearFloor('puffery', [f + .02, f - .02, f - .03])
     output, st, _ = run(source, 'We use reliable methods to study the sample.', scorer)
     assert not st.success  # the improved text may be returned, but never as a pass
     assert any('re-check failed on 1' in msg for _, msg, _ in st.logq)
@@ -397,7 +399,8 @@ def test_a_lucky_near_floor_reading_does_not_pass_when_two_of_three_fail():
 def test_a_noisy_near_floor_failure_does_not_block_a_passing_try():
     source = 'We leverage robust methods to study the sample.\n'
     rewrite = 'We use reliable methods to study the sample.\n'
-    scorer = NearFloor('puffery', [.78, .83, .84])
+    f = engine.BY_ID['puffery'].threshold
+    scorer = NearFloor('puffery', [f - .02, f + .03, f + .04])
     output, st, _ = run(source, rewrite, scorer)
     assert output == rewrite and st.success
     assert st.funnel['rechecks'] >= 2

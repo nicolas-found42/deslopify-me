@@ -42,13 +42,15 @@ def policy():
 def test_manifest_covers_every_requirement_with_explicit_provisional_floors():
     loaded = battery.load()
     assert {p.id for p in loaded} == battery.EXPECTED_IDS
-    assert len(loaded) == 56
-    assert all(p.required and p.threshold == .8 and p.calibration_status == "pending" for p in loaded)
-    assert sum(p.kind == "hybrid" for p in loaded) == 32
+    assert len(loaded) == len(battery.EXPECTED_IDS) == 31
+    # Floors sit in TypeSafe's meaningful band: never stricter than P(defect) <= 0.30, never passing P(defect) >= 0.70.
+    assert all(p.required and .30 <= p.threshold <= .70 and p.calibration_status == "pending" for p in loaded)
+    assert all(p.floor_origin == "provisional_policy" or p.floor_origin.startswith("proxy_corpus:") for p in loaded)
+    assert sum(p.kind == "hybrid" for p in loaded) == 15
     assert all(p.fix.strip() for p in loaded)
     assert {p.aggregate for p in loaded if p.kind == "hybrid"} == {"worst_occurrence", "document_rate"}
     assert battery.BY_ID["plain"].acceptable_levels == (1, 2)
-    assert battery.BY_ID["voice"].required and battery.BY_ID["vague"].required
+    assert battery.BY_ID["voice"].required and battery.BY_ID["generic_content"].required
     assert battery.manifest_hash(loaded) == manifest()["meta"]["manifest_hash"]
 
 
@@ -239,7 +241,7 @@ def test_missing_score_is_nonapproval_and_conjunction_cannot_average_it_away():
     metrics = calibration.evaluate([row], {p.id: p.threshold for p in battery.BATTERY}, .95)
     assert metrics["mandatory_conjunction"]["record_false_reject"]["errors"] == 1
     assert metrics["per_parameter"]["voice"]["reliability"]["missing_scores"] == 1
-    row["scores"]["voice"] = .79
+    row["scores"]["voice"] = battery.BY_ID["voice"].threshold - .01
     metrics = calibration.evaluate([row], {p.id: p.threshold for p in battery.BATTERY}, .95)
     assert metrics["mandatory_conjunction"]["record_false_reject"]["errors"] == 1
 
@@ -251,7 +253,7 @@ def test_report_includes_length_and_genre_strata_and_reliability():
     assert "501+" in frozen["strata"]["length"]
     assert "long report" in frozen["strata"]["genre"]
     assert frozen["per_parameter"]["faithful"]["reliability"]["bins"]
-    assert report["confidence_policy"]["comparisons"] == 2 * (56 + 1)
+    assert report["confidence_policy"]["comparisons"] == 2 * (len(battery.EXPECTED_IDS) + 1)
 
 
 def test_rewritten_report_cannot_promote_floors_without_intact_digest():
@@ -406,7 +408,7 @@ def test_successful_promotion_requires_negative_and_positive_family_coverage_for
     report = calibration.run_calibration(metadata, rows, "simulated-test-data", battery.BATTERY, policy())
     assert report["status"] == "validated"
     promoted = make_battery.from_calibration(battery.BATTERY, report)
-    assert len(promoted) == 56 and all(p.required and p.calibration_status == "validated" for p in promoted)
+    assert len(promoted) == len(battery.EXPECTED_IDS) and all(p.required and p.calibration_status == "validated" for p in promoted)
     assert all(p.calibration_context == metadata["scorer"] for p in promoted)
     # Lose negative evidence for just one requirement: all-parameter promotion fails.
     for row in rows:

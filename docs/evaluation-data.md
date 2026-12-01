@@ -1,6 +1,6 @@
 # External evaluation data
 
-Downloaded corpora live in `data/external/` (git-ignored, checkout-local). Nothing in them is a calibration label for the 56 parameters: no public dataset grades these specific defects. They supply realistic text for three jobs.
+Downloaded corpora live in `data/external/` (git-ignored, checkout-local). Nothing in them is a calibration label for the 31 parameters: no public dataset grades these specific defects. They supply realistic text for three jobs.
 
 | Job | What the corpus gives | What it cannot give |
 |---|---|---|

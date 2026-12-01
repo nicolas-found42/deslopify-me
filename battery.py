@@ -1,4 +1,4 @@
-"""Strict, versioned contract for the 56 mandatory editorial requirements.
+"""Strict, versioned contract for the 31 mandatory editorial requirements.
 
 Floors are explicit policy decisions until independently calibrated. Hybrid
 detectors provide evidence to contextual judgments; they do not determine truth.
@@ -14,20 +14,15 @@ from pathlib import Path
 DEFAULT_THRESHOLD = 0.80  # compatibility only; loaded manifests require explicit floors
 DEFAULT_JUDGE = "typesafe/jev-1.14-20261014"
 SCHEMA_VERSION = 3
-RUBRIC_VERSION = "3.0"
+RUBRIC_VERSION = "3.1"
 BATTERY_FILE = Path(__file__).parent / "battery_deslop.json"
 EXPECTED_IDS = frozenset((
-    "abstract_agency", "ai_disclosure", "and_chain", "attrib", "bang",
-    "bold_emphasis", "bold_leadin", "both_sides", "certainty_boost", "challenges_formula",
-    "chatbot", "cliche", "closer", "commas", "conj",
-    "copula_avoid", "dash", "doublets", "enumeration_scaffold", "faithful",
-    "false_range", "filler", "format_mismatch", "heading_style", "hedge",
-    "len_sentence", "list_overuse", "meta", "negpar", "nominalization",
-    "opener_repetition", "over_explanation", "padding", "paragraph_uniformity", "paragraph_wrapup",
-    "parenthetical", "participle", "passive", "pep", "placeholder",
-    "plain", "puffery", "reader_address", "rhetorical_question", "rule_of_three",
-    "section_summary", "setup_reveal", "splice", "staccato", "stock",
-    "synonym_cycling", "throat", "transition_overuse", "urgency_frame", "vague",
+    "ai_disclosure", "bold_emphasis", "bold_leadin", "both_sides", "challenges_formula",
+    "chatbot", "closer", "copula_avoid", "enumeration_scaffold", "faithful",
+    "format_mismatch", "generic_content", "heading_style", "list_overuse", "meta",
+    "opener_repetition", "paragraph_uniformity", "paragraph_wrapup", "participle", "pep",
+    "plain", "positive_skew", "puffery", "reader_address", "rule_of_three",
+    "section_summary", "stock", "throat", "transition_overuse", "urgency_frame",
     "voice",
 ))
 KINDS = frozenset(("hybrid", "jev", "score", "gate"))

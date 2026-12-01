@@ -6,7 +6,7 @@ The acceptance policy is a conjunction: every requirement must pass. Its result 
 
 For the exact returned document, all of the following must hold:
 
-- The battery contains exactly the 56 supported IDs, each mandatory, with an explicit finite floor and a defined measurement type, scope and rubric.
+- The battery contains exactly the 31 supported IDs, each mandatory, with an explicit finite floor and a defined measurement type, scope and rubric.
 - Every expected response exists with the expected type. Values are finite and in range; ordinal distributions are complete and valid. Unknown or missing response keys are not silently ignored.
 - Every parameter meets its own floor. No profile exemptions and no runtime global threshold override apply.
 - Exact preservation checks pass, including protected content and numeric occurrences.
@@ -14,11 +14,11 @@ For the exact returned document, all of the following must hold:
 - Near-floor re-checks have completed. Every judged parameter within 0.05 of its floor, and every Score answered with confidence below 0.5, is asked again; two readings that agree settle at the lower one, and a split is decided by the median of three. They are recorded as repeats, not independent votes, and a reading is never retried until it is favorable.
 - The complete assembled document passes its final assessment, with evidence bound to the returned text hash and versioned configuration.
 
-A missing or malformed response is incomplete evidence, not zero-cost approval. A known failed requirement is failure. Either state prevents PASS. `NO_EDITABLE_CONTENT` records an unchanged document that contained no editable prose; it does not claim 56 measured passes.
+A missing or malformed response is incomplete evidence, not zero-cost approval. A known failed requirement is failure. Either state prevents PASS. `NO_EDITABLE_CONTENT` records an unchanged document that contained no editable prose; it does not claim 31 measured passes.
 
 ## Parameter definitions
 
-Every parameter is mandatory in both profiles. Rubric 3.0 defines 56; their questions, defect criteria and writer fixes are listed in [parameters/README.md](parameters/README.md), generated from `slop_candidates.py`. The initial battery uses explicit provisional probability floors (0.80). Their presence is an enforceable policy; empirical validation is tracked separately.
+Every parameter is mandatory in both profiles. Rubric 3.1 defines 31, chosen because they separate AI-style from human prose ([parameter-selection.md](parameter-selection.md)); their questions, defect criteria and writer fixes are listed in [parameters/README.md](parameters/README.md), generated from `slop_candidates.py`. Floors are corpus proxy floors within 0.30–0.70 (`proxy_floors.json`), or 0.70 where no corpus evidence matches the rubric. Their presence is an enforceable policy; empirical validation is tracked separately.
 
 Profiles never exempt a parameter. Where a genre or profile legitimately uses a pattern (passive voice in academic methods, nominal style in legal text), the exemption is written into that parameter's "not a defect" criterion, so the judge applies it in context.
 

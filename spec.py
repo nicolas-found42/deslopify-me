@@ -218,8 +218,6 @@ META_RX = _rx(
     r"it(?:'s| is) (?:important|worth|crucial|essential) (?:to )?(?:note|noting|remember|mention|highlight)\w*", r"it should be noted",
     r"(?:as )?(?:mentioned|noted|discussed) (?:above|earlier|previously)", r"this (?:article|post|guide|section) (?:will )?(?:explore|discuss|examine|cover)s?",
 )
-SETUP_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:the (?:result|answer|catch|kicker|truth|secret|best part|bottom line|problem|reason|twist)\s*[?:]|"
-                      r"here's (?:the thing|why|what|how|the deal)\s*[:.]?|the short answer\s*[?:]?)", re.I | re.M)
 AI_RX = _rx(r"as an ai(?: language model| assistant)?", r"as of my (?:last|latest) (?:update|training)", r"my (?:knowledge|training) (?:cutoff|data)",
             r"i (?:don't|do not|cannot|can't) (?:browse|access) (?:the internet|real-time)", r"i'm (?:just )?an ai", r"i am (?:just )?an ai")
 SUMMARY_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:in summary|in conclusion|to sum (?:it )?up|to summari[sz]e|in short|in a nutshell|the key takeaway(?: here)? is|overall)\b", re.I | re.M)
@@ -237,26 +235,15 @@ READER_RX = _rx(
     r"you might (?:be )?(?:wonder|ask)\w*", r"you may (?:be )?wonder\w*", r"let's (?:explore|dive|delve|take a (?:closer )?look|break (?:it|this) down|unpack)\w*",
     r"let us explore", r"imagine (?:a world|this|if)", r"picture this", r"have you ever wondered",
 )
-CERTAINTY_RX = _rx(r"undoubtedly", r"unquestionably", r"without (?:a )?doubt", r"clearly", r"obviously", r"it goes without saying", r"needless to say",
-                   r"indisputabl[ey]", r"undeniabl[ey]", r"there is no question that")
 COPULA_RX = _rx(r"serv(?:es|ed|ing|e) as", r"st(?:ands|ood|anding) as", r"acts? as", r"acted as", r"functions? as", r"boast(?:s|ed|ing)?")
-DOUBLET_RX = _rx(r"each and every", r"first and foremost", r"any and all", r"null and void", r"over and above", r"full and complete", r"true and accurate",
-                 r"various and sundry", r"one and only", r"plain and simple", r"cease and desist", r"if and when", r"unless and until", r"basic and fundamental",
-                 r"final and conclusive", r"hope and trust", r"peace and quiet")
 CHALLENGE_RX = re.compile(r"\bdespite (?:its|these|the|their|some|many|all)\b[^.!?\n]{0,50}\bchallenges\b|\bcontinues? to (?:thrive|flourish|evolve|grow|shape|inspire)\b|"
                           r"\bfuture (?:looks|remains|is) (?:bright|promising)\b|\bpoised (?:to|for) (?:growth|success|continued)\b", re.I)
-FALSE_RANGE_RX = re.compile(r"\bfrom\s+(?P<a>[^,.;:!?\n]{1,40}?)\s+to\s+(?P<b>[^,.;:!?\n]{1,40}?)(?=[,.;:!?\n]|\s+(?:and|or)\b|$)", re.I)
 ENUM_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|fourth(?:ly)?|lastly|last but not least|to begin with)\b,?", re.I | re.M)
-PLACEHOLDER_RX = re.compile(r"\[(?:your|insert|company|recipient|client|placeholder|date|name|link|todo|tbd)\b[^\]\n]{0,40}\]|\{\{[^{}\n]{1,40}\}\}|"
-                            r"<(?:insert|your)\b[^<>\n]{0,40}>|\binsert [a-z ]{1,30} here\b", re.I)
-PAREN_RX = re.compile(r"\([^()\n]{3,}\)")
 PHRASE_RX = re.compile("|".join(rx.pattern for rx in (CHATBOT_RX, META_RX, SUMMARY_RX, CLICHE_RX, URGENCY_RX, READER_RX)), re.I | re.M)
 # "not X but Y" and its relatives
 NEGPAR_RX = re.compile(r"\b(?:it(?:'s| is| isn't| is not)|this(?:'s| is| isn't| is not)|that(?:'s| is| isn't| is not)|(?:isn't|is not|wasn't|was not|aren't|are not))\s+(?:just|only|merely|simply)?\s*[^.!?\n]{0,60}?(?:,|—|;)?\s*(?:but|it's|it is|rather)\b|\bnot (?:just|only|merely)\b[^.!?\n]{0,70}\b(?:but|it's|also)\b", re.I)
 # sentence-opening transitions that pad
 TRANSITION_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:moreover|furthermore|additionally|in addition|notably|importantly|ultimately|overall|indeed|essentially|interestingly),", re.I | re.M)
-CONJ_RX = re.compile(r"\b(?:and|but|or|so|yet|nor|because|while|although|though|since)\b", re.I)
-AND_RX = re.compile(r"\band\b", re.I)
 FILLER_RX = _rx(r"really", r"very", r"truly", r"incredibly", r"extremely", r"absolutely", r"literally", r"totally", r"highly", r"deeply", r"genuinely",
                 r"fundamentally", r"remarkably", r"exceptionally", r"effortless(?:ly)?", r"truly", r"profoundly", r"significantly")
 
@@ -316,50 +303,11 @@ def filler_hits(text: str) -> list[str]:
     return list(dict.fromkeys(phrase for _, phrase in sorted(found)))
 
 
-# --------------------------------------------------------------------------- limits (from GitHub rule sets; each checked against the corpus plain texts in tests)
-SENT_MAX_WORDS = 25  # marketingskills copy-editing, slatedb simple-english, testng/circleci SentenceLength
-CONJ_MAX = 3  # marketingskills copy-editing caps 3 per sentence
-AND_PER_100 = 4.0  # "and" per 100 words (the old absolute cap of 5 only suited a 100-word text)
-COMMA_MAX = 3  # circleci-docs Max3Commas
-SHORT_WORDS, SHORT_RUN_MAX = 8, 3  # anti-ai-slop parataxis: no run of 4+ sentences of 8 words or fewer
 
 
 def _shape(excess: float, step: float) -> float:
     """1.0 when the rule holds; otherwise below the 0.80 line and falling with the size of the breach."""
     return 1.0 if excess <= 0 else max(0.0, 0.79 - step * max(0.0, excess - 1))
-
-
-def _longest_short_run(sents: list[str]) -> int:
-    run = best = 0
-    for s in sents:
-        run = run + 1 if len(s.split()) <= SHORT_WORDS else 0
-        best = max(best, run)
-    return best
-
-
-def _max(xs) -> int:
-    return max(xs, default=0)
-
-
-# Comma splices: two complete sentences joined by only a comma (lab E6: Jev cannot see them). Looks for ", <subject> <verb>" and skips an
-# introductory clause ("Since the build failed, we reran it.").
-_PRON = r"(?:i|we|it|you|they|he|she|this|that|these|those|there|one|both|nothing|everything|everyone|nobody)(?:'(?:ve|d|ll|s|re|m))?"
-_NOT_NOUN = r"(?!(?:that|which|who|whose|of|with|for|in|on|to|and|or|but|from|by|at)\b)"
-_DET = r"(?:a|an|the|our|my|your|their|his|her|its|each|every|all)\s+" + _NOT_NOUN + r"[a-z]+(?:\s+" + _NOT_NOUN + r"[a-z]+)?"
-_VERB = r"(?:is|are|was|were|can|could|will|would|should|may|might|do|does|did|has|have|had|must|went|saw|took|made|got|gave|came|ran|said|knew|felt|thought|found|told|left|kept|began|wrote|chose|spoke|brought|built|bought|paid|met|sent|lost|won|[a-z]+(?:s|ed))"
-SPLICE_RX = re.compile(r",\s+(?:" + _PRON + r"|" + _DET + r")\s+" + _VERB + r"\b", re.I)
-INTRO_RX = re.compile(r"^(?:since|if|when|because|although|though|while|once|as|after|before|until|unless|whether|whenever|where|even if|so that|"
-                      r"with|in|on|at|by|for|from|to|during|throughout|despite|given|following|under|over|through|among|within|without|upon|according|"
-                      r"having|being|using|looking|working|combined)\b", re.I)
-OPEN_RX = re.compile(r"^(?:then|overall|however|notably|finally|first|second|third|next|also|still|yes|no|well|now|today|here|there|meanwhile|instead|otherwise|"
-                     r"therefore|thus|sadly|luckily|honestly|ultimately|specifically|importantly|additionally|moreover|furthermore|indeed|again|similarly|"
-                     r"likewise|besides|anyway|clearly|obviously|generally|basically|typically|usually|often|sometimes|please|hi|hello|dear|okay|ok|"
-                     r"for example|for instance|in fact|of course|that said|as a result|in short)\b", re.I)
-
-
-def comma_splices(text: str) -> list[str]:
-    """Compatibility view of possible splices from the shared evidence path."""
-    return [row['text'] for row in findings(text) if row['parameter_id'] == 'splice']
 
 
 def _dash_matches(view: str):
@@ -371,11 +319,6 @@ def _dash_matches(view: str):
         yield match
 
 
-def _comma_count(text: str) -> int:
-    return sum(not (i and i + 1 < len(text) and text[i - 1].isdigit() and text[i + 1].isdigit())
-               for i, ch in enumerate(text) if ch == ',')
-
-
 def n_dashes(text: str) -> int:
     return sum(1 for _ in _dash_matches(analysis_view(text)))
 
@@ -383,12 +326,6 @@ def n_dashes(text: str) -> int:
 def n_exclaim_emoji(text: str) -> int:
     view = analysis_view(text)
     return len(list(re.finditer(r'!(?!=)', view))) + len(list(_EMOJI.finditer(view)))
-
-
-def _and_excess(text: str) -> float:
-    view = analysis_view(text)
-    w = max(1, len(words(text)))
-    return len(AND_RX.findall(view)) - AND_PER_100 * max(1.0, w / 100)
 
 
 def prose_words(text: str) -> list[str]:
@@ -413,71 +350,18 @@ def findings(text: str, allow=(), profile: str = 'general') -> list[dict]:
                     'scope': scope})
 
     sentences = sentence_spans(text, profile)
-    short_run: list[Sentence] = []
-
-    def flush_short():
-        if len(short_run) > SHORT_RUN_MAX:
-            add('staccato', short_run[0].start, short_run[-1].end,
-                'Consecutive short sentences; assess whether their rhythm is repetitive in context.',
-                len(short_run), SHORT_RUN_MAX, scope='paragraph')
-        short_run.clear()
-
-    for sentence in sentences:
-        for pid, count, limit, reason in (
-            ('len_sentence', len(sentence.words), SENT_MAX_WORDS, 'Long sentence; assess readability and whether splitting preserves meaning.'),
-            ('conj', len(CONJ_RX.findall(sentence.text)), CONJ_MAX, 'Several conjunctions; assess clause nesting and clarity.'),
-            ('commas', _comma_count(sentence.text), COMMA_MAX, 'Several non-numeric commas; assess grammatical role and readability.'),
-        ):
-            if count > limit:
-                add(pid, sentence.start, sentence.end, reason, count, limit)
-        if short_run and (sentence.block != short_run[-1].block or len(sentence.words) > SHORT_WORDS):
-            flush_short()
-        if len(sentence.words) <= SHORT_WORDS:
-            short_run.append(sentence)
-        for match in SPLICE_RX.finditer(sentence.text):
-            before = sentence.text[:match.start()]
-            if _comma_count(before) == 0 and (INTRO_RX.match(sentence.text) or (OPEN_RX.match(sentence.text) and len(_WORD.findall(before)) <= 4)):
-                continue
-            add('splice', sentence.start, sentence.end,
-                'Possible comma splice; confirm both sides are independent clauses before editing.', 1, 0)
-    flush_short()
-    n_and = len(AND_RX.findall(view))
-    n_words = len(words(text))
-    and_limit = AND_PER_100 * max(1.0, n_words / 100)
-    if n_and > and_limit:
-        for match in AND_RX.finditer(view):
-            add('and_chain', match.start(), match.end(),
-                'Frequent "and"; assess whether coordination is repetitive or needed for a list/relationship.',
-                n_and, and_limit, scope='document')
-    for match in _dash_matches(view):
-        # Regex whitespace belongs to the context, not the highlighted mark.
-        lo, hi = match.start(), match.end()
-        while lo < hi and view[lo].isspace():
-            lo += 1
-        while hi > lo and view[hi - 1].isspace():
-            hi -= 1
-        add('dash', lo, hi, 'Rhetorical dash candidate; assess its grammatical purpose.', 1, 0, scope='occurrence')
-    for match in list(re.finditer(r'!(?!=)', view)) + list(_EMOJI.finditer(view)):
-        add('bang', match.start(), match.end(), 'Exclamation or emoji candidate; assess whether tone and purpose justify it.', 1, 0, scope='occurrence')
     for pid, rx, reason in (
         ('stock', STOCK_RX, 'Stock wording candidate; preserve allowed terminology and judge its actual use.'),
         ('chatbot', CHATBOT_RX, 'Assistant phrase candidate; keep a real apology, thanks, greeting or request.'),
         ('meta', META_RX, 'Announcing phrase candidate; keep signposting the reader needs.'),
-        ('negpar', NEGPAR_RX, 'Contrast construction candidate; distinguish useful correction from decorative contrast.'),
         ('transition_overuse', TRANSITION_RX, 'Sentence-opening transition candidate; assess whether it marks a real logical relation.'),
         ('copula_avoid', COPULA_RX, 'Copula substitute candidate; a literal role or function is fine.'),
-        ('doublets', DOUBLET_RX, 'Redundant pair candidate; legal terms of art may stay.'),
-        ('cliche', CLICHE_RX, 'Stock idiom candidate; assess whether a specific statement would be clearer.'),
-        ('setup_reveal', SETUP_RX, 'Setup-and-reveal candidate; assess whether a plain statement would do.'),
         ('ai_disclosure', AI_RX, 'AI self-reference candidate; text about AI is fine.'),
         ('section_summary', SUMMARY_RX, 'Recap candidate; a conclusion of a long document may be needed.'),
         ('urgency_frame', URGENCY_RX, 'Urgency or era frame candidate; a specific time statement is fine.'),
         ('reader_address', READER_RX, 'Scripted reader address candidate; direct instructions are fine.'),
-        ('certainty_boost', CERTAINTY_RX, 'Certainty booster candidate; check whether the source establishes it.'),
         ('challenges_formula', CHALLENGE_RX, 'Challenges-and-prospects formula candidate.'),
         ('enumeration_scaffold', ENUM_RX, 'Ordinal scaffolding candidate; real ordered steps are fine.'),
-        ('placeholder', PLACEHOLDER_RX, 'Placeholder or template residue candidate.'),
-        ('parenthetical', PAREN_RX, 'Parenthetical aside candidate; citations, units and abbreviations are fine.'),
     ):
         for match in rx.finditer(view):
             if pid == 'stock' and match[0].casefold() in allowed:
@@ -488,15 +372,6 @@ def findings(text: str, allow=(), profile: str = 'general') -> list[dict]:
             while hi > lo and view[hi - 1] in ' ,':
                 hi -= 1
             add(pid, lo, hi, reason, 1, 0, scope='occurrence')
-    for match in FALSE_RANGE_RX.finditer(view):
-        ends = (match['a'], match['b'])
-        if any(re.search(r'\d', e) for e in ends) or all(e[:1].isupper() for e in ends):
-            continue  # numeric, dated and named ranges are real
-        add('false_range', match.start(), match.end(), '"from X to Y" candidate; a real scale or sequence is fine.', 1, 0, scope='occurrence')
-    for i in range(len(sentences) - 1):
-        here, nxt = sentences[i], sentences[i + 1]
-        if here.text.rstrip().endswith('?') and here.block == nxt.block and not nxt.text.rstrip().endswith('?'):
-            add('rhetorical_question', here.start, nxt.end, 'Question answered by the next sentence; assess whether it is a hook.', 1, 0)
     run: list[Sentence] = []
     for sentence in sentences + [None]:
         first = sentence.words[0].casefold() if sentence and sentence.words else None
@@ -559,17 +434,14 @@ def capped(rows: list[dict], limit: int = 6) -> list[dict]:
     return kept
 
 
-HYBRID_IDS = ('len_sentence', 'conj', 'and_chain', 'commas', 'staccato', 'splice', 'dash', 'bang', 'stock', 'chatbot', 'meta', 'negpar',
-              'transition_overuse', 'copula_avoid', 'doublets', 'cliche', 'setup_reveal', 'ai_disclosure', 'section_summary', 'urgency_frame',
-              'reader_address', 'certainty_boost', 'challenges_formula', 'enumeration_scaffold', 'placeholder', 'parenthetical', 'false_range',
-              'rhetorical_question', 'opener_repetition', 'bold_leadin', 'bold_emphasis', 'heading_style')
+HYBRID_IDS = ('ai_disclosure', 'bold_emphasis', 'bold_leadin', 'challenges_formula', 'chatbot', 'copula_avoid', 'enumeration_scaffold', 'heading_style', 'meta', 'opener_repetition', 'reader_address', 'section_summary', 'stock', 'transition_overuse', 'urgency_frame')
 
 
 def computed_scores(text: str, allow=(), profile: str = 'general') -> dict[str, float]:
     """Historical count-based diagnostic scores; never a contextual pass gate."""
     rows = findings(text, allow, profile)
     groups = {pid: [f for f in rows if f['parameter_id'] == pid] for pid in COMPUTED}
-    steps = {'len_sentence': .03, 'conj': .15, 'and_chain': .06, 'commas': .15, 'staccato': .20, 'opener_repetition': .20}
+    steps = {'opener_repetition': .20}
     result = {}
     for pid, candidates in groups.items():
         if pid in steps:

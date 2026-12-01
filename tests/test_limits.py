@@ -73,7 +73,7 @@ def test_high_mean_cannot_override_one_failed_parameter():
     class OneFailure(Scorer):
         async def score(self, text, shuffle_seed=None):
             scores = {p.id: .99 for p in engine.BATTERY if p.kind in engine.JEV_KINDS}
-            scores['voice'] = .79
+            scores['voice'] = engine.BY_ID['voice'].threshold - .01
             return scores, 0
 
     result, st, _ = go(cfg(target_grade=.8, max_iters=1), scorer=OneFailure())
