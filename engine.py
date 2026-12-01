@@ -147,6 +147,37 @@ def classify_error(e: BaseException) -> str:
     return "transient" if type(e).__name__ in TRANSIENT else "other"
 
 
+RATE_HEADERS = ("retry-after", "retry-after-ms", "x-ratelimit-limit-requests", "x-ratelimit-remaining-requests", "x-ratelimit-reset-requests",
+                "x-ratelimit-limit-tokens", "x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens", "x-ratelimit-reset")
+
+
+def error_details(e: BaseException) -> dict:
+    """Everything a run log needs to explain one failed call: class, breaker kind, HTTP status, the provider's message and its rate-limit headers.
+    Only allow-listed response headers are kept, so no credential or cookie can reach the log."""
+    d: dict = {"error": type(e).__name__, "kind": classify_error(e), "message": error_reason(e, 300).split(": ", 1)[-1]}
+    status = getattr(e, "status_code", None)
+    if status is not None:
+        d["status"] = status
+    headers = getattr(getattr(e, "response", None), "headers", None)
+    if headers is not None:
+        rate = {h: headers.get(h) for h in RATE_HEADERS if headers.get(h) is not None}
+        if rate:
+            d["rate_headers"] = rate
+    for k in ("raw_chars", "finish_reason", "tokens", "latency", "head", "tail"):
+        if getattr(e, k, None) is not None:
+            d[k] = getattr(e, k)
+    return d
+
+
+class UnparsableReply(ValueError):
+    """A writer reply with no usable `text` field, with what is needed to tell a cut-off reply from a malformed one."""
+
+    def __init__(self, raw: str, finish_reason: str | None, tokens: int | None, latency: float):
+        super().__init__("empty or unparsable reply" + (f" (finish_reason={finish_reason})" if finish_reason else ""))
+        self.raw_chars, self.finish_reason, self.tokens, self.latency = len(raw), finish_reason, tokens, round(latency, 2)
+        self.head, self.tail = raw[:160], raw[-160:] if len(raw) > 160 else None
+
+
 def error_reason(e: BaseException, limit: int = 140) -> str:
     """The provider's own message when it gave one (safe: an API error body never holds our key), else the exception class."""
     body = getattr(e, "body", None)
@@ -609,6 +640,8 @@ class Timing:
     ttft: float
     latency: float
     tokens: int | None = None  # completion tokens as the provider reports them
+    prompt_tokens: int | None = None
+    finish_reason: str | None = None  # "stop", or "length" when the reply hit max_tokens
 
     @property
     def tps(self) -> float | None:
@@ -696,6 +729,7 @@ class ChatGenerator:
             first: float | None = None
             parts: list[str] = []
             usage = None
+            finish = None
             sink = STREAM_SINK.get()
             try:
                 stream = await self.client.chat.completions.create(**kw)
@@ -703,6 +737,7 @@ class ChatGenerator:
                     if getattr(ch, "usage", None) is not None:
                         usage = ch.usage
                     for choice in ch.choices or []:
+                        finish = getattr(choice, "finish_reason", None) or finish
                         delta = choice.delta
                         content = getattr(delta, "content", None)
                         if first is None and (content or getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)):
@@ -723,12 +758,14 @@ class ChatGenerator:
         except json.JSONDecodeError:
             m = re.search(r"\{.*\}", raw, re.S)
             d = json.loads(m.group(0), strict=False) if m else {}
-        text = str(d.get("text", "")).strip()
-        if not text:
-            raise ValueError("empty or unparsable reply")
-        cost = self.pricing.cost(usage)
+        text = str(d.get("text", "")).strip() if isinstance(d, dict) else ""
         tokens = getattr(usage, "completion_tokens", None)
-        timing = Timing(ttft=(first if first is not None else end) - t0, latency=end - t0, tokens=int(tokens) if tokens else None)
+        if not text:
+            raise UnparsableReply(raw, finish, int(tokens) if tokens else None, end - t0)
+        cost = self.pricing.cost(usage)
+        prompt_tokens = getattr(usage, "prompt_tokens", None)
+        timing = Timing(ttft=(first if first is not None else end) - t0, latency=end - t0, tokens=int(tokens) if tokens else None,
+                        prompt_tokens=int(prompt_tokens) if prompt_tokens else None, finish_reason=finish)
         return Reply((text, str(d.get("change", "")), cost), timing)
 
 
@@ -1069,6 +1106,9 @@ async def run(cfg: Config, st: RunState, scorer: Scorer, gen: Generator | dict[s
         raise
     finally:
         st.set(finished_at=st.finished_at or time.time())
+        st.event("run_end", status=st.status, outcome_code=st.outcome_code, success=st.success, outcome=st.outcome, elapsed=round(st.elapsed, 2),
+                 rounds=st.iteration, cost_jev=round(st.cost_jev, 6), cost_gen=round(st.cost_gen, 6), calls_jev=st.calls_jev, calls_gen=st.calls_gen,
+                 funnel=dict(st.funnel), writers=st.snapshot().model_stats, unchanged=st.text == text)
         write_report(st, cfg.bar())
 
 
@@ -1173,9 +1213,24 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 'audience': cfg.audience,
                 'scope_instruction': 'Evaluate this unit in its document role; an internal unit is not an artificial opening or ending.'}
 
+    @contextlib.asynccontextmanager
+    async def jev_call(op: str, stage: str, **info):
+        """One Jev request: time spent waiting for a slot, time answering, cost and any error, as a `jev_call` event."""
+        asked = time.time()
+        async with jev_sem:
+            began, rec, error = time.time(), {'cost': 0.0}, None
+            try:
+                yield rec
+            except BaseException as e:
+                error = error_details(e) if isinstance(e, Exception) else {'error': type(e).__name__}
+                raise
+            finally:
+                st.event('jev_call', op=op, stage=stage, wait=round(began - asked, 2), seconds=round(time.time() - began, 2),
+                         cost=round(rec['cost'], 6), **info, **({'failed': error} if error else {}))
+
     async def jev_score(t: str, *, original: str, context: dict, stage: str = 'search',
                         shuffle_seed: int | None = None, allow: frozenset = frozenset()) -> dict[str, float]:
-        async with jev_sem:
+        async with jev_call('score', stage, candidate_hash=text_hash(t)) as call:
             detailed = getattr(scorer, 'score_detailed', None)
             contextual = getattr(scorer, 'score_context', None)
             if callable(detailed):
@@ -1199,6 +1254,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             else:
                 # Explicit offline adapters may provide scalars; production Jev always uses raw typed evidence.
                 sc, c = await scorer.score(_analysis_view(t, cfg.profile), shuffle_seed=shuffle_seed)
+            call['cost'] = c
         st.add_cost("jev", c)
         validate_scores(sc, {p.id for p in BATTERY if p.kind in JEV_KINDS})
         return {**sc, **computed_scores(t)}
@@ -1213,8 +1269,9 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         return probability(min(audit.probabilities.values()), 'faithful')
 
     async def jev_faithful(original: str, t: str) -> float:
-        async with jev_sem:
+        async with jev_call('faithful', 'search', candidate_hash=text_hash(t)) as call:
             p, c = await scorer.faithful(original, t)
+            call['cost'] = c
         st.add_cost("jev", c)
         return probability(p, 'faithful')
 
@@ -1255,8 +1312,9 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         return merged
 
     async def semantic_audit(original: str, candidate: str, *, stage: str, unit: str = '') -> preservation.Audit:
-        async with jev_sem:
+        async with jev_call('audit', stage, unit=unit, candidate_hash=text_hash(candidate)) as call:
             audit, audit_cost = await scorer.audit(original, candidate)
+            call['cost'] = audit_cost
         st.add_cost('jev', audit_cost)
         if not isinstance(audit, preservation.Audit):
             raise EvaluationError('Semantic adapter returned no typed audit')
@@ -1317,6 +1375,12 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         return text
 
     starts = {i.key: owner[i.key].text for i in islands}
+    st.event('run_start', writers=models, k=cfg.k, patience=cfg.patience, polish=cfg.polish, budget=cfg.budget, time_limit=cfg.time_limit,
+             profile=cfg.profile, judge=cfg.jev_model, parameters=len(BATTERY), floors=floors, semantic_floor=preservation.AUTO_ACCEPT,
+             breaker_limit=cfg.breaker_limit, dead_rounds=cfg.dead_rounds, backoff=cfg.backoff, words=spec.word_count(text),
+             units=[{'key': i.key, 'name': i.name, 'words': spec.word_count(i.source.text)} for i in islands], frozen=len(parts) - len(live),
+             writer_concurrency=cfg.writer_concurrency, jev_concurrency=cfg.jev_concurrency, model_concurrency=dict(cfg.model_concurrency),
+             policy_hash=active_policy_hash, source_hash=text_hash(text))
     st.set(status="running", phase="scoring the input", n_params=len(BATTERY))
     st.log(f"scoring {len(islands)} unit{'s' if len(islands) > 1 else ''} on {len(BATTERY)} parameters (jev-sdk); writers: {', '.join(_short(m) for m in models)}")
     first = await asyncio.gather(*(full_score(i, starts[i.key]) for i in islands))
@@ -1326,7 +1390,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         i.history.append([nf(i.seed_entry), round(mean(sc), 4)])
     publish()
     st.set(baseline=dict(st.scores), best_seen=dict(st.scores))
-    _record_round(st, 0, islands, True, len(islands), nf)
+    _record_round(st, 0, islands, True, len(islands), nf, seconds=round(time.time() - st.started, 2),
+                  best_failing={i.key: sorted(p for p, v in req(i.archive.best.scores, bar).items() if v < bar(p)) for i in islands})
     for i in islands:
         b = i.archive.best
         n_req = len(req(b.scores, bar))
@@ -1348,9 +1413,10 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         key = (isl.key, text_hash(entry.text), policy_hash(context))
         if key not in diagnostic_tasks:
             async def collect():
-                async with jev_sem:
+                async with jev_call('diagnose', 'search', unit=isl.key, candidate_hash=key[1], parameters=len(failing)) as call:
                     evidence, cost = await fn(entry.text, failing, original=isl.source.text, profile=cfg.profile,
                                               allow=cfg.allow | isl.source.allow, context=context)
+                    call['cost'] = cost
                 st.add_cost('jev', cost)
                 for item in evidence:
                     start, end = item.get('start'), item.get('end')
@@ -1378,8 +1444,9 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         fn = getattr(scorer, "fixability", None)
         key = (isl.key, entry.text)
         if fn is not None and key not in fix_cache:
-            async with jev_sem:
+            async with jev_call('fixability', 'search', unit=isl.key, candidate_hash=text_hash(entry.text)) as call:
                 fx, c = await fn(preservation.editable_view(entry.text), failing)
+                call['cost'] = c
             st.add_cost("jev", c)
             fix_cache[key] = fx
         fx = fix_cache.get(key, {})
@@ -1566,10 +1633,19 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         before = {i.key: i.archive.best for i in active}
         st.log(f"round {it}: " + "; ".join(f"{i.name + ': ' if i.name else ''}best has {nf(before[i.key])} failing" for i in active)
                + f"; {len(plan)} tries over {', '.join(_short(m) for m in writers)}", "cyan")
+        round_t0, round_outcomes = time.time(), {}
 
         async def work(c: Cand, isl: Island, entries: list[Entry], slot: Slot) -> None:
             tag = f"{c.k + 1} {_short(slot.model)}" + (f" {isl.name}" if isl.name else "")
             src = isl.source
+            # Everything the `try` event reports: the outcome, where the time went and why the try ended where it did.
+            t_start, tm, rec = time.time(), {}, {"outcome": "unknown"}
+            mark = [t_start]
+
+            def lap(stage: str) -> None:
+                now = time.time()
+                tm[stage] = round(tm.get(stage, 0.0) + now - mark[0], 2)
+                mark[0] = now
             try:
                 parent = entries[slot.parent]
                 c.base = parent.text
@@ -1584,12 +1660,18 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                         focus, other = f"The SECOND TEXT does better on: {labels} Borrow how it handles these, and change nothing else.", sib.text
                     else:
                         focus, other = (f"Fix these failing items with the smallest edits: {labels}" if labels else FOCI[1][1]), None
+                diagnosed = await diagnostics(isl, parent)
                 prompt = build_prompt(parent.text, parent.scores, bar, list(isl.failed), focus, other=other,
                                       source=starts[isl.key], allow=cfg.allow | src.allow, profile=cfg.profile,
-                                      context=context_for(isl, parent.text), diagnosed=await diagnostics(isl, parent))
+                                      context=context_for(isl, parent.text), diagnosed=diagnosed)
+                rec.update(prompt_chars=len(prompt), parent_fail=nf(parent), diagnosed=len(diagnosed),
+                           targets=[pid for pid, v in req(parent.scores, bar).items() if v < bar(pid)])
+                lap("prepare")
                 async with model_sems.get(slot.model, contextlib.nullcontext()), writer_sem:
+                    lap("queue")
                     if breaker.tripped(slot.model):
                         c.status, c.reason = "skipped", "writer skipped after repeated errors"
+                        rec["outcome"] = "skipped"
                         return
                     c.status, c.started, c.raw = "generating", time.time(), ""
                     st.bump(slot.model, "tries")
@@ -1600,14 +1682,17 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     except Exception as e:
                         if isinstance(e, CostUnavailable):
                             raise
+                        lap("writer")
                         st.bump(slot.model, "errors")
                         st.count("errors")
                         kind = classify_error(e)
                         c.status, c.reason = "error", error_reason(e, 80)
+                        rec.update(outcome=f"writer_{kind}", writer_error=error_details(e))
                         if kind == "fatal":  # a bad key, an empty balance, a plan without this model: every further call would fail the same way
                             if breaker.trip(slot.model):
                                 st.trip(slot.model)
                                 skipped[slot.model] = error_reason(e)
+                                st.event('writer_skipped', model=slot.model, why='fatal_error', error=error_details(e))
                                 st.log(f"  {_short(slot.model)} cannot be used, skipping it for the rest of the run: {skipped[slot.model]}", "red")
                             return
                         if kind == "transient":  # the provider is throttling or the network blinked, the model is not broken: no breaker
@@ -1617,13 +1702,18 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                         st.log(f"  try {tag} error: {c.reason}", "red")
                         if breaker.fail(slot.model):
                             st.trip(slot.model)
+                            st.event('writer_skipped', model=slot.model, why=f'{breaker.limit}_errors_in_a_row', error=error_details(e))
                             st.log(f"  {slot.model}: {breaker.limit} errors in a row, skipping it for the rest of the run", "yellow")
                         return
+                    lap("writer")
                     breaker.success(slot.model)
                     st.add_cost("gen", cost, slot.model)
+                    rec["writer_cost"] = cost
                     if getattr(reply, "timing", None) is not None:
                         st.record_timing(slot.model, reply.timing)
+                        rec["writer"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in vars(reply.timing).items()}
                 new = spec.restore_edges(spec.normalize(new, cfg.profile), src.text)
+                rec.update(words=spec.word_count(new), parent_words=spec.word_count(parent.text), unchanged_from_parent=new == parent.text)
                 c.text, c.change = new, change
                 c.status = "checking"
                 problems = spec.check(new, src)
@@ -1647,21 +1737,32 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                             raise
                         problems = problems + [f"repair failed: {type(e).__name__}"]
                     c.status = "checking"
+                    lap("repair")
+                    rec["repaired"] = not problems
                 if problems:
                     c.status, c.reason = "rejected", "; ".join(problems[:2])
+                    rec.update(outcome="gates", gate_problems=problems[:6])
                     st.count("gates")
                     st.log(f"  try {tag} rejected by the content gates: {c.reason}", "dim")
                     return
                 if spec.edit_key(new) in seen:
                     c.status, c.reason = "rejected", "duplicate of an earlier text"
+                    rec["outcome"] = "duplicate_parent" if new == parent.text else "duplicate"
                     st.count("duplicate")
                     return
                 seen.add(spec.edit_key(new))
-                rec = spec.content_recall(src.text, new)
+                recall = spec.content_recall(src.text, new)
                 # Lexical overlap is diagnostic; synonyms must not be mistaken for a dropped claim.
                 c.status = "faithful?"
+                rec["recall"] = round(recall, 3)
+                lap("checks")
                 audit = await semantic_audit(src.text, new, stage='candidate', unit=isl.key)
+                lap("audit")
+                rec.update(audit_questions=len(audit.expected),
+                           audit_failed={k: round(v, 3) for k, v in audit.probabilities.items() if v < preservation.AUTO_ACCEPT},
+                           audit_min=round(min(audit.probabilities.values()), 3) if audit.probabilities else None)
                 if not audit.accepted:
+                    rec["outcome"] = "semantic"
                     c.status, c.reason = 'rejected', '; '.join(audit.problems[:3]) or 'semantic audit has no checks'
                     st.count('semantic')
                     isl.failed.append(f'Meaning preservation failed: {c.reason}; restore the affected source passage before changing style.')
@@ -1669,6 +1770,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     return
                 faith = audit_floor(audit)
                 if faith < bar('faithful'):
+                    rec["outcome"] = "faithful"
                     c.status, c.reason = "rejected", f"Meaning preservation does not meet its mandatory floor ({faith:.2f} < {bar('faithful'):.2f})"
                     st.count("faithful")
                     isl.failed.append(f'"{new[:120]}..." changed or dropped content (faithful {faith:.2f})')
@@ -1676,10 +1778,17 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     return
                 c.status = "scoring"
                 sc = await full_score(isl, new, faith=faith)
+                lap("score")
                 failing_now = [pid for pid, v in req(sc, bar).items() if v < bar(pid)]
                 if failing_now and len(uncertain(new, sc, failing_now)) == len(failing_now):
                     # Every remaining failure is within the band: a noisy reading must not block an otherwise passing try.
                     sc = await recheck(isl, new, sc, failing_now, stage='search_recheck')
+                    lap("recheck")
+                failing_after = sorted(pid for pid, v in req(sc, bar).items() if v < bar(pid))
+                was_failing = {pid for pid, v in req(parent.scores, bar).items() if v < bar(pid)}
+                rec.update(outcome="scored", failing=failing_after, fixed=sorted(was_failing - set(failing_after)),
+                           broke=sorted(set(failing_after) - was_failing),
+                           near_floor=sorted(pid for pid in uncertain(new, sc) if pid in failing_after))
                 c.scores, c.mean = sc, mean(sc)
                 c.n_fail = sum(s < bar(pid) for pid, s in req(sc, bar).items())
                 c.status = "scored"
@@ -1690,15 +1799,23 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                         st.best_seen[pid] = max(st.best_seen.get(pid, 0.0), s)
                 st.log(f"  try {tag} [{slot.label}]: {c.n_fail} failing, mean {c.mean:.3f}", "dim")
                 st.event("candidate", iteration=it, k=c.k, model=slot.model, unit=isl.key, focus=slot.label, parent=slot.parent, temp=slot.temp, text=new, change=change,
-                         n_fail=c.n_fail, mean=round(c.mean, 4), faithful=round(faith, 3), recall=round(rec, 3))
+                         n_fail=c.n_fail, mean=round(c.mean, 4), faithful=round(faith, 3), recall=round(recall, 3))
             except Exception as e:
                 if isinstance(e, CostUnavailable):
                     raise
                 c.status, c.reason = "error", f"{type(e).__name__}: {str(e)[:90]}"
+                rec.update(outcome="engine_error", engine_error=error_details(e))
                 st.count("errors")
                 st.log(f"  try {tag} error: {c.reason}", "red")
+            except asyncio.CancelledError:
+                rec["outcome"] = "cancelled"
+                raise
             finally:
                 c.ended = time.time()
+                lap("after")
+                round_outcomes[rec["outcome"]] = round_outcomes.get(rec["outcome"], 0) + 1
+                st.event("try", iteration=it, k=c.k, unit=isl.key, model=slot.model, focus=slot.label, temp=round(slot.temp, 2), parent=slot.parent,
+                         seconds=round(c.ended - t_start, 2), stages=tm, n_fail=c.n_fail, reason=c.reason[:300], **rec)
 
         tasks = [asyncio.create_task(work(c, isl, entries, sl)) for c, (isl, entries, sl) in zip(cands, plan)]
         cut = False
@@ -1725,6 +1842,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         reached = sum(c.status not in ("error", "skipped", "generating", "queued") for c in cands)
         if reached == 0 and not cut:  # nothing got through this round: wait it out, give up after `dead_rounds` in a row
             dead += 1
+            st.event('writers_unreachable', iteration=it, streak=dead, limit=cfg.dead_rounds, wait=cfg.backoff * dead)
             st.log(f"no writer call got through in round {it} ({dead}/{cfg.dead_rounds})", "yellow")
             if dead >= cfg.dead_rounds:
                 return await finish("stopped", f"STOPPED: the writers could not be reached in {cfg.dead_rounds} rounds in a row.")
@@ -1764,15 +1882,19 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         publish()
         if any_accepted:
             st.set(prev_text=doc_before, changed_at=time.time(), win=last_win)
-        _record_round(st, it, islands, any_accepted, n_valid_all, nf)
+        _record_round(st, it, islands, any_accepted, n_valid_all, nf, seconds=round(time.time() - round_t0, 2), tries=len(plan),
+                      outcomes=round_outcomes, writers=list(writers), dead_streak=dead, cut=cut,
+                      best_failing={i.key: sorted(p for p, v in req(i.archive.best.scores, bar).items() if v < bar(p)) for i in islands})
         st.set(phase=f"round {it} done")
 
 
-def _record_round(st: RunState, it: int, islands: list[Island], accepted: bool, n_valid: int, nf: Callable[["Entry"], int]) -> None:
+def _record_round(st: RunState, it: int, islands: list[Island], accepted: bool, n_valid: int, nf: Callable[["Entry"], int], **detail) -> None:
+    """One round's result in st.rounds (the dashboard's history) and, with `detail` (duration, try outcomes, writers, the best's failing
+    parameters), as a `round` event."""
     with st.lock:
         st.rounds.append({"iteration": it, "n_fail": sum(nf(i.archive.best) for i in islands), "mean": round(sum(mean(i.archive.best.scores) for i in islands) / len(islands), 4),
                           "accepted": accepted, "valid": n_valid, "units": {i.key: nf(i.archive.best) for i in islands}})
-    st.event("round", **st.rounds[-1])
+    st.event("round", **st.rounds[-1], **detail)
 
 
 # --------------------------------------------------------------------------- report

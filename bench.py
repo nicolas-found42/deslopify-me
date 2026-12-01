@@ -30,6 +30,7 @@ import battery
 import corpus
 import engine
 import labkit
+import observe
 import providers
 import spec
 import units
@@ -100,7 +101,13 @@ async def run_one(item: dict, cfg: engine.Config, scorer, gens, out_dir: Path, s
             st.outcome = f"ERROR {type(e).__name__}: {e}"
     bar = cfg.bar()
     reqs = list(battery.BATTERY)
+    health = observe.summarize(observe.load(d), finished=True)
+    from rich.console import Console
+    with (d / "observe.txt").open("w") as f:
+        Console(file=f, width=170, color_system=None).print(observe.render(item["id"], health))
     return dict(
+        verdict=health["verdict"], verdict_reasons=health["reasons"], writer_calls=health["writer_calls"], writer_ok=health["writer_ok"],
+        try_outcomes=health["outcomes"], stage_seconds=health["stage_seconds"],
         id=item["id"], genre=item["genre"], expect=item["expect"], success=st.success, outcome=st.outcome[:120], rounds=st.iteration, seconds=round(time.time() - t0, 1),
         cost=round(st.cost_jev + st.cost_gen, 4), words_in=spec.word_count(item["text"]), words_out=spec.word_count(text), text_in=item["text"], text_out=text,
         unchanged=text.strip() == item["text"].strip(), kept=round(engine.closeness_lex(item["text"], text), 3),
@@ -118,12 +125,18 @@ async def run_one(item: dict, cfg: engine.Config, scorer, gens, out_dir: Path, s
 def summarise(rows: list[dict], meta: dict) -> str:
     n = len(rows)
     lines = ["# Deslopify exploratory benchmark", "", "Synthetic/legacy examples and alternate questions are diagnostics, not an independent human validation or threshold calibration.", "", f"{meta}", "",
-             "| text | genre | passes | req in→out | mean in→out | holdout slop in→out | holdout faith | words in→out | kept | rounds | s | $ | left failing |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| text | genre | run | passes | req in→out | mean in→out | holdout slop in→out | holdout faith | words in→out | kept | rounds | s | $ | left failing |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r['id']} | {r['genre']} | {'yes' if r['success'] else 'no'}{' (unchanged)' if r['unchanged'] else ''} | {r['req_in']}→{r['req_out']}/{r['n_req']} | {r['mean_in']}→{r['mean_out']} | "
+        lines.append(f"| {r['id']} | {r['genre']} | {r.get('verdict', '?')} {r.get('writer_ok', '?')}/{r.get('writer_calls', '?')} | {'yes' if r['success'] else 'no'}{' (unchanged)' if r['unchanged'] else ''} | {r['req_in']}→{r['req_out']}/{r['n_req']} | {r['mean_in']}→{r['mean_out']} | "
                      f"{r.get('holdout_slop_in')}→{r.get('holdout_slop_out')} | {r.get('holdout_faith')} | {r['words_in']}→{r['words_out']} | {r['kept']} | {r['rounds']} | {r['seconds']} | {r['cost']:.4f} | {', '.join(r['failing']) or '-'} |")
     ded = [r for r in rows if r["expect"] == "deslop"]
-    lines += ["", f"**Passing:** {sum(r['success'] for r in rows)}/{n}. **Total cost:** ${sum(r['cost'] for r in rows):.4f}. **Mean seconds per text:** {mean(r['seconds'] for r in rows):.1f}.",
+    bad = [r for r in rows if r.get("verdict") not in (None, "valid")]
+    lines += ["", "**Run** is the run's validity (observe.py) and writer calls that succeeded. A text whose writers never got through reports",
+              "\"unchanged\" without measuring the deslopper.", ""]
+    lines += [f"- **{r['id']}** {r['verdict']}: " + "; ".join(r["verdict_reasons"]) for r in bad]
+    valid = [r for r in rows if r.get("verdict", "valid") == "valid"]
+    lines += ["", f"**Passing (valid runs only):** {sum(r['success'] for r in valid)}/{len(valid)}." if bad else ""]
+    lines += [f"**Passing:** {sum(r['success'] for r in rows)}/{n}. **Total cost:** ${sum(r['cost'] for r in rows):.4f}. **Mean seconds per text:** {mean(r['seconds'] for r in rows):.1f}.",
               f"**Texts that needed deslopifying ({len(ded)}):** required parameters {mean(r['req_in'] for r in ded):.1f} → {mean(r['req_out'] for r in ded):.1f} of {ded[0]['n_req'] if ded else 0}; "
               f"mean score {mean(r['mean_in'] for r in ded):.3f} → {mean(r['mean_out'] for r in ded):.3f}; "
               f"holdout slop {mean(r['holdout_slop_in'] for r in ded):.3f} → {mean(r['holdout_slop_out'] for r in ded):.3f}; holdout faithfulness {mean(r['holdout_faith'] for r in ded):.3f}.",
@@ -165,6 +178,9 @@ async def main(args: argparse.Namespace) -> int:
     meta = dict(writers=writers, budget=args.budget, k=args.k, patience=args.patience, polish=args.polish, tolerance=args.tolerance, set=args.set, system=str(args.system_file) if args.system_file else "default", temp=args.temp, holdout_cost=round(jev_cost, 4))
     labkit.dump(out_dir / "results.json", dict(meta=meta, rows=rows))
     (out_dir / "summary.md").write_text(summarise(rows, meta))
+    from rich.console import Console
+    with (out_dir / "observe.txt").open("w") as f:
+        Console(file=f, width=170, color_system=None).print(observe.build(out_dir)[0])
     print(summarise(rows, meta))
     print(f"results: {out_dir}")
     return 0

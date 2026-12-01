@@ -86,6 +86,24 @@ A normal CLI run writes under `runs/<timestamp>/`:
 - `evaluation.json`: the returned-text evaluation, final verification and scoring-policy metadata.
 - `requests/`: credential-free TypeSafe request and response payloads.
 
+`events.jsonl` records every step of the run. `run_start` and `run_end` hold the settings, floors and outcome. Each try gets one `try` event with:
+
+- its outcome: a writer error, the content gates, a duplicate, the meaning audit or scored;
+- the seconds it spent in each stage (preparing the prompt, waiting for a writer slot, writing, repair, the audit, scoring, re-checks);
+- the writer's latency, tokens and finish reason;
+- the audit questions it failed;
+- the parameters it fixed and broke.
+
+A writer error keeps its HTTP status, the provider's message and allow-listed rate-limit headers. Each `jev_call` records how long a Jev request waited for a slot, how long it ran and what it cost. Each `round` records its duration and how its tries ended. `writer_skipped` and `writers_unreachable` record a writer being dropped and rounds that got no writer call through.
+
+`observe.py` turns those events into an explanation of the run:
+
+```bash
+uv run python observe.py report runs/<timestamp>
+```
+
+It works the same on a benchmark directory, and `watch` instead of `report` shows a live view. It first says whether the run measured the deslopper. A run is **invalid** when its writers never got through, so its "unchanged" output says nothing about deslopping. It is **degraded** when more than 20% of writer calls failed, a writer was skipped or a round got no call through. The benchmark writes this verdict into `summary.md` and saves each text's report as `observe.txt`.
+
 A passing result and a search limit are different outcomes:
 
 | ends the run | app | CLI | outcome |
@@ -154,4 +172,4 @@ The five research clones now live under [reference-projects/](reference-projects
 
 The 31 scoring parameters, the question each asks and the fix each gives writers are documented in [docs/parameters/](docs/parameters/README.md).
 
-`deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard (word diffs, writer lanes, the latest edit's glow); [tui-research.md](docs/tui-research.md) records why it uses rich, Textual and `difflib` and no further library. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.
+`deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard (word diffs, writer lanes, the latest edit's glow); [tui-research.md](docs/tui-research.md) records why it uses rich, Textual and `difflib` and no further library. `observe.py` explains a run or a benchmark from its events. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.
