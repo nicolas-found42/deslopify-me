@@ -280,9 +280,13 @@ def audit_request(original: str, rewrite: str, scope: str = 'full') -> tuple[dic
             ('attribution', _ATTRIBUTION, 'who makes or supports each claim, and whether it is an attributed view or an established fact', 'A report became an unqualified fact, a speaker/source changed, or attribution was invented or removed.'),
         ):
             if pattern.search(spec.without_filler(passage)):  # a cue inside removable filler ("don't hesitate") is not a claim to audit
+                # The same filler definition as the passage question: without it, dropping "don't hesitate to" read as a changed
+                # condition (long memo: condition_0 0.46-0.56 with the condition intact, 0.10-0.14 with it removed).
                 questions[f'{key}_{i}'] = {
                     'instructions': f'Does `rewrite` preserve {subject} from `original_passages[{i}]`?',
-                    'criteria': {'true': f'The rewrite preserves {subject} for the same claims.', 'false': failure}}
+                    'criteria': {'true': f'The rewrite preserves {subject} for the same claims. Wording listed in '
+                                         f'`original_passage_filler[{i}]` is filler: dropping it changes none of these.',
+                                 'false': failure}}
         if spec.numbers(passage):
             questions[f'quantity_{i}'] = {
                 'instructions': f'Do all quantities in `original_passages[{i}]` refer to the same entities, units, comparisons, periods, and claims in `rewrite`?',

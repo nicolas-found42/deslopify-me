@@ -212,7 +212,9 @@ def summarize(events: list[dict], finished: bool = False) -> dict:
         "tries": len(tries), "outcomes": {k: outcomes[k] for k in OUTCOMES if outcomes[k]},
         "writer_calls": writer_calls, "writer_ok": writer_ok, "writers": writers,
         "stage_seconds": stage_s, "jev": dict(jev_by_op),
-        "round_table": [{k: r.get(k) for k in ("iteration", "t", "seconds", "tries", "outcomes", "n_fail", "accepted", "valid")} for r in rounds],
+        # "t" counts from the run state's creation; a benchmark text may wait its turn first, so rounds are shown from the run's first event.
+        "round_table": [{**{k: r.get(k) for k in ("iteration", "seconds", "tries", "outcomes", "n_fail", "accepted", "valid")},
+                         "t": round(r["t"] - events[0]["t"], 2)} for r in rounds],
         "input_failing": fail0, "best_failing": fail1, "best_n_fail": last.get("n_fail"), "parameters": params,
         "audit_family": dict(audit_family.most_common()), "audit_keys": dict(audit_keys.most_common(8)),
         "slowest_tries": sorted(({k: t.get(k) for k in ("iteration", "k", "outcome", "seconds", "stages")} for t in tries if t.get("seconds")),

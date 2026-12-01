@@ -334,3 +334,11 @@ def test_document_scope_asks_only_what_no_unit_audit_covers():
     assert any(k.startswith('preserved_') for k in full)
     assert set(doc) == {k for k in full if k.startswith(preservation.DOCUMENT_ONLY)} and 'document_scope' in doc
     assert all(set(q) <= set(doc) for _, q in preservation.audit_requests(source, source, 'document'))
+
+
+def test_condition_modality_and_attribution_questions_share_the_filler_definition():
+    source = "Please don't hesitate to reach out if you have any questions."
+    state, questions = preservation.audit_request(source, 'Please reach out if you have any questions.')
+    assert 'condition_0' in questions
+    assert '`original_passage_filler[0]`' in questions['condition_0']['criteria']['true']
+    assert state['original_passage_filler'][0]
