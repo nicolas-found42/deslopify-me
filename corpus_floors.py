@@ -154,7 +154,7 @@ def derive(rows: list[dict]) -> dict:
         floors[p] = floor
         delta = [e["scores"][p] - a["scores"][p] for a, e in pairs]
         params[p] = {
-            "floor": floor, "human_p2_A": round(raw, 3), "clamped_low": raw < POLICY["min_floor"],
+            "floor": floor, "definition_hash": battery.param_hash(battery.BY_ID[p]), "human_p2_A": round(raw, 3), "clamped_low": raw < POLICY["min_floor"],
             "human_false_reject_B": round(sum(r["scores"][p] < floor for r in hB) / len(hB), 4),
             "ai_flagged_B": round(sum(r["scores"][p] < floor for r in aB) / len(aB), 4),
             "auc_human_vs_ai": round(_auc([r["scores"][p] for r in human], [r["scores"][p] for r in ai]), 3),

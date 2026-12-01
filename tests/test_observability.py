@@ -135,3 +135,12 @@ def test_opencode_go_writers_run_without_reasoning():
     import providers
     (member,) = providers.resolve_members(["opencode-go:deepseek-v4.1-flash"])
     assert engine.writer_spec(member).extra_body == {"reasoning_effort": "none"}
+
+
+def test_a_unit_may_drop_a_name_the_rest_of_the_document_keeps():
+    import spec
+    memo = spec.Source.of("Let's make Q3 our best quarter yet!")
+    assert any("Q3" in p for p in spec.check("Reach out with questions.", memo))
+    from dataclasses import replace
+    unit = replace(memo, elsewhere=frozenset({"Q3"}))
+    assert not any("names missing" in p for p in spec.check("Reach out with questions.", unit))

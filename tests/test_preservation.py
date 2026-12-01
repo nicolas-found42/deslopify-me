@@ -325,3 +325,12 @@ def test_meaning_floor_rejects_a_coin_flip_and_accepts_a_leaning_yes():
     assert not preservation.Audit({'preserved_0': .5}, ('preserved_0',)).accepted
     assert preservation.Audit({'preserved_0': preservation.AUTO_ACCEPT}, ('preserved_0',)).accepted
     assert .5 < preservation.AUTO_ACCEPT < .62  # inside the measured gap between meaning changes and acceptable edits
+
+
+def test_document_scope_asks_only_what_no_unit_audit_covers():
+    source = 'The method may work (Smith, 2026). It was tested twice.'
+    _, full = preservation.audit_request(source, source)
+    _, doc = preservation.audit_request(source, source, 'document')
+    assert any(k.startswith('preserved_') for k in full)
+    assert set(doc) == {k for k in full if k.startswith(preservation.DOCUMENT_ONLY)} and 'document_scope' in doc
+    assert all(set(q) <= set(doc) for _, q in preservation.audit_requests(source, source, 'document'))

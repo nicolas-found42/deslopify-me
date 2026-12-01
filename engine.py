@@ -18,13 +18,14 @@ import asyncio
 import contextlib
 import contextvars
 import importlib.metadata
+import inspect
 import json
 import math
 import random
 import re
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -224,7 +225,10 @@ JEV_KINDS = ("jev", "score", "hybrid")  # hybrid counts locate candidate defects
 # Parameters whose question is whether the rewrite added something the original did not have. Only these see the original:
 # when it shares the state with standalone style questions, Jev partly judges the original instead of the text
 # (same rewrite: throat 0.37-0.48 with the original present, 0.96-0.97 without; docs/parameter-selection.md).
-SOURCE_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse"))
+SOURCE_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse", "generic_content", "positive_skew"))
+# Properties of the whole document, not of one unit: a caveat in another unit makes a wholly positive description balanced
+# (config docs description unit: positive_skew 0.27-0.35 alone, 0.89 with the document; docs/parameter-selection.md).
+DOCUMENT_CONTEXT = frozenset(("positive_skew",))
 OCCURRENCE_CAP = 6  # located candidates per parameter per unit that get their own question; the parameter's question covers the rest
 FRAGILE_MARGIN = 0.05  # a passing score this close to its floor is fragile (writer warning) and gets re-checked before acceptance
 RECHECK_BAND = 0.05  # a score this close to its floor, on either side, is re-asked before it decides anything
@@ -424,8 +428,10 @@ class JevScorer:
         from typesafe_sdk import Noul
 
         findings = spec.capped(_findings(text, allow, profile), OCCURRENCE_CAP)
+        ctx = dict(context or {})
+        document = ctx.pop('document', None)  # only the whole-document questions get it: it would sway the rest
         state = {'text': _analysis_view(text, profile), 'profile': profile,
-                 'allowed_terms': sorted(allow), 'context': context or {}, 'candidate_findings': findings}
+                 'allowed_terms': sorted(allow), 'context': ctx, 'candidate_findings': findings}
         questions = self.questions(shuffle_seed, stage)
         framing = getattr(self, 'framing', 'defect')
         occurrences = {}
@@ -450,12 +456,21 @@ class JevScorer:
                     'defect': p.criteria['true'], 'finding': finding, 'policy': policy},
                     criteria={'true': 'This occurrence is acceptable in context: ' + p.criteria['false'],
                               'false': 'This occurrence is an actual instance of the defect.'})
-        # Two requests: standalone style questions never see the original; source-relative ones need it.
-        relative = {k: q for k, q in questions.items() if (occurrences[k][0] if k in occurrences else k) in SOURCE_RELATIVE}
-        standalone = {k: q for k, q in questions.items() if k not in relative}
+        # Standalone style questions never see the original; source-relative ones need it; whole-document ones also see the
+        # document the unit belongs to (its other units at their current text).
+        pid_of = lambda k: occurrences[k][0] if k in occurrences else k  # noqa: E731
+        whole = {k: q for k, q in questions.items() if pid_of(k) in DOCUMENT_CONTEXT and document}
+        relative = {k: q for k, q in questions.items() if pid_of(k) in SOURCE_RELATIVE and k not in whole}
+        standalone = {k: q for k, q in questions.items() if k not in relative and k not in whole}
+        # The original and the document get the same view as `text` (protected spans blanked): a raw original next to a masked
+        # text reads as names and code removed (unchanged config docs input: generic_content 0.13 raw, see test_jev_adapter).
+        source_view = _analysis_view(original, profile)
         responses = await self._batches(state, standalone)
         if relative:
-            responses += await self._batches({**state, 'original': original}, relative)
+            responses += await self._batches({**state, 'original': source_view}, relative)
+        if whole:
+            responses += await self._batches({**state, 'original': source_view,
+                                              'context': {**ctx, 'document': _analysis_view(document, profile)}}, whole)
         records, evidence_scores = {}, {}
         for response in responses:
             raw = response.raw_http_response.json()
@@ -500,14 +515,14 @@ class JevScorer:
                                model=raw['model'], request_id=self.response_ids.get(id(responses[0]), ''))
         return record.score, _cost(responses[0])
 
-    async def audit(self, original: str, text: str) -> tuple[preservation.Audit, float]:
+    async def audit(self, original: str, text: str, scope: str = 'full') -> tuple[preservation.Audit, float]:
         from typesafe_sdk import Noul
 
-        _, definitions = preservation.audit_request(original, text)
+        _, definitions = preservation.audit_request(original, text, scope)
         if not definitions:
             raise ValueError('No assertions available for semantic audit')
         responses = []
-        for state, scoped in preservation.audit_requests(original, text):
+        for state, scoped in preservation.audit_requests(original, text, scope):
             questions = {key: Noul(**value) for key, value in scoped.items()}
             responses.extend(await self._batches(state, questions))
         probabilities = {}
@@ -1227,6 +1242,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
     islands: list[Island] = []
     for n, (i, u) in enumerate(live):
         src = spec.Source.of(u.text, cfg.profile)
+        rest = ''.join(p.text for k, p in enumerate(parts) if k != i)
+        src = replace(src, elsewhere=frozenset(x for x in src.names if re.search(r"\b" + re.escape(x) + r"\b", rest)))
         islands.append(Island(f"u{i}", f"part {n + 1}" if len(live) > 1 else "", src, Archive(bar, cfg.archive_size, src.text)))
     owner = {isl.key: parts[int(isl.key[1:])] for isl in islands}
     low_confidence: dict[str, set[str]] = {}  # candidate hash -> Score parameters answered with low confidence
@@ -1310,7 +1327,10 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
     async def full_score(isl: "Island", t: str, shuffle_seed: int | None = None, faith: float | None = None,
                          stage: str = 'search') -> dict[str, float]:
         """The battery, the computed rules and the faithfulness to the unit's source (1.0 for the source itself)."""
-        sc = await jev_score(t, original=isl.source.text, context=context_for(isl, t), stage=stage,
+        context = context_for(isl, t)
+        if len(parts) > 1:  # whole-document questions (DOCUMENT_CONTEXT) judge the unit inside its document; the other units stay at source
+            context['document'] = units_mod.join_units([t if n == int(isl.key[1:]) else part.text for n, part in enumerate(parts)], parts)
+        sc = await jev_score(t, original=isl.source.text, context=context, stage=stage,
                              shuffle_seed=shuffle_seed, allow=cfg.allow | isl.source.allow)
         sc["faithful"] = 1.0 if t == starts[isl.key] else (faith if faith is not None else await jev_faithful(isl.source.text, t))
         return validate_scores(sc, BY_ID)
@@ -1343,17 +1363,48 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                  merged={pid: round(merged[pid], 4) for pid in pids})
         return merged
 
-    async def semantic_audit(original: str, candidate: str, *, stage: str, unit: str = '') -> preservation.Audit:
-        async with jev_call('audit', stage, unit=unit, candidate_hash=text_hash(candidate)) as call:
-            audit, audit_cost = await scorer.audit(original, candidate)
+    def audit_scope() -> str:
+        """'document' when every unit's current best passed its own full audit (or is its source): the document audit
+        then asks only what no unit audit covers. A scorer without scoped audits always runs the full audit."""
+        proven = all(i.archive.best.semantic_accepted for i in islands)
+        scoped = 'scope' in inspect.signature(scorer.audit).parameters
+        return 'document' if proven and scoped and len(parts) > 1 else 'full'
+
+    async def one_audit(original: str, candidate: str, stage: str, unit: str, scope: str, expected) -> preservation.Audit:
+        async with jev_call('audit', stage, unit=unit, candidate_hash=text_hash(candidate), scope=scope) as call:
+            audit, audit_cost = await (scorer.audit(original, candidate, scope=scope) if scope != 'full' else scorer.audit(original, candidate))
             call['cost'] = audit_cost
         st.add_cost('jev', audit_cost)
         if not isinstance(audit, preservation.Audit):
             raise EvaluationError('Semantic adapter returned no typed audit')
-        audit_state, expected = preservation.audit_request(original, candidate)
         if tuple(audit.expected) != tuple(expected) or set(audit.probabilities) != set(expected):
             raise EvaluationError('Semantic audit did not evaluate the complete expected passage/relationship manifest')
-        st.event('semantic_audit', stage=stage, unit=unit, candidate_hash=text_hash(candidate),
+        return audit
+
+    async def semantic_audit(original: str, candidate: str, *, stage: str, unit: str = '', scope: str = 'full') -> preservation.Audit:
+        audit_state, expected = preservation.audit_request(original, candidate, scope)
+        audit = await one_audit(original, candidate, stage, unit, scope, expected)
+        # A rejection that rests only on answers just under the floor gets the style re-check: agreeing readings settle at the
+        # lower one, a split goes to the median of three. Without it one noisy reading bans a correct edit for the whole run,
+        # because the rejected text counts as tried (long memo: condition_0 0.53 on an intact condition, then 42 duplicates).
+        near = lambda a: [k for k, v in a.probabilities.items() if v < preservation.AUTO_ACCEPT]  # noqa: E731
+        failing = near(audit)
+        if failing and all(audit.probabilities[k] >= preservation.AUTO_ACCEPT - RECHECK_BAND for k in failing):
+            readings = {k: [audit.probabilities[k]] for k in failing}
+            merged, open_ = dict(audit.probabilities), list(failing)
+            while open_:
+                again = await one_audit(original, candidate, stage + '_recheck', unit, scope, expected)
+                still = []
+                for k in open_:
+                    readings[k].append(again.probabilities[k])
+                    merged[k], more = recheck_merge(readings[k], preservation.AUTO_ACCEPT)
+                    if more:
+                        still.append(k)
+                open_ = still
+            st.event('recheck', stage=stage + '_audit', candidate_hash=text_hash(candidate), unit=unit,
+                     readings={k: [round(x, 4) for x in r] for k, r in readings.items()}, merged={k: round(merged[k], 4) for k in failing})
+            audit = preservation.Audit(merged, audit.expected)
+        st.event('semantic_audit', stage=stage, unit=unit, scope=scope, candidate_hash=text_hash(candidate),
                  source_hash=text_hash(original), policy_hash=active_policy_hash,
                  probabilities=audit.probabilities, expected=list(audit.expected),
                  source_ledger=audit_state.get('original_passage_records', []),
@@ -1552,7 +1603,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 cfg.budget is None or st.cost_jev + st.cost_gen < cfg.budget)
             if not globally_preserved and can_audit:
                 try:
-                    fallback_audit = await semantic_audit(text, candidate, stage='provisional_document')
+                    fallback_audit = await semantic_audit(text, candidate, stage='provisional_document', scope=audit_scope())
                     globally_preserved = fallback_audit.accepted
                 except EvaluationError:
                     globally_preserved = False
@@ -1577,7 +1628,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         st.set(phase='verifying the assembled document')
         st.log('Final document verification: all mandatory criteria, cross-unit context and bidirectional preservation', 'cyan')
         try:
-            audit = await semantic_audit(text, candidate, stage='final_verification')
+            audit = await semantic_audit(text, candidate, stage='final_verification', scope=audit_scope())
             if not audit.accepted:
                 result = evaluate(st.scores, floors, candidate=candidate, policy=active_policy_hash, exact=True, semantic=False,
                                   repeated=all(i.archive.best.text in i.confirmed for i in islands), final_verified=True,
@@ -1589,8 +1640,29 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                        final_validation={**returned, 'returned_candidate_hash': text_hash(text),
                                          'attempted_candidate_hash': candidate_hash, 'attempted_validation': result.to_dict()})
                 return text
-            final_scores = await jev_score(candidate, original=text, context={'scope': 'document', 'audience': cfg.audience},
-                                           stage='final_verification', allow=cfg.allow | spec.Source.of(text, cfg.profile).allow)
+            final_context = {'scope': 'document', 'audience': cfg.audience}
+            final_allow = cfg.allow | spec.Source.of(text, cfg.profile).allow
+            final_scores = await jev_score(candidate, original=text, context=final_context, stage='final_verification', allow=final_allow)
+            # Near-floor readings of the assembled document get the same re-check as during the search: agreeing readings
+            # settle at the lower one, a split goes to the median of three. Document-level properties such as
+            # paragraph_uniformity are first seen here (config docs: 0.66, then 0.74, 0.73, 0.69 against 0.70).
+            readings = {pid: [final_scores[pid]] for pid in uncertain(candidate, final_scores) if pid in BY_ID}
+            open_, seed = list(readings), 101
+            while open_:
+                again = await jev_score(candidate, original=text, context=final_context, stage='final_recheck', allow=final_allow,
+                                        shuffle_seed=seed)
+                seed += 1
+                still = []
+                for pid in open_:
+                    readings[pid].append(again[pid])
+                    final_scores[pid], more = recheck_merge(readings[pid], bar(pid))
+                    if more:
+                        still.append(pid)
+                open_ = still
+            if readings:
+                st.event('recheck', stage='final_recheck', candidate_hash=candidate_hash, unit='document',
+                         readings={pid: [round(x, 4) for x in r] for pid, r in readings.items()},
+                         merged={pid: round(final_scores[pid], 4) for pid in readings})
             final_scores['faithful'] = 1.0 if candidate == text else audit_floor(audit)
             validate_scores(final_scores, BY_ID)
             # Preserve every local floor as well as the whole-document assessment.
@@ -1794,6 +1866,11 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     c.status, c.reason = "rejected", "duplicate of an earlier text"
                     rec["outcome"] = "duplicate_parent" if new == parent.text else "duplicate"
                     st.count("duplicate")
+                    # Tell later prompts: without it the same prompt keeps returning the same text (long memo: 61 of 82 replies).
+                    note = ("Returning the text unchanged does not help: edit the failing items." if new == parent.text
+                            else f'"{new[:140]}..." was already tried and did not beat the best: make a different edit.')
+                    if note not in isl.failed:
+                        isl.failed.append(note)
                     return
                 seen.add(spec.edit_key(new))
                 recall = spec.content_recall(src.text, new)

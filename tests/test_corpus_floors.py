@@ -53,3 +53,17 @@ def test_floors_for_another_rubric_are_ignored(tmp_path, monkeypatch):
     assert voice.threshold == .42 and voice.floor_origin.startswith("proxy_corpus:")
     faithful = next(p for p in params if p.id == "faithful")
     assert faithful.threshold == make_battery.preservation.AUTO_ACCEPT and faithful.floor_origin == "semantic_audit_floor"
+
+
+def test_changing_one_question_drops_only_that_parameters_floor(tmp_path, monkeypatch):
+    params, _ = make_battery.build()
+    by_id = {p.id: p for p in params}
+    rows = {p.id: {"floor": .42, "definition_hash": battery.param_hash(p)} for p in params if p.id != "faithful"}
+    rows["voice"]["definition_hash"] = "measured-with-another-question"
+    path = tmp_path / "proxy_floors.json"
+    path.write_text(json.dumps({"rubric_hash": "another-rubric", "parameters": rows}))
+    monkeypatch.setattr(corpus_floors, "FLOORS_FILE", path)
+    rebuilt = {p.id: p for p in make_battery.build()[0]}
+    assert rebuilt["voice"].threshold == make_battery.DEFAULT_FLOOR and rebuilt["voice"].floor_origin == "provisional_policy"
+    assert rebuilt["stock"].threshold == .42 and rebuilt["stock"].floor_origin.startswith("proxy_corpus:")
+    assert battery.param_hash(by_id["stock"]) == battery.param_hash(rebuilt["stock"])  # floors and provenance are not part of it

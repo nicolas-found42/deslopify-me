@@ -206,3 +206,35 @@ def test_standalone_style_questions_never_see_the_original():
         else:
             assert not pids & engine.SOURCE_RELATIVE
     assert any('original' in state for state, _ in client.requests)
+
+
+def test_only_whole_document_questions_see_the_document():
+    """positive_skew of a unit is a property of its document: a caveat in another unit balances it (0.27-0.35 alone, 0.89 with it)."""
+    client = WireClient()
+    asyncio.run(scorer(client).score_detailed('We use reliable tools.', original='We leverage robust tools.',
+                                              context={'document': 'We use reliable tools.\n\nThey fail without power.', 'unit_index': 0}))
+    for state, questions in client.requests:
+        pids = {key.split('__')[0] for key in questions}
+        if 'document' in state['context']:
+            assert pids <= engine.DOCUMENT_CONTEXT and 'original' in state
+        else:
+            assert not pids & engine.DOCUMENT_CONTEXT
+    assert any('document' in state['context'] for state, _ in client.requests)
+
+
+def test_generic_content_is_judged_against_its_source():
+    assert {'generic_content', 'positive_skew'} <= engine.SOURCE_RELATIVE
+    q = engine.BY_ID['generic_content'].q
+    assert '`original`' in q and 'more generic' in q
+
+
+def test_the_original_is_shown_in_the_same_view_as_the_text():
+    """A masked text next to a raw original reads as names removed: the unchanged config docs input scored generic_content 0.13."""
+    client = WireClient()
+    source = 'Call `ConfigLoader.load()` to read it.'
+    asyncio.run(scorer(client).score_detailed(source, original=source, context={'document': source + '\n\nMore.'}))
+    for state, _ in client.requests:
+        if 'original' in state:
+            assert state['original'] == state['text'] and '`' not in state['original']
+        if 'document' in state['context']:
+            assert '`' not in state['context']['document']

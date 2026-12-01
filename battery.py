@@ -14,7 +14,7 @@ from pathlib import Path
 DEFAULT_THRESHOLD = 0.80  # compatibility only; loaded manifests require explicit floors
 DEFAULT_JUDGE = "typesafe/jev-1.14-20261014"
 SCHEMA_VERSION = 3
-RUBRIC_VERSION = "3.1"
+RUBRIC_VERSION = "3.2"
 BATTERY_FILE = Path(__file__).parent / "battery_deslop.json"
 EXPECTED_IDS = frozenset((
     "ai_disclosure", "bold_emphasis", "bold_leadin", "both_sides", "challenges_formula",
@@ -173,6 +173,19 @@ def rubric_hash(params: list[Param] | None = None) -> str:
             row.pop(key)
         rows.append(row)
     raw = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def param_hash(p: Param) -> str:
+    """One parameter's judge-facing definition: what a floor measured for it applies to.
+
+    Leaves out floors and their provenance, the writer-only `fix` line and the rubric version label, so changing one
+    parameter's question invalidates that parameter's floor and no other.
+    """
+    row = asdict(p)
+    for key in ("threshold", "calibration_status", "floor_origin", "calibration_context", "fix", "rubric_version"):
+        row.pop(key)
+    raw = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

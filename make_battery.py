@@ -23,13 +23,23 @@ DEFAULT_FLOOR = 0.70
 
 
 def proxy_floors(params: list[Param]) -> tuple[dict[str, float], str]:
-    """Floors derived by corpus_floors.py for exactly this rubric, and their provenance; ({}, '') if absent or stale."""
+    """Floors derived by corpus_floors.py, for each parameter whose definition is the one they were measured with, and their provenance.
+
+    A floor carries its parameter's definition hash, so changing one question drops only that parameter's floor (to DEFAULT_FLOOR).
+    A file without per-parameter hashes applies only to exactly the rubric it was derived for.
+    """
     import corpus_floors
     found = corpus_floors.load_floors()
-    if not found or found.get("rubric_hash") != battery.rubric_hash(params):  # floors measured for another rubric do not apply
+    if not found:
+        return {}, ""
+    by_id = {p.id: p for p in params}
+    whole = found.get("rubric_hash") == battery.rubric_hash(params)
+    floors = {pid: row["floor"] for pid, row in found["parameters"].items() if pid in by_id
+              and (row.get("definition_hash") == battery.param_hash(by_id[pid]) if "definition_hash" in row else whole)}
+    if not floors:
         return {}, ""
     digest = hashlib.sha256(corpus_floors.FLOORS_FILE.read_bytes()).hexdigest()[:12]
-    return {pid: row["floor"] for pid, row in found["parameters"].items()}, f"proxy_corpus:{digest}"
+    return floors, f"proxy_corpus:{digest}"
 
 
 def build(chosen: dict | None = None) -> tuple[list[Param], dict]:

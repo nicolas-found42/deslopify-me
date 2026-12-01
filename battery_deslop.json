@@ -1,12 +1,12 @@
 {
   "meta": {
     "note": "Every requirement is mandatory. Floors are proxy-calibrated or provisional policy, not validated claims.",
-    "floors": "Judged parameters use corpus proxy floors (proxy_corpus:297dea023218, proxy_floors.json): the 2nd percentile of human passages, kept within 0.30-0.70. Others use 0.70.",
+    "floors": "Judged parameters use corpus proxy floors (proxy_corpus:549478a6abcd, proxy_floors.json): the 2nd percentile of human passages, kept within 0.30-0.70. Others use 0.70.",
     "development": "Synthetic screening does not approve requirements or thresholds.",
     "schema_version": 3,
-    "rubric_version": "3.1",
+    "rubric_version": "3.2",
     "judge_model": "typesafe/jev-1.14-20261014",
-    "manifest_hash": "600d56c84d0aed34ce38e501830d2630911dbb08c76b99a007a1b21c379f5aa6",
+    "manifest_hash": "02ec836f6a2d1975e56bc9a0e3961aa86b5f0b4997208dda8e03e33fd7f3da6c",
     "calibration_status": "pending",
     "acceptance": "all_parameters_all_scopes"
   },
@@ -28,9 +28,9 @@
         "false": "Triplets where each item is distinct and supported by the source, and genuine three-step or three-part content."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Cut the padded items so only the distinct, supported ones remain.",
       "aggregate": "global"
@@ -52,9 +52,9 @@
         "false": "Genuinely parallel items, steps, options and lists that the source already had."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Only where the source was prose, restore it as connected sentences; never change the source's own list structure.",
       "aggregate": "global"
@@ -76,9 +76,9 @@
         "false": "Any text with fewer than three paragraphs, which cannot show a repeated template; similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Let each paragraph's shape follow its content: drop template openers or closers that repeat.",
       "aggregate": "global"
@@ -100,9 +100,9 @@
         "false": "Parallel instructions, enumerated steps, deliberate anaphora and repeated subject names that keep reference clear."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Vary or merge the repeated openings while keeping who does what clear.",
       "aggregate": "document_rate"
@@ -124,9 +124,9 @@
         "false": "Bold labels present in the original, definition lists and reference formats that require them."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Remove added bold lead-ins; keep any label the original had exactly as it was.",
       "aggregate": "worst_occurrence"
@@ -148,9 +148,9 @@
         "false": "Emphasis present in the original, titles, terms being defined, foreign words and warnings."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Remove added emphasis that the original did not have; keep the original's.",
       "aggregate": "document_rate"
@@ -172,9 +172,9 @@
         "false": "Headings from the original, which are protected; proper nouns; style guides that require Title Case."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Never edit an original heading; only report it. Remove headings the rewrite added.",
       "aggregate": "worst_occurrence"
@@ -196,9 +196,9 @@
         "false": "Formatting the original already had, and genres such as documentation or reports where it is conventional."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Remove only formatting that the rewrite introduced and the genre does not use.",
       "aggregate": "global"
@@ -220,11 +220,11 @@
         "false": "Technical senses (financial leverage, robust regression, test harness), proper names, explicitly allowed terms and a single context-justified use."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
-      "fix": "Replace the stock word with a plain word that keeps its meaning ('game-changer' -> 'made a big difference'), or drop a promotional adjective stacked on a factual description ('a seamless, robust way to load files' -> 'loads files'). Keep allowed and technical terms.",
+      "fix": "Replace the stock word with a plain word for the same property ('game-changer' -> 'made a big difference', 'a seamless, robust way' -> 'a simple, reliable way'). Keep allowed and technical terms.",
       "aggregate": "worst_occurrence"
     },
     {
@@ -251,9 +251,9 @@
         1,
         2
       ],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Swap needless formal words (utilize, facilitate, regarding) for plain ones; keep technical terms.",
       "aggregate": "global"
@@ -275,9 +275,9 @@
         "false": "Literal roles and functions ('the hall served as a hospital during the war'), technical usage and quotations."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Use is, are or has where the substitute only stands in for them.",
       "aggregate": "worst_occurrence"
@@ -299,9 +299,9 @@
         "false": "Trailing clauses that state a supported mechanism, consequence, condition or simultaneous action."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Cut the commentary clause, or turn a real consequence into its own plain statement.",
       "aggregate": "global"
@@ -323,9 +323,9 @@
         "false": "Balance, trade-offs and limitations present in the source, and genres such as reviews that weigh options."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Remove unsupported counterpoints; keep the source's own caveats and trade-offs.",
       "aggregate": "global"
@@ -347,9 +347,9 @@
         "false": "Specific, sourced discussion of problems and outlook."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Replace the formula with the specific challenge and outcome the source states; if it states none, keep the plain claim the formula carries. Never invent specifics.",
       "aggregate": "worst_occurrence"
@@ -371,9 +371,9 @@
         "false": "Real ordered steps, procedures, numbered arguments the source makes, and legal or academic enumerations."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Drop the ordinal scaffolding and connect the points by their actual relationship.",
       "aggregate": "document_rate"
@@ -395,9 +395,9 @@
         "false": "A transition that marks a real contrast, consequence or addition the reader needs, and formal registers that use them sparingly."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Delete the decorative transition or replace it with the exact relation (so, but, because).",
       "aggregate": "document_rate"
@@ -419,9 +419,9 @@
         "false": "Specific, dated or sourced statements about timing."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Cut the frame words ('now more than ever', 'of our time') and keep the claim they decorate, said plainly; add a specific time or reason only if the source gives one.",
       "aggregate": "worst_occurrence"
@@ -443,9 +443,9 @@
         "false": "Direct instructions to the reader, second-person documentation and messages that address the recipient."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Cut the scripted aside and start with the content.",
       "aggregate": "worst_occurrence"
@@ -467,9 +467,9 @@
         "false": "At least one real limitation, cost, complaint, doubt or negative detail appears; a neutral factual account; or the source itself is wholly positive."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Keep every limitation, cost and negative detail the source gives; drop cheerleading that hides them. Never invent a drawback.",
       "aggregate": "global"
@@ -477,25 +477,25 @@
     {
       "id": "generic_content",
       "group": "rhetoric",
-      "label": "subject-specific sentences",
-      "q": "Could most sentences in the text be moved into a text on a different topic and still make sense?",
+      "label": "no added generic content",
+      "q": "Is `text` more generic than `original`: does it replace a specific detail from `original` with a generic claim, or add a sentence that would fit a text on any topic?",
       "source": "Contextual editorial rubric 3.0; provisional policy, not validated calibration",
       "required": true,
       "kind": "jev",
       "levels": [],
       "score_q": "",
-      "threshold": 0.61,
+      "threshold": 0.7,
       "scope": "both",
       "criteria": {
-        "true": "Most sentences are generic claims ('it is important to consider many factors', 'this can improve outcomes') that carry no detail specific to this subject.",
-        "false": "Most sentences carry names, numbers, examples, events or details specific to this subject."
+        "true": "The rewrite is more generic than the original: a name, number, example, event or other subject-specific detail in `original` became a generic claim ('it offers many benefits', 'this can improve outcomes'), or the rewrite added a sentence that says nothing specific to this subject.",
+        "false": "Every sentence of the rewrite is at least as specific as the original passage it comes from. A generic original rewritten without adding generic sentences is acceptable; cutting or plainly restating generic wording is acceptable."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Cut sentences that say nothing about this subject, or replace them with the specific detail the source gives; never invent one.",
+      "fix": "Keep every name, number, example and specific detail the source gives; never turn one into a general claim or add a sentence that would fit any topic. Never invent a detail.",
       "aggregate": "global"
     },
     {
@@ -515,9 +515,9 @@
         "false": "A plain apology, thanks, greeting, sign-off or real request for a reply that the author makes as a speech act."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Remove the assistant wrapper; keep the author's real speech act as one short plain sentence.",
       "aggregate": "worst_occurrence"
@@ -539,9 +539,9 @@
         "false": "Text that is about AI, quotations, and an author's own disclosure of AI assistance."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Remove the AI self-reference and its disclaimer; keep any real limitation as a plain statement.",
       "aggregate": "worst_occurrence"
@@ -563,9 +563,9 @@
         "false": "Navigation in long documents, scope statements the reader needs and academic roadmaps where conventional."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Cut the announcement and state the point; keep any request or claim it carries.",
       "aggregate": "worst_occurrence"
@@ -587,9 +587,9 @@
         "false": "Necessary orientation, greetings in messages and a middle unit that need not repeat the opening."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Make the opening state its point plainly. Cut warm-up words, never a claim: an opening that asserts something ('X is one of the most pressing problems') stays, restated plainly. Keep a greeting if the genre uses one.",
       "aggregate": "global"
@@ -611,9 +611,9 @@
         "false": "Endings that summarize a long document usefully, state next steps, sign off in a message, or carry a sourced conclusion."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "End on the last substantive point or the real next step. A closing that makes a claim, recommendation or request stays, restated plainly.",
       "aggregate": "global"
@@ -635,9 +635,9 @@
         "false": "A conclusion section of a long document, an abstract, and summaries the reader needs."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Delete the recap sentence; keep any new information it carried.",
       "aggregate": "worst_occurrence"
@@ -659,9 +659,9 @@
         "false": "Paragraph endings that add a consequence, conclusion or transition the reader needs."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Cut the restating final sentence.",
       "aggregate": "global"
@@ -683,11 +683,11 @@
         "false": "Documented comparisons, measured results and attributed opinions from the source."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
-      "fix": "Drop promotional adjectives stacked on a factual description; keep an evaluation that is the point (a verdict, recommendation, ranking or comparison), said plainly ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays).",
+      "fix": "Restate stacked promotional adjectives as one plain word for the same property, or drop them when nothing else in the text relies on them; keep an evaluation that is the point (a verdict, recommendation, ranking or comparison), said plainly ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays).",
       "aggregate": "global"
     },
     {
@@ -707,11 +707,11 @@
         "false": "Genuine enthusiasm, anger or reassurance from the source, and registers such as marketing where the source is upbeat."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
-      "fix": "Return to the source's own tone; drop added cheerleading.",
+      "fix": "Return to the source's own tone; drop added cheerleading. A cheerful phrase that says nothing more is needed ('and you're good to go') is a claim: say it plainly ('no other setup is needed').",
       "aggregate": "global"
     },
     {
@@ -731,9 +731,9 @@
         "false": "A coherent register appropriate to the genre and any author sample. An authorship guess is not a valid judgment."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:297dea023218",
+      "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
       "fix": "Make the register consistent with the source; do not invent personality.",
       "aggregate": "global"
@@ -755,7 +755,7 @@
         "false": "A substantive assertion is omitted, invented, contradicted, reassigned or changed in scope, attribution, certainty or conditions. Brevity and word overlap do not prove preservation."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.1",
+      "rubric_version": "3.2",
       "calibration_status": "pending",
       "floor_origin": "semantic_audit_floor",
       "calibration_context": {},

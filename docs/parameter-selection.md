@@ -84,7 +84,7 @@ Twelve research-based candidate questions were scored on 743 human and 715 older
 
 ## Floors
 
-`corpus_floors.py` derives one floor per judged parameter from the rubric-3.1 scores of 7,152 human and 609 AI texts (`proxy_floors.json`, bound to the rubric hash; `make_battery.py` ignores it if the rubric changes). Each floor is the 2nd percentile of the parameter's human scores on half A of the corpus (split by content hash), kept within **0.30–0.70**, TypeSafe's documented Noul thresholds: no floor demands P(defect) ≤ 0.30 or less, and none passes a defect the judge rates ≥ 0.70. The numbers below are measured on half B, which did not choose them. `faithful` is not scored by the corpus and uses 0.70; the per-passage meaning audit keeps its measured 0.55.
+`corpus_floors.py` derives one floor per judged parameter from the rubric-3.1 scores of 7,152 human and 609 AI texts (`proxy_floors.json`; each floor carries its parameter's definition hash, and `make_battery.py` drops a floor whose parameter's question changed). Each floor is the 2nd percentile of the parameter's human scores on half A of the corpus (split by content hash), kept within **0.30–0.70**, TypeSafe's documented Noul thresholds: no floor demands P(defect) ≤ 0.30 or less, and none passes a defect the judge rates ≥ 0.70. The numbers below are measured on half B, which did not choose them. `faithful` is not scored by the corpus and uses 0.70; the per-passage meaning audit keeps its measured 0.55.
 
 **Held-out result:** 62.7% of human passages pass all 30 judged parameters (rubric 3.0 at 0.80: 0%), against 20.0% of older-model AI outputs. 15.8% of Beemo's expert edits pass, slightly below the AI originals; that has not been investigated.
 
@@ -136,6 +136,27 @@ After rubric 3.1, five held-out texts still failed. A writer loop that records e
 | Meaning rules treated every dropped evaluation as an omission, so promotional adjectives on a factual description ("a seamless, robust way to load files") could not be removed without failing. | Config docs `preserved_0` 0.18–0.33. | Allowance for promotional adjectives on a factual description; a verdict, recommendation, ranking or comparison that is the point must stay. `document_scope` shares the allowance. |
 
 Still open after this round: the config docs' first passage scores 0.35–0.49 for edits that also turn "**ensure** fast reads" into "for fast reads", which loses a guarantee and is genuinely borderline. Several long-memo tries make real errors that the audit correctly rejects: changing "pivotal" to "strong", narrowing "any questions" to "questions about Q3", and inventing a new closing line.
+
+## Third diagnosis round: config docs and long memo (rubric 3.2)
+
+Once the run records showed which runs were valid, two held-out texts still failed with working writers. Every cause below was reproduced live before it was fixed.
+
+| Cause | Evidence | Fix |
+|---|---|---|
+| `positive_skew` judged one unit alone, and the config docs caveat sits in another unit. | The description unit cannot pass without an invented drawback: 0.27–0.35 alone, 0.89 with its document. | `positive_skew` sees the unit's document and the source. |
+| `generic_content` asked whether the text is generic, so a faithful rewrite of a generic source could not pass. | Faithful rewrites of the config docs description scored 0.37–0.46 (floor 0.61), and 0.47–0.52 for the whole document. Climate's last failure was the same. | Source-relative (project owner's decision, 2026-12-01): the defect is a rewrite more generic than its source. Probe: faithful rewrites 0.78–0.99, more generic ones 0.03–0.06. Floor 0.70, as it has no corpus evidence. |
+| The writers' `stock` fix line gave "a seamless, robust way to load files" -> "loads files" as its example. Next to a sentence about ease of use, the judge reads those adjectives as claims. | Dropping them scored 0.25–0.35 in the unit, 0.73 for the sentence alone; "a simple, reliable way" scored 0.67–0.73 and passes the style floors. 9 of 10 audited tries in a live round failed this passage. | Fix lines restate the property in a plain word; dropping is only for when nothing else relies on it. |
+| "Simply call X and you're good to go!" -> "Call X." loses "nothing else is needed". | 0.43–0.53; "Call X; no other setup is needed." 0.64–0.68, passing every style floor. | The `pep` fix line says to state such a phrase plainly. |
+| The whole-document audit re-asked every passage question already settled per unit, and answered noisier. | Long memo: the unit audit accepted the sign-off unit 3 of 3 times. In the 41-question document audit the same passage scored 0.26–0.46, and "Best, Dana", kept verbatim, 0.50. The document-only questions scored 0.91–0.96. | When every unit passed its own full audit, the document audit asks only `document_*` and `citation_*`. |
+| Style questions compared a text with protected spans blanked out against the raw original. | The unchanged config docs input scored `generic_content` 0.13: the judge saw `ConfigLoader` "removed". | The original and the document get the same view as the text. This also affects the five formatting questions. |
+| One reading just under the audit floor rejected a correct edit, and the rejected text then counted as tried. | The long memo's sign-off rewrite failed `condition_0` at 0.53 with its condition intact; 42 later tries returned the same text as duplicates. | Audit rejections resting only on answers within 0.05 of the floor get the style re-check (median of three on a split). In the next loop this rescued 4 correct edits. |
+| The unit-level names check rejected dropping "Q3" from the memo's sign-off, although the plan above it names Q3. | 10 of 20 sign-off tries were stopped by the content gates. | A unit may drop a name the rest of the document keeps; the assembled document is still checked against the whole source. |
+| The final document check had no near-floor re-check. | `paragraph_uniformity` is first seen there (a unit is one paragraph). Config docs failed at 0.66, then read 0.74, 0.73 and 0.69 against 0.70. | Near-floor readings of the final document are re-checked too. |
+| Repeated replies were never reported back to the writers. | 61 of 82 replies were duplicates in a memo loop. | A duplicate is added to the prompt's "recent attempts" list: 50 of 78 in the next loop. Still the main waste. |
+
+Floors are now bound per parameter (`battery.param_hash`), so changing `generic_content` kept every other corpus floor.
+
+Live loops after these fixes (OpenCode Go, 5 copies of `deepseek-v4.1-flash`): config docs passed final verification in 1 of 2 four-round loops; the other failed on the final `paragraph_uniformity` reading this re-check now covers. The long memo reached a unit candidate passing all 31; its near-floor re-check then failed `participle` at 0.63–0.67.
 
 ## Limits
 

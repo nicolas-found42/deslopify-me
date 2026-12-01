@@ -522,6 +522,10 @@ class Source:
     structure: dict = field(default_factory=dict)
     words: int = 0
     profile: str = 'general'
+    # Names the rest of the document still carries. A unit may drop one of these: "Q3" in a memo's sign-off when the plan
+    # above it names Q3. The assembled document is checked against the whole source before it is returned, so a name
+    # every unit drops is still caught.
+    elsewhere: frozenset = frozenset()
 
     @classmethod
     def of(cls, text: str, profile: str = 'general') -> "Source":
@@ -626,7 +630,7 @@ def check(text: str, src: Source) -> list[str]:
     extra = [s for s in dict.fromkeys(got) if s not in src.spans]
     if extra:
         problems.append("code or links that are not in the original: " + ", ".join(s[:40] for s in extra[:3]))
-    lost_names = sorted(x for x in src.names if not re.search(r"\b" + re.escape(x) + r"\b", text))
+    lost_names = sorted(x for x in src.names - src.elsewhere if not re.search(r"\b" + re.escape(x) + r"\b", text))
     if lost_names:
         problems.append("names missing from the original: " + ", ".join(lost_names[:5]) + ". Keep every name")
     original_words = {w.casefold() for w in re.findall(r"[A-Za-z][A-Za-z0-9_']*", src.text)}

@@ -248,7 +248,7 @@ def test_every_parameter_is_rechecked_on_the_whole_multisection_document():
         async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
             self.contexts.append((text, original, context, stage))
             scores, cost = await self.score(text, shuffle_seed)
-            if stage == 'final_verification':
+            if stage in ('final_verification', 'final_recheck'):  # a real document-level defect reads low on every re-check
                 scores['paragraph_uniformity'] = engine.BY_ID['paragraph_uniformity'].threshold - .01  # cross-unit templating is not visible to a unit-only check
             return scores, cost
 
@@ -456,3 +456,80 @@ def test_writer_guidance_cuts_hype_but_keeps_verdicts_rankings_and_claims():
     assert 'keep an evaluation that is the point' in engine.BY_ID['puffery'].fix
     assert 'keep the claim' in engine.BY_ID['urgency_frame'].fix
     assert 'never a claim' in engine.BY_ID['throat'].fix
+
+
+class NoisyDocumentAudit(Scorer):
+    """Unit audits pass; over the whole document the passage questions answer low, as Jev did on the long memo."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def audit(self, original, text, scope='full'):
+        self.calls.append((scope, '\n\n' in original))
+        _, questions = preservation.audit_request(original, text, scope)
+        whole = '\n\n' in original
+        p = {k: (.3 if whole and k.startswith('preserved_') else .95) for k in questions}
+        return preservation.Audit(p, tuple(questions)), 0
+
+
+def test_a_document_whose_units_passed_their_audits_is_audited_only_across_units():
+    source = 'We leverage robust methods to study the sample.\n\nWe leverage robust tools to measure it.\n'
+    st = RunState(cfg={}, source_text=source)
+    scorer = NoisyDocumentAudit()
+    cfg = engine.Config(profile='academic', k=1, max_iters=2, repair=False, tolerance=0, polish=0, contrast_share=0, unit_words=8)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert st.n_units == 2
+    document_audits = [scope for scope, whole in scorer.calls if whole]
+    assert document_audits and set(document_audits) == {'document'}
+    # Long memo: one unit improved, the other stuck. The improvement is kept instead of the whole text reverting.
+    assert 'Original retained' not in st.outcome and st.text.startswith('We use reliable methods'), st.outcome
+
+
+def test_one_noisy_near_floor_reading_of_the_final_document_does_not_fail_it():
+    class NoisyFinal(Scorer):
+        readings = []
+
+        async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
+            scores, cost = await self.score(text, shuffle_seed)
+            if stage in ('final_verification', 'final_recheck'):
+                floor = engine.BY_ID['paragraph_uniformity'].threshold
+                scores['paragraph_uniformity'] = floor - .04 if stage == 'final_verification' else floor + .03
+                self.readings.append(scores['paragraph_uniformity'])
+            return scores, cost
+
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source)
+    scorer = NoisyFinal()
+    cfg = engine.Config(profile='academic', k=1, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=0)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert len(scorer.readings) == 3  # a split goes to the median of three
+    assert st.success, st.outcome
+
+
+class OneNoisyAudit(Scorer):
+    """The first audit of an edit reads one answer just under the floor; repeats read it clearly above."""
+
+    def __init__(self, first=.53):
+        super().__init__()
+        self.first, self.seen = first, {}
+
+    async def audit(self, original, text):
+        self.audit_calls += 1
+        _, questions = preservation.audit_request(original, text)
+        n = self.seen[text] = self.seen.get(text, 0) + 1
+        p = dict.fromkeys(questions, .95)
+        if original != text and n == 1:
+            p[next(iter(questions))] = self.first
+        return preservation.Audit(p, tuple(questions)), 0
+
+
+def test_a_near_floor_audit_rejection_is_rechecked_before_it_bans_the_edit():
+    result, st, scorer = run('We leverage robust methods to study the sample.\n', 'We use reliable methods to study the sample.\n', OneNoisyAudit())
+    assert st.success and result.startswith('We use reliable')
+    assert scorer.seen['We use reliable methods to study the sample.\n'] >= 3  # first reading, a split, the median of three
+
+
+def test_a_clear_audit_rejection_is_not_rechecked():
+    result, st, scorer = run('We leverage robust methods to study the sample.\n', 'We use reliable methods to study the sample.\n', OneNoisyAudit(first=.2))
+    assert not st.success and scorer.seen['We use reliable methods to study the sample.\n'] == 1
