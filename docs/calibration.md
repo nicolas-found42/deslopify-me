@@ -11,6 +11,63 @@ A failed experiment never makes a requirement advisory, removes it, or silently
 lowers its floor. It produces an unresolved result and evidence for improving the
 rubric or collecting more labels.
 
+## How much data a 56-gate conjunction needs
+
+```bash
+uv run python calibration.py plan
+```
+
+With 56 independent mandatory gates, a clean passage passes all of them with
+probability (1 − FPR)^56. To let 90% of clean passages through, each parameter's
+false-positive rate must stay under **0.19%** (Šidák: 1 − 0.90^(1/56)). At 1% per
+parameter only 57% of clean passages pass; at 2%, 32%. Showing a 0.19% rate with
+95% confidence takes about **1,600 clean passages with zero failures** (about
+4,100 at the Bonferroni level the promotion check uses). Documents split into
+several units compound further. `plan --target-pass`, `--confidence` and
+`--parameters` explore other settings.
+
+These numbers are why floors stay provisional and why the engine re-checks
+near-floor readings rather than trusting one: a single noisy reading on any of
+56 gates would otherwise reject most clean text.
+
+## Collecting passages
+
+```bash
+uv run python calibration.py template --out cases.jsonl --per-genre 40
+```
+
+writes a case manifest skeleton across 12 genres (email, memo, documentation,
+support reply, formal notice, essay, academic abstract and methods, marketing
+copy, personal note, meeting summary, news-style report), one document family per
+passage, families split 60/20/20 into development, calibration and frozen test.
+Paste a real 150–250-word human passage for each case, run the editor on it, put
+the run directory in `run_dir`, then continue with `calibration.py prepare` below.
+
+## Comparing question framings
+
+```bash
+uv run python calibration.py compare-framing labeled.jsonl --out framing.json
+```
+
+scores every labelled record twice, once with rubric 3.0's affirmative
+"is this defect present?" questions (score 1 − P(defect)) and once with the
+inverted "is the text free of it?" questions, and counts false acceptance and
+false rejection per parameter and framing. It makes live Jev calls
+(OPENROUTER_API_KEY) and never changes a floor or the production framing.
+
+On the 16-record synthetic fixture (`--diagnostic`; synthetic labels, about 88
+words per record, December 2026, $0.02), at the 0.80 floor:
+
+| framing | false accept | false reject |
+|---|---|---|
+| defect (production) | 2 / 10 | 72 / 870 (8.3%) |
+| clean | 1 / 10 | 95 / 870 (10.9%) |
+
+That is weak evidence: synthetic labels, short texts and only ten defective
+labels. It does show the scale of the problem: per-parameter false rejection near
+8% is about forty times the 0.19% budget above. It also found one rubric defect,
+`paragraph_uniformity` flagging single-paragraph texts, now exempted in its criteria.
+
 ## The offline workflow
 
 The calibration commands make no API requests. They consume scores already saved

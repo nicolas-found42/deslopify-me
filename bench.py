@@ -11,6 +11,7 @@ not just the loop grading itself:
     zsh -c 'uv run python bench.py'                            # corpus pairs (sloppy side) + held-out texts
     zsh -c 'uv run python bench.py --set heldout --tag run2'   # one set
     zsh -c 'uv run python bench.py --writers meta-llama/llama-3.1-8b-instruct --tag llama'
+    zsh -c 'uv run python bench.py --set heldout --writers ollama:gpt-oss:20b,ollama:deepseek-v4.1-flash'
 Results: bench/<timestamp>-<tag>/{summary.md,results.json,<id>/report.md}. The key is OPENROUTER_API_KEY and is never printed.
 """
 from __future__ import annotations
@@ -29,6 +30,7 @@ import battery
 import corpus
 import engine
 import labkit
+import providers
 import spec
 import units
 from labkit import Lab, mean
@@ -149,7 +151,10 @@ async def main(args: argparse.Namespace) -> int:
     sem = asyncio.Semaphore(args.parallel)
     async with engine.JevScorer(key, cfg.jev_model) as scorer:
         system = args.system_file.read_text() if args.system_file else None
-        gens = {m: engine.ChatGenerator(key, m, system=system) for m in writers}
+        # `provider:model` writers (ollama:gpt-oss:20b) use their provider's endpoint, key and billing; bare ids are OpenRouter.
+        members = {m.spec: m for m in providers.resolve_members(writers)}
+        gens = {spec_: engine.make_generator(member, providers.PROVIDERS[member.provider].key() or "", system)
+                for spec_, member in members.items()}
         rows = await asyncio.gather(*(run_one(i, cfg, scorer, gens, out_dir, sem) for i in items))
     qs, meta_q = holdout_questions()
     async with Lab() as lab:
