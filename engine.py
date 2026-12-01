@@ -170,6 +170,24 @@ class Generator(Protocol):
 JEV_KINDS = ("jev", "score", "hybrid")  # hybrid counts locate candidate defects; Jev judges their context
 OCCURRENCE_CAP = 6  # located candidates per parameter per unit that get their own question; the parameter's question covers the rest
 FRAGILE_MARGIN = 0.05  # a passing score this close to its floor is fragile (writer warning) and gets re-checked before acceptance
+RECHECK_BAND = 0.05  # a score this close to its floor, on either side, is re-asked before it decides anything
+LOW_CONFIDENCE = 0.5  # a Score answer below this confidence is re-asked whatever its value
+
+
+def recheck_merge(observations: list[float], floor: float) -> tuple[float, bool]:
+    """Combine repeat readings of one near-floor parameter: (value, needs_another_reading).
+
+    Two readings that agree on pass/fail settle it at the lower one. Two that disagree need a
+    third, and the median of three decides. A reading is never retried until it is lucky.
+    """
+    if len(observations) == 1:
+        return observations[0], True
+    if len(observations) == 2:
+        a, b = observations
+        if (a >= floor) == (b >= floor):
+            return min(a, b), False
+        return min(a, b), True
+    return sorted(observations[:3])[1], False
 FRAMINGS = ("defect", "clean")
 
 
@@ -1117,6 +1135,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         src = spec.Source.of(u.text, cfg.profile)
         islands.append(Island(f"u{i}", f"part {n + 1}" if len(live) > 1 else "", src, Archive(bar, cfg.archive_size, src.text)))
     owner = {isl.key: parts[int(isl.key[1:])] for isl in islands}
+    low_confidence: dict[str, set[str]] = {}  # candidate hash -> Score parameters answered with low confidence
     semantic_proofs = {(text_hash(text), text_hash(text))}  # byte identity cannot introduce semantic changes
     st.set(n_units=len(parts), n_frozen=len(parts) - len(live))
 
@@ -1148,6 +1167,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     'pending_context_mismatch' if BY_ID[pid].calibration_status == 'validated' else BY_ID[pid].calibration_status)})
                     for pid, record in records.items()}
                 sc = {pid: r.score for pid, r in records.items()}
+                low_confidence[text_hash(t)] = {pid for pid, r in records.items()
+                                                if r.confidence is not None and r.confidence < LOW_CONFIDENCE}
                 st.event('score_evidence', stage=stage, candidate_hash=text_hash(t), policy_hash=active_policy_hash,
                          records={pid: r.to_dict() for pid, r in records.items()})
             elif callable(contextual):
@@ -1173,6 +1194,34 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                              shuffle_seed=shuffle_seed, allow=cfg.allow | isl.source.allow)
         sc["faithful"] = 1.0 if t == starts[isl.key] else (faith if faith is not None else await jev_faithful(isl.source.text, t))
         return validate_scores(sc, BY_ID)
+
+    def uncertain(t: str, scores: dict[str, float], pids=None) -> list[str]:
+        """Judged parameters within RECHECK_BAND of their floor, or answered with low confidence."""
+        shaky = low_confidence.get(text_hash(t), set())
+        return [pid for pid in (pids if pids is not None else scores) if pid != 'faithful' and BY_ID[pid].kind in JEV_KINDS
+                and (abs(scores[pid] - bar(pid)) < RECHECK_BAND or pid in shaky)]
+
+    async def recheck(isl: "Island", t: str, scores: dict[str, float], pids: list[str], stage: str) -> dict[str, float]:
+        """Re-ask near-floor parameters: agreeing readings settle at the lower one, a split gets a median of three."""
+        merged = dict(scores)
+        readings = {pid: [scores[pid]] for pid in pids}
+        open_ = list(pids)
+        seed = st.iteration * 7 + 1
+        while open_:
+            again = await full_score(isl, t, shuffle_seed=seed, faith=scores['faithful'], stage=stage)
+            seed += 1
+            st.count('rechecks')
+            still = []
+            for pid in open_:
+                readings[pid].append(again[pid])
+                merged[pid], more = recheck_merge(readings[pid], bar(pid))
+                if more:
+                    still.append(pid)
+            open_ = still
+        st.event('recheck', stage=stage, candidate_hash=text_hash(t), unit=isl.key,
+                 readings={pid: [round(x, 4) for x in r] for pid, r in readings.items()},
+                 merged={pid: round(merged[pid], 4) for pid in pids})
+        return merged
 
     async def semantic_audit(original: str, candidate: str, *, stage: str, unit: str = '') -> preservation.Audit:
         async with jev_sem:
@@ -1306,27 +1355,31 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         return sorted(failing, key=lambda pid: -(bar(pid) - entry.scores[pid]) * fx.get(pid, 0.5))[:k]
 
     async def settle(isl: Island) -> None:
-        """One repeatability observation per candidate, followed by zero-tolerance acceptance.
+        """Re-check near-floor parameters of a passing best, followed by zero-tolerance acceptance.
 
-        This is not an independent judge. The assembled document still needs final verification.
-        A failed candidate is never retried until lucky; its lower scores remain authoritative.
+        Only parameters within RECHECK_BAND of their floor (or answered with low confidence) are re-asked:
+        agreeing readings settle at the lower one, a split is decided by the median of three. This is not an
+        independent judge, and the assembled document still needs its strict final verification.
         """
         name = isl.name + ": " if isl.name else ""
         while True:
             b = isl.archive.best
             if not passes(b.scores, bar) or b.text in isl.confirmed:
                 break
-            st.set(phase=f"{name}checking evaluator repeatability")
-            st.log(f"{name}all mandatory floors pass; checking a fresh repeat for stability", "cyan")
-            again = await full_score(isl, b.text, shuffle_seed=st.iteration + 1, stage='repeatability')
-            merged = {pid: min(b.scores[pid], again[pid]) for pid in b.scores}
+            band = uncertain(b.text, b.scores)
             isl.confirmed.add(b.text)
+            if not band:
+                st.log(f"{name}all mandatory floors pass with margin; document verification remains", "green")
+                continue
+            st.set(phase=f"{name}re-checking {len(band)} near-floor parameters")
+            st.log(f"{name}all mandatory floors pass; re-checking {len(band)} within {RECHECK_BAND:.2f} of their floor", "cyan")
+            merged = await recheck(isl, b.text, b.scores, band, stage='repeatability')
             isl.archive.rescore(b.text, merged)
             lo = sorted(((s, pid) for pid, s in req(merged, bar).items() if s < bar(pid)), key=lambda x: x[0])
             if lo:
-                st.log(f"{name}repeatability failed on {len(lo)}: {', '.join(BY_ID[p].label for _, p in lo[:3])}", "yellow")
+                st.log(f"{name}re-check failed on {len(lo)}: {', '.join(BY_ID[p].label for _, p in lo[:3])}", "yellow")
             else:
-                st.log(f"{name}all floors hold across both observations; document verification remains", "green")
+                st.log(f"{name}all floors hold after the re-check; document verification remains", "green")
         b = isl.archive.best
         if b.text in isl.confirmed and passes(b.scores, bar):
             untouched = b.text == starts[isl.key]
@@ -1335,7 +1388,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             polishing_target = cfg.target_grade is not None and grade_of(b.scores) >= cfg.target_grade
             if untouched or cfg.polish == 0 or polishing_target or isl.stagnant >= cfg.polish:
                 isl.done, isl.passed = True, True
-                isl.why = f"all {len(BY_ID)} mandatory floors hold in two observations" + (" (the text was already acceptable)" if untouched else "")
+                isl.why = f"all {len(BY_ID)} mandatory floors hold after the near-floor re-check" + (" (the text was already acceptable)" if untouched else "")
         else:
             isl.passing = False
 
@@ -1592,6 +1645,10 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     return
                 c.status = "scoring"
                 sc = await full_score(isl, new, faith=faith)
+                failing_now = [pid for pid, v in req(sc, bar).items() if v < bar(pid)]
+                if failing_now and len(uncertain(new, sc, failing_now)) == len(failing_now):
+                    # Every remaining failure is within the band: a noisy reading must not block an otherwise passing try.
+                    sc = await recheck(isl, new, sc, failing_now, stage='search_recheck')
                 c.scores, c.mean = sc, mean(sc)
                 c.n_fail = sum(s < bar(pid) for pid, s in req(sc, bar).items())
                 c.status = "scored"

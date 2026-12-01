@@ -28,6 +28,14 @@ Located candidates are possible defects, not verdicts. A match with a technical 
 
 For each failing parameter the writer prompt lists the score, the label, the defect and the parameter's `fix` line. Parameters passing by less than `FRAGILE_MARGIN = 0.05` are listed as fragile ("do not introduce: …"). Located candidates are listed with exact offsets, capped like the questions.
 
+## Near-floor re-check
+
+A reading within `RECHECK_BAND = 0.05` of its floor, on either side, or a Score answer with confidence below `LOW_CONFIDENCE = 0.5`, is not trusted alone. The engine asks again (with the question order shuffled): two readings on the same side of the floor settle at the lower one; a split gets a third reading and the median of three decides (`recheck_merge` in `engine.py`).
+
+- **Before acceptance**, every near-floor parameter of a passing best is re-checked. Parameters with more margin are not re-asked.
+- **During the search**, a try whose remaining failures are *all* inside the band has those failures re-checked, so one noisy reading cannot block an otherwise passing try. Tries with any clear failure are not re-checked.
+- The final verification of the assembled document stays strict: one fresh complete assessment, no re-check.
+
 ## Changes from rubric 2.0
 
 - **Merged twins.** `lex_stock` + `stock` → `stock` (located by the stock lexicon). `negpar_rx` + `negpar` → `negpar` (located by the contrast pattern). `lex_phrase` is retired: its pattern was split into locators for `chatbot`, `meta`, `section_summary`, `cliche`, `urgency_frame` and `reader_address`.

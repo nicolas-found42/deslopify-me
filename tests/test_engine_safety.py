@@ -218,7 +218,8 @@ def test_repeat_fidelity_failure_cannot_be_reclassified_as_confirmed():
     output, st, _ = run(source, 'We use reliable methods to study the sample.', Unstable())
     assert output == source
     assert not st.success
-    assert any('repeatability failed' in msg for _, msg, _ in st.logq)
+    # faithful is far from the band at search time, so the strict final verification is what re-asks it
+    assert st.outcome_code == 'FAIL' and not st.final_validation['attempted_validation']['passed']
 
 
 def test_failed_final_semantics_returns_original_with_correct_returned_hash():
@@ -358,3 +359,81 @@ def test_writer_sees_label_defect_and_fix_for_failing_and_fragile_parameters():
     assert f"{p.label}: {p.criteria['true']} Fix: {p.fix}" in prompt
     assert 'FRAGILE' in prompt and engine.BY_ID['cliche'].label in prompt
     assert engine.RUBRIC_CONTEXT not in prompt  # the scoring preamble is not repeated to writers
+
+
+class NearFloor(Scorer):
+    """Scores one parameter near its floor; readings follow the given sequence."""
+
+    def __init__(self, pid, readings, **kw):
+        super().__init__(**kw)
+        self.pid, self.readings, self.calls = pid, list(readings), 0
+
+    async def score(self, text, shuffle_seed=None):
+        scores, cost = await super().score(text, shuffle_seed)
+        if 'leverage' not in text:
+            scores[self.pid] = self.readings[min(self.calls, len(self.readings) - 1)]
+            self.calls += 1
+        return scores, cost
+
+
+def test_recheck_merge_agrees_at_the_lower_reading_and_splits_go_to_the_median_of_three():
+    assert engine.recheck_merge([.82], .8) == (.82, True)
+    assert engine.recheck_merge([.82, .84], .8) == (.82, False)
+    assert engine.recheck_merge([.78, .76], .8) == (.76, False)
+    assert engine.recheck_merge([.82, .78], .8)[1] is True
+    assert engine.recheck_merge([.82, .78, .81], .8) == (.81, False)
+    assert engine.recheck_merge([.82, .78, .70], .8) == (.78, False)
+
+
+def test_a_lucky_near_floor_reading_does_not_pass_when_two_of_three_fail():
+    source = 'We leverage robust methods to study the sample.'
+    scorer = NearFloor('puffery', [.82, .78, .77])
+    output, st, _ = run(source, 'We use reliable methods to study the sample.', scorer)
+    assert not st.success  # the improved text may be returned, but never as a pass
+    assert any('re-check failed on 1' in msg for _, msg, _ in st.logq)
+    assert st.funnel['rechecks'] >= 2
+
+
+def test_a_noisy_near_floor_failure_does_not_block_a_passing_try():
+    source = 'We leverage robust methods to study the sample.\n'
+    rewrite = 'We use reliable methods to study the sample.\n'
+    scorer = NearFloor('puffery', [.78, .83, .84])
+    output, st, _ = run(source, rewrite, scorer)
+    assert output == rewrite and st.success
+    assert st.funnel['rechecks'] >= 2
+
+
+def test_parameters_with_margin_are_not_re_asked():
+    source = 'We leverage robust methods to study the sample.\n'
+    rewrite = 'We use reliable methods to study the sample.\n'
+    scorer = Scorer()
+    output, st, _ = run(source, rewrite, scorer)
+    assert st.success and st.funnel.get('rechecks', 0) == 0
+
+
+def test_low_confidence_score_answer_is_re_asked_even_far_from_its_floor():
+    from evaluation import answer_record
+
+    class Detailed(Scorer):
+        async def score_detailed(self, text, *, original, profile, allow, context, stage, shuffle_seed):
+            scores, _ = await self.score(text, shuffle_seed)
+            records = {}
+            for pid, value in scores.items():
+                p = engine.BY_ID[pid]
+                if p.kind == 'score':
+                    levels = len(p.levels)
+                    probs = {str(i): 0.0 for i in range(levels)}
+                    probs[str(levels - 1)] = 1.0
+                    raw = {'type': 'score', 'score': float(levels - 1), 'confidence': .3, 'probabilities': probs,
+                           'legend': {str(i): level for i, level in enumerate(p.levels)}}
+                    records[pid] = answer_record(pid, raw, kind='score', levels=p.levels, acceptable_levels=p.acceptable_levels,
+                                                 candidate=text, original=original)
+                else:
+                    records[pid] = answer_record(pid, {'type': 'noul', 'noul': value}, kind=p.kind, candidate=text, original=original)
+            return records, 0
+
+    source = 'We leverage robust methods to study the sample.\n'
+    rewrite = 'We use reliable methods to study the sample.\n'
+    output, st, _ = run(source, rewrite, Detailed())
+    assert st.success
+    assert st.funnel['rechecks'] >= 1  # plain was answered with confidence .3

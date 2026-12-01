@@ -11,7 +11,7 @@ For the exact returned document, all of the following must hold:
 - Every parameter meets its own floor. No profile exemptions and no runtime global threshold override apply.
 - Exact preservation checks pass, including protected content and numeric occurrences.
 - Every source passage is preserved, every candidate passage is supported, and every required semantic subcheck clears its floor.
-- Required repeatability checks have completed. They are recorded as repeats, not independent votes.
+- Near-floor re-checks have completed. Every judged parameter within 0.05 of its floor, and every Score answered with confidence below 0.5, is asked again; two readings that agree settle at the lower one, and a split is decided by the median of three. They are recorded as repeats, not independent votes, and a reading is never retried until it is favorable.
 - The complete assembled document passes its final assessment, with evidence bound to the returned text hash and versioned configuration.
 
 A missing or malformed response is incomplete evidence, not zero-cost approval. A known failed requirement is failure. Either state prevents PASS. `NO_EDITABLE_CONTENT` records an unchanged document that contained no editable prose; it does not claim 56 measured passes.
