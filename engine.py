@@ -227,10 +227,18 @@ JEV_KINDS = ("jev", "score", "hybrid")  # hybrid counts locate candidate defects
 # when it shares the state with standalone style questions, Jev partly judges the original instead of the text
 # (same rewrite: throat 0.37-0.48 with the original present, 0.96-0.97 without; docs/parameter-selection.md).
 SOURCE_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse", "generic_content", "positive_skew"))
+# Formatting questions compare markup, so they see the text and the original with headings and emphasis markers kept
+# (spec.format_view). The analysis view blanks markup, and with the original blanked as well the unchanged bullets source
+# failed bold_leadin (0.38): the judge saw the bold labels flagged but no bold in either text.
+FORMAT_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse"))
 # Properties of the whole document, not of one unit: a caveat in another unit makes a wholly positive description balanced
 # (config docs description unit: positive_skew 0.27-0.35 alone, 0.89 with the document; docs/parameter-selection.md).
 # paragraph_uniformity: a unit is one paragraph, so alone it read 0.99 while the document read 0.71-0.73; with the document 0.73-0.78.
-DOCUMENT_CONTEXT = frozenset(("positive_skew", "paragraph_uniformity"))
+# (positive_skew needed it while it was absolute; since rubric 3.3 it compares the unit with its source.)
+DOCUMENT_CONTEXT = frozenset(("paragraph_uniformity",))
+# Questions that must see markup: the formatting ones, and paragraph_uniformity, which read three bullets as three templated
+# paragraphs with the list markers blanked (0.31-0.35; 0.52-0.60 with markup).
+MARKUP_VISIBLE = FORMAT_RELATIVE | {"paragraph_uniformity"}
 OCCURRENCE_CAP = 6  # located candidates per parameter per unit that get their own question; the parameter's question covers the rest
 FRAGILE_MARGIN = 0.05  # a passing score this close to its floor is fragile (writer warning) and gets re-checked before acceptance
 RECHECK_BAND = 0.05  # a score this close to its floor, on either side, is re-asked before it decides anything
@@ -460,19 +468,23 @@ class JevScorer:
                               'false': 'This occurrence is an actual instance of the defect.'})
         # Standalone style questions never see the original; source-relative ones need it; whole-document ones also see the
         # document the unit belongs to (its other units at their current text).
+        # One request per kind of state a question needs: the original (SOURCE_RELATIVE), the unit's document (DOCUMENT_CONTEXT)
+        # and markup (MARKUP_VISIBLE). Every text in a request gets the same view: a raw original next to a masked text reads as
+        # names and code removed (unchanged config docs input: generic_content 0.13), and markup is visible only where it is judged.
         pid_of = lambda k: occurrences[k][0] if k in occurrences else k  # noqa: E731
-        whole = {k: q for k, q in questions.items() if pid_of(k) in DOCUMENT_CONTEXT and document}
-        relative = {k: q for k, q in questions.items() if pid_of(k) in SOURCE_RELATIVE and k not in whole}
-        standalone = {k: q for k, q in questions.items() if k not in relative and k not in whole}
-        # The original and the document get the same view as `text` (protected spans blanked): a raw original next to a masked
-        # text reads as names and code removed (unchanged config docs input: generic_content 0.13 raw, see test_jev_adapter).
-        source_view = _analysis_view(original, profile)
-        responses = await self._batches(state, standalone)
-        if relative:
-            responses += await self._batches({**state, 'original': source_view}, relative)
-        if whole:
-            responses += await self._batches({**state, 'original': source_view,
-                                              'context': {**ctx, 'document': _analysis_view(document, profile)}}, whole)
+        groups: dict[tuple[bool, bool, bool], dict] = {}
+        for k, q in questions.items():
+            pid = pid_of(k)
+            groups.setdefault((pid in SOURCE_RELATIVE, pid in DOCUMENT_CONTEXT and bool(document), pid in MARKUP_VISIBLE), {})[k] = q
+        responses = []
+        for (rel, doc, markup), group in sorted(groups.items()):
+            view = spec.format_view if markup else (lambda t: _analysis_view(t, profile))
+            request = {**state, 'text': view(text)}
+            if rel:
+                request['original'] = view(original)
+            if doc:
+                request['context'] = {**ctx, 'document': view(document)}
+            responses += await self._batches(request, group)
         records, evidence_scores = {}, {}
         for response in responses:
             raw = response.raw_http_response.json()

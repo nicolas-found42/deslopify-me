@@ -171,6 +171,17 @@ Three benchmark runs on nearly the same code passed 5, 4 and 3 of 8. Every failu
 
 A generic aspirational closing line ("By working together, we can unlock a sustainable future for generations to come") may now be dropped, like the upbeat sign-off the audit already allowed. Adding that permission to the criteria did not work: the dropped essay closer still read 0.20, with 0.22 on the possibility question. So the audit now asks a separate judgment about the source's last passage (`closing_i`): is it generic aspiration that adds no specific fact, request, commitment or warning? When Jev answers yes with P ≥ 0.70, code waives that passage's checks (`Audit.checked`). The writers' `closer` fix line says the same. Live probe, two new cases: the essay with its closer dropped is accepted; a notice whose closing commitment ("From April 2, all loans will be handled at the new building") is dropped is still rejected (`closing_2` 0.00). Result: 0 wrong of 38.
 
+### Bullets and long memo (rubric 3.3, 2026-12-02)
+
+| Cause | Evidence | Fix |
+|---|---|---|
+| Round 3 gave the original the same blanked view as the text. That view blanks headings, list markers and bold, so the formatting questions could no longer see that the original already had the bold labels. | The unchanged bullets source failed `bold_leadin` (0.38). | The five formatting questions see both texts in `spec.format_view` (markup kept); every other question keeps the blanked view. |
+| `paragraph_uniformity` read three bullets as three templated paragraphs. List markers were blanked, and the structure check keeps the number of items. | Writers' output 0.31–0.35 (0.52–0.60 with markup) against 0.70. | Project owner's decision: it sees markup, and list items are not paragraphs. Bullets 0.77–0.89, templated prose still 0.02, climate and memo unchanged (0.98, 0.82). |
+| `positive_skew` was absolute, and a celebratory update has no downside to keep. | The unchanged bullets source read 0.60 against 0.68. | Project owner's decision: source-relative, so the defect is a rewrite more one-sided than its source. Unchanged positive source 0.97; drawbacks kept 0.89–0.90; drawbacks dropped or softened 0.01. |
+| Source-relative `generic_content` counted an allowed deletion as genericness. | The memo sign-off without "Let's make Q3 our best quarter yet!" read 0.55 (the dropped sentence named Q3). | Omissions are left to the meaning audit. Same sign-off 0.77–0.82; probe 10 of 10 right; made-generic rewrites still 0.04–0.08. |
+
+Floors: `positive_skew` and `paragraph_uniformity` use 0.70 now that their definitions changed (`paragraph_uniformity`'s corpus floor was already 0.70); every other corpus floor is kept.
+
 ## Limits
 
 - "Human" is a strong prior, not a label. MAGE's human domains include casual Yelp and Reddit prose, which contains real comma splices and long sentences; a copy-editing tool would want some of the removed checks.

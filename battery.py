@@ -14,7 +14,7 @@ from pathlib import Path
 DEFAULT_THRESHOLD = 0.80  # compatibility only; loaded manifests require explicit floors
 DEFAULT_JUDGE = "typesafe/jev-1.14-20261014"
 SCHEMA_VERSION = 3
-RUBRIC_VERSION = "3.2"
+RUBRIC_VERSION = "3.3"
 BATTERY_FILE = Path(__file__).parent / "battery_deslop.json"
 EXPECTED_IDS = frozenset((
     "ai_disclosure", "bold_emphasis", "bold_leadin", "both_sides", "challenges_formula",

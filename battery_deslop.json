@@ -4,9 +4,9 @@
     "floors": "Judged parameters use corpus proxy floors (proxy_corpus:549478a6abcd, proxy_floors.json): the 2nd percentile of human passages, kept within 0.30-0.70. Others use 0.70.",
     "development": "Synthetic screening does not approve requirements or thresholds.",
     "schema_version": 3,
-    "rubric_version": "3.2",
+    "rubric_version": "3.3",
     "judge_model": "typesafe/jev-1.14-20261014",
-    "manifest_hash": "88868bc84f096332d8f005f6066596edec4241df236dff04184dbd8f1161acfe",
+    "manifest_hash": "dc0aa7bb1375ab8fae21360b2cd451c6ec9fff987725ef26a6b74b8ce3906b5b",
     "calibration_status": "pending",
     "acceptance": "all_parameters_all_scopes"
   },
@@ -28,7 +28,7 @@
         "false": "Triplets where each item is distinct and supported by the source, and genuine three-step or three-part content."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -52,7 +52,7 @@
         "false": "Genuinely parallel items, steps, options and lists that the source already had."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -73,12 +73,12 @@
       "scope": "document",
       "criteria": {
         "true": "Paragraphs share an identical template that reflects a generator's pattern rather than the content.",
-        "false": "Any text with fewer than three paragraphs, which cannot show a repeated template; similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure."
+        "false": "Any text with fewer than three paragraphs, which cannot show a repeated template; similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure. The items of a bulleted or numbered list are not paragraphs."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:549478a6abcd",
+      "floor_origin": "provisional_policy",
       "calibration_context": {},
       "fix": "Let each paragraph's shape follow its content: drop template openers or closers that repeat.",
       "aggregate": "global"
@@ -100,7 +100,7 @@
         "false": "Parallel instructions, enumerated steps, deliberate anaphora and repeated subject names that keep reference clear."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -124,7 +124,7 @@
         "false": "Bold labels present in the original, definition lists and reference formats that require them."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -148,7 +148,7 @@
         "false": "Emphasis present in the original, titles, terms being defined, foreign words and warnings."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -172,7 +172,7 @@
         "false": "Headings from the original, which are protected; proper nouns; style guides that require Title Case."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -196,7 +196,7 @@
         "false": "Formatting the original already had, and genres such as documentation or reports where it is conventional."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -220,7 +220,7 @@
         "false": "Technical senses (financial leverage, robust regression, test harness), proper names, explicitly allowed terms and a single context-justified use."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -251,7 +251,7 @@
         1,
         2
       ],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -275,7 +275,7 @@
         "false": "Literal roles and functions ('the hall served as a hospital during the war'), technical usage and quotations."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -299,7 +299,7 @@
         "false": "Trailing clauses that state a supported mechanism, consequence, condition or simultaneous action."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -323,7 +323,7 @@
         "false": "Balance, trade-offs and limitations present in the source, and genres such as reviews that weigh options."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -347,7 +347,7 @@
         "false": "Specific, sourced discussion of problems and outlook."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -371,7 +371,7 @@
         "false": "Real ordered steps, procedures, numbered arguments the source makes, and legal or academic enumerations."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -395,7 +395,7 @@
         "false": "A transition that marks a real contrast, consequence or addition the reader needs, and formal registers that use them sparingly."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -419,7 +419,7 @@
         "false": "Specific, dated or sourced statements about timing."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -443,7 +443,7 @@
         "false": "Direct instructions to the reader, second-person documentation and messages that address the recipient."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -454,24 +454,24 @@
       "id": "positive_skew",
       "group": "rhetoric",
       "label": "balanced account",
-      "q": "Does the text present its subject only positively, with no cost, limitation, caveat or negative detail at all?",
+      "q": "Is `text` more one-sided than `original`: does it drop or soften a cost, limitation, caveat, risk, doubt or negative detail that `original` states?",
       "source": "Contextual editorial rubric 3.0; provisional policy, not validated calibration",
       "required": true,
       "kind": "jev",
       "levels": [],
       "score_q": "",
-      "threshold": 0.68,
+      "threshold": 0.7,
       "scope": "both",
       "criteria": {
-        "true": "Everything is framed as good or beneficial; no drawback, cost, risk, doubt or negative detail that the source has appears anywhere.",
-        "false": "At least one real limitation, cost, complaint, doubt or negative detail appears; a neutral factual account; or the source itself is wholly positive."
+        "true": "A drawback, cost, limitation, risk, doubt, complaint or negative detail stated in `original` is missing from `text` or softened, so the rewrite reads more positively than its source.",
+        "false": "Every cost, limitation, caveat and negative detail in `original` remains with the same weight. A wholly positive original rewritten without dropping anything negative is acceptable."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
-      "floor_origin": "proxy_corpus:549478a6abcd",
+      "floor_origin": "provisional_policy",
       "calibration_context": {},
-      "fix": "Keep every limitation, cost and negative detail the source gives; drop cheerleading that hides them. Never invent a drawback.",
+      "fix": "Keep every limitation, cost and negative detail the source gives, with the same weight. Never invent a drawback.",
       "aggregate": "global"
     },
     {
@@ -488,10 +488,10 @@
       "scope": "both",
       "criteria": {
         "true": "The rewrite is more generic than the original: a name, number, example, event or other subject-specific detail in `original` became a generic claim ('it offers many benefits', 'this can improve outcomes'), or the rewrite added a sentence that says nothing specific to this subject.",
-        "false": "Every sentence of the rewrite is at least as specific as the original passage it comes from. A generic original rewritten without adding generic sentences is acceptable; cutting or plainly restating generic wording is acceptable."
+        "false": "Every sentence of the rewrite is at least as specific as the original passage it comes from. A generic original rewritten without adding generic sentences is acceptable; cutting or plainly restating generic wording is acceptable. A sentence of `original` that is simply absent from `text` is not judged here: omissions are a meaning check, not genericness."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "provisional_policy",
       "calibration_context": {},
@@ -515,7 +515,7 @@
         "false": "A plain apology, thanks, greeting, sign-off or real request for a reply that the author makes as a speech act."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -539,7 +539,7 @@
         "false": "Text that is about AI, quotations, and an author's own disclosure of AI assistance."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -563,7 +563,7 @@
         "false": "Navigation in long documents, scope statements the reader needs and academic roadmaps where conventional."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -587,7 +587,7 @@
         "false": "Necessary orientation, greetings in messages and a middle unit that need not repeat the opening."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -611,7 +611,7 @@
         "false": "Endings that summarize a long document usefully, state next steps, sign off in a message, or carry a sourced conclusion."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -635,7 +635,7 @@
         "false": "A conclusion section of a long document, an abstract, and summaries the reader needs."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -659,7 +659,7 @@
         "false": "Paragraph endings that add a consequence, conclusion or transition the reader needs."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -683,7 +683,7 @@
         "false": "Documented comparisons, measured results and attributed opinions from the source."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -707,7 +707,7 @@
         "false": "Genuine enthusiasm, anger or reassurance from the source, and registers such as marketing where the source is upbeat."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -731,7 +731,7 @@
         "false": "A coherent register appropriate to the genre and any author sample. An authorship guess is not a valid judgment."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
@@ -755,7 +755,7 @@
         "false": "A substantive assertion is omitted, invented, contradicted, reassigned or changed in scope, attribution, certainty or conditions. Brevity and word overlap do not prove preservation."
       },
       "acceptable_levels": [],
-      "rubric_version": "3.2",
+      "rubric_version": "3.3",
       "calibration_status": "pending",
       "floor_origin": "semantic_audit_floor",
       "calibration_context": {},

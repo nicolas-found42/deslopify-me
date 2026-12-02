@@ -209,14 +209,14 @@ def test_standalone_style_questions_never_see_the_original():
 
 
 def test_only_whole_document_questions_see_the_document():
-    """positive_skew of a unit is a property of its document: a caveat in another unit balances it (0.27-0.35 alone, 0.89 with it)."""
+    """paragraph_uniformity is a property of the document: one paragraph alone read 0.99, the document 0.71-0.73."""
     client = WireClient()
     asyncio.run(scorer(client).score_detailed('We use reliable tools.', original='We leverage robust tools.',
                                               context={'document': 'We use reliable tools.\n\nThey fail without power.', 'unit_index': 0}))
     for state, questions in client.requests:
         pids = {key.split('__')[0] for key in questions}
         if 'document' in state['context']:
-            assert pids <= engine.DOCUMENT_CONTEXT and 'original' in state
+            assert pids <= engine.DOCUMENT_CONTEXT
         else:
             assert not pids & engine.DOCUMENT_CONTEXT
     assert any('document' in state['context'] for state, _ in client.requests)
@@ -235,6 +235,23 @@ def test_the_original_is_shown_in_the_same_view_as_the_text():
     asyncio.run(scorer(client).score_detailed(source, original=source, context={'document': source + '\n\nMore.'}))
     for state, _ in client.requests:
         if 'original' in state:
-            assert state['original'] == state['text'] and '`' not in state['original']
+            assert state['original'] == state['text'] and '`' not in state['original']  # same view either way
         if 'document' in state['context']:
             assert '`' not in state['context']['document']
+
+
+def test_formatting_questions_see_markup_in_both_texts():
+    """The analysis view blanks markup; formatting questions compare it, so they get spec.format_view of both texts."""
+    client = WireClient()
+    source = '## Notes\n\n- **Faster builds:** We cut build times from 14 minutes to 6.\n'
+    asyncio.run(scorer(client).score_detailed(source, original=source))
+    for state, questions in client.requests:
+        pids = {key.split('__')[0] for key in questions}
+        if pids & engine.MARKUP_VISIBLE:
+            assert pids <= engine.MARKUP_VISIBLE and '**Faster builds:**' in state['text']
+            if 'original' in state:
+                assert '**Faster builds:**' in state['original']
+        else:
+            assert '**' not in state['text']
+    assert any({key.split('__')[0] for key in q} & engine.FORMAT_RELATIVE for _, q in client.requests)
+    assert any('paragraph_uniformity' in q and '**' in state['text'] for state, q in client.requests)

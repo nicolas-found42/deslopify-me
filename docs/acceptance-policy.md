@@ -18,7 +18,7 @@ A missing or malformed response is incomplete evidence, not zero-cost approval. 
 
 ## Parameter definitions
 
-Every parameter is mandatory in both profiles. Rubric 3.2 defines 31, chosen because they separate AI-style from human prose ([parameter-selection.md](parameter-selection.md)); their questions, defect criteria and writer fixes are listed in [parameters/README.md](parameters/README.md), generated from `slop_candidates.py`. Floors are corpus proxy floors within 0.30–0.70 (`proxy_floors.json`), or 0.70 where no corpus evidence matches the rubric. Their presence is an enforceable policy; empirical validation is tracked separately.
+Every parameter is mandatory in both profiles. Rubric 3.3 defines 31, chosen because they separate AI-style from human prose ([parameter-selection.md](parameter-selection.md)); their questions, defect criteria and writer fixes are listed in [parameters/README.md](parameters/README.md), generated from `slop_candidates.py`. Floors are corpus proxy floors within 0.30–0.70 (`proxy_floors.json`), or 0.70 where no corpus evidence matches the rubric. Their presence is an enforceable policy; empirical validation is tracked separately.
 
 Profiles never exempt a parameter. Where a genre or profile legitimately uses a pattern (passive voice in academic methods, nominal style in legal text), the exemption is written into that parameter's "not a defect" criterion, so the judge applies it in context.
 
