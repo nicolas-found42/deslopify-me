@@ -336,3 +336,14 @@ def test_span_diagnosis_cost_failure_still_stops_the_run():
         asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
     assert not st.success
     assert st.text == source
+
+
+def test_typography_only_change_is_a_duplicate_not_an_improvement():
+    """A writer that only swaps hyphens or quotes for look-alikes made no edit; judge noise must not crown it."""
+    source = "We leverage cutting-edge methods; it's the team's plan.\n"
+    lookalike = "We leverage cutting‑edge methods; it’s the team’s plan.\n"
+    scorer = Scorer()
+    result, st, scorer = run(source, lookalike, scorer)
+    assert result == source
+    assert st.funnel['duplicate'] == 1
+    assert scorer.audit_calls == 0

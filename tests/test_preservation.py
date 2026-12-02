@@ -250,3 +250,55 @@ def test_scoped_citations_retain_original_occurrence_and_exact_context():
     assert set(citation_scopes[1][1]) == {'citation_1'}
     assert 'original_citations[0]' in citation_scopes[1][1]['citation_1']['instructions']
     assert citation_scopes[1][0]['original_citations'][0]['text'] == '(Jones, 2025)'
+
+
+SLOP = ("In today's digital landscape, it is more crucial than ever to delve into the rich tapestry of innovation. "
+        "Indeed, this is not merely about embracing paradigms; rather, it is a testament to our resilience.")
+
+
+def test_audit_names_detected_filler_per_passage_so_dropping_it_is_not_an_omission():
+    state, questions = preservation.audit_request(SLOP, 'Innovation matters. It shows our resilience.')
+    filler = state['original_passage_filler']
+    assert len(filler) == len(state['original_passages']) == 2
+    assert {'digital landscape', 'crucial', 'delve', 'tapestry'} <= set(filler[0])
+    assert 'Indeed' in filler[1] and any('not merely' in f for f in filler[1])
+    assert 'original_passage_filler[0]' in questions['preserved_0']['criteria']['true']
+    forward = next(s for s, q in preservation.audit_requests(SLOP, 'x') if 'preserved_0' in q)
+    assert forward['original_passage_filler'] == filler
+
+
+def test_filler_allowance_never_waives_real_claims():
+    _, questions = preservation.audit_request(SLOP, 'x')
+    true, false = questions['preserved_1']['criteria']['true'], questions['preserved_1']['criteria']['false']
+    assert 'claims it decorates' in true and 'technical meaning' in true
+    assert 'A higher style score does not justify omission' in false
+
+
+def test_not_merely_rather_frame_alone_does_not_raise_a_modality_question():
+    _, questions = preservation.audit_request(SLOP, SLOP)
+    assert 'modality_1' not in questions
+    _, questions = preservation.audit_request('This is not merely cheap; rather, it may fail.', 'x')
+    assert 'modality_0' in questions  # a real hedge outside the frame still counts
+
+
+def test_contrast_frame_hint_never_offers_the_claim_inside_it_as_filler():
+    hits = spec.filler_hits("This isn't just a technical upgrade — it's a commitment to efficiency and customer trust.")
+    assert hits == ["This isn't just … it's"]
+    assert not any('technical upgrade' in h for h in hits)
+    assert spec.filler_hits('The fix is not only faster for large tenants but also cheaper to run.') == ['is not only … but']
+
+
+def test_contrast_claims_count_toward_content_recall():
+    source = "This isn't just a technical upgrade — it's a commitment to customer trust."
+    assert 'technical' in {w[:9] for w in spec.content_words(source)}
+
+
+@pytest.mark.parametrize('citation', ['(Smith et al., 2024)', '(Smith & Lee 2024; Jones, 2025)', '(e.g., Smith, 2024)',
+                                      '(2024, p. 12)', '(see van der Berg, 2019, pp. 3–5)'])
+def test_author_date_citations_are_protected(citation):
+    assert [s.text for s in preservation.protected_spans(f'The method may work {citation}.') if s.kind == 'citation'] == [citation]
+
+
+@pytest.mark.parametrize('aside', ['(in 2024 to seamlessly revolutionize the landscape)', '(launched in 2024)', '(between 2020 and 2024)'])
+def test_prose_that_mentions_a_year_is_not_a_citation(aside):
+    assert not [s for s in preservation.protected_spans(f'We shipped it {aside} last year.') if s.kind == 'citation']

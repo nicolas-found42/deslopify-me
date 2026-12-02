@@ -1206,7 +1206,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         n_req = len(req(b.scores, bar))
         st.log(f"{i.name + ': ' if i.name else ''}baseline: {n_req - nf(b)}/{n_req} required parameters pass, mean {mean(b.scores):.3f}", "cyan")
 
-    seen = set(starts.values())
+    seen = {spec.edit_key(t) for t in starts.values()}
     dead = 0
     fix_cache: dict[tuple[str, str], dict[str, float]] = {}
     diagnostic_tasks: dict[tuple[str, str, str], asyncio.Task] = {}
@@ -1522,11 +1522,11 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     st.count("gates")
                     st.log(f"  try {tag} rejected by the content gates: {c.reason}", "dim")
                     return
-                if new in seen:
+                if spec.edit_key(new) in seen:
                     c.status, c.reason = "rejected", "duplicate of an earlier text"
                     st.count("duplicate")
                     return
-                seen.add(new)
+                seen.add(spec.edit_key(new))
                 rec = spec.content_recall(src.text, new)
                 # Lexical overlap is diagnostic; synonyms must not be mistaken for a dropped claim.
                 c.status = "faithful?"

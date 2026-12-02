@@ -74,7 +74,7 @@ This prints JSON and exits 1 if deterministic preservation checks fail, 0 if the
 
 The exact recognizer covers common Markdown and citation forms. It is not a complete Markdown, APA, or document-format parser. Numerical string checks do not bind every number to its entity, measure, unit, or time period; the semantic checks address those relationships but are fallible. Review consequential academic edits. See [academic-safety.md](docs/academic-safety.md) for the policy and its limits.
 
-`--profile general` is the default. It has the same mandatory parameter coverage and bidirectional semantic admission checks as academic mode; the profile changes the writing context, never which rules may be skipped.
+`--profile general` is the default. It has the same mandatory parameter coverage and bidirectional semantic admission checks as academic mode; the profile changes the writing context, never which rules may be skipped. The meaning check is told which stock wording it detected in each source sentence (the `lex_stock`, stock-phrase, “not merely X; rather Y”, padding-transition and intensifier patterns); dropping that wording and the generic framing it carries does not count as an omission, but every claim it decorates must remain, and a listed word with a specific technical meaning stays substantive.
 
 ## Results and stopping
 
@@ -151,5 +151,7 @@ The original snapshot advertised 179 tests and historical lab/benchmark results,
 The five research clones now live under [reference-projects/](reference-projects/README.md): Humanizer, Avoid AI Writing, Stop Slop, write-good, and proselint. Their revisions and move receipts are in `reference-projects/manifest.json`. They remain independent clones, are excluded from the parent’s future Git staging by `.gitignore`, and are not application dependencies.
 
 ## Files
+
+The 28 scoring parameters, what each one means and exactly how it is scored are documented in [docs/parameters/](docs/parameters/README.md).
 
 `deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard (word diffs, writer lanes, the latest edit's glow); [tui-research.md](docs/tui-research.md) records why it uses rich, Textual and `difflib` and no further library. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.
