@@ -994,7 +994,7 @@ def build_local_prompt(text: str, target: dict, allow: frozenset = frozenset()) 
             f"version of that one sentence, not the whole text.\n\nTHE WHOLE TEXT (context only, do not return it):\n{text}\n\n"
             f"THE SENTENCE TO REWRITE:\n{target['text']}\n\nWHAT IS WRONG WITH IT: {p.label}. {chains.defect_of(p)}\nHOW TO FIX IT: {p.fix}\n\n"
             "Keep every fact, number, name, condition, cause, commitment and warning the sentence states. If the sentence states nothing a "
-            "reader could check or act on (pure hype or a generic upbeat line), you may return an empty \"text\" to delete it. "
+            "reader could check or act on (pure hype or a generic upbeat line), you may delete it: set \"text\" to the single word DELETE. "
             f"Do not add anything the text does not say.{allowed}")
 
 
@@ -2064,6 +2064,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                             rec["writer"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in vars(reply.timing).items()}
                 if slot.label == chains.LOCAL and target is not None:  # the writer returned one sentence: splice it into the parent
                     local_sentence = spec.normalize(new, cfg.profile).strip()
+                    if local_sentence.strip('"\' .').upper() == chains.DELETE:  # an empty reply is unparsable, so deletion is a word
+                        local_sentence = ''
                     new = chains.splice(parent.text, target['start'], target['end'], local_sentence)
                 new = spec.restore_edges(spec.normalize(new, cfg.profile), src.text)
                 rec.update(words=spec.word_count(new), parent_words=spec.word_count(parent.text), unchanged_from_parent=new == parent.text)

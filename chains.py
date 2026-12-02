@@ -22,6 +22,7 @@ import spec
 
 LOCAL, SELECT, RECOMBINE = "one sentence", "pick variant", "recombine"
 CODE_LABELS = (SELECT, RECOMBINE)  # tries that make no writer call
+DELETE = "DELETE"  # a one-sentence writer's reply that removes the sentence (an empty reply cannot be told from a failed one)
 
 KEEPS_CLAIMS_MIN = 0.70  # TypeSafe's "yes" line: a variant must keep the sentence's claims this clearly to be offered
 SCREEN_DEFECT_MAX = 0.70  # a local edit whose sentence still shows the defect this clearly is dropped before the audit

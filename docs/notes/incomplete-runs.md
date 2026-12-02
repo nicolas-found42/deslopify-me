@@ -164,7 +164,25 @@ The content-free passage waiver (change 1, without the per-unit cache yet), and 
 5. the lost-clause loop with passage-addressed feedback (change 4, without the restore operator);
 6. recombination across the archive, and escalation of stalled units to a stronger writer (`--escalate`, change 10).
 
-Changes 5–9 and the rest of 1, 2, 4 and 10 are not built. A first live run of the waiver alone on the slop text reached 26/31, against 24/31 before, still `INCOMPLETE`. The chained steps have offline tests only so far.
+Changes 5–9 and the rest of 1, 2, 4 and 10 are not built.
+
+Live runs on the slop text (`runs/waiver-slop-1`, `runs/chains-slop-1`), all `INCOMPLETE`:
+
+| run | parameters passing |
+|---|---|
+| before | 24/31 |
+| waiver alone | 26/31 |
+| waiver and chains | 25/31 |
+
+What the chained run showed:
+
+- **Cost.** The chained steps ran 193 judge calls for $0.012. The meaning audit cost $0.11.
+- **One-sentence edits:**
+  - 42 of 116 were screened out before the audit.
+  - 19 were lost because an empty reply (a deletion) was unparsable. Fixed: writers now reply DELETE.
+  - The escalation writer, `deepseek-v4-pro`, ran out of tokens on 3 of 8 tries; it reasons first. Use a non-reasoning escalation writer.
+- **Pick variant.** 26 of 29 tries found no variant the judge said keeps the claims.
+- **Lost-clause loop.** It named "Despite its challenges" as a lost clause. This confirms that `challenges_formula` conflicts with meaning preservation on this sentence: see the next section.
 
 ## Not a fix: tells that are the only statement of a claim
 

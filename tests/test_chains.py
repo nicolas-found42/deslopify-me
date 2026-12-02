@@ -186,3 +186,10 @@ def test_recombination_assembles_the_least_flagged_version_of_each_sentence(tmp_
     combined = [e for e in events if e['kind'] == 'try' and e['focus'] == chains.RECOMBINE and e['outcome'] == 'scored']
     assert combined
     assert st.success and result == 'We use tools. We use data. The sample has 40 people.\n'
+
+
+def test_a_one_sentence_writer_deletes_a_hype_sentence_by_replying_delete(tmp_path):
+    scorer = ChainScorer(lambda key, state: .1 if key.startswith('keeps__') else keep_plain(key, state))  # no code-built variant offered
+    result, st, events = chained_run(scorer, Writer('DELETE'), tmp_path)
+    deleted = [e for e in events if e['kind'] == 'try' and e['focus'] == chains.LOCAL and e['outcome'] == 'scored']
+    assert deleted and st.success and result == 'The sample has 40 people.\n'

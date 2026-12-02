@@ -19,7 +19,7 @@ Half the tries are guided by the judge. They name the parent's most fixable fail
 Most of a text is usually fine. A writer asked to fix the whole text rewrites too much, or returns it unchanged. So each round, some tries edit one sentence, chained from the judge's earlier answers:
 
 - **Triage.** The judge says which sentence carries which failing parameter's defect.
-- **One sentence.** A writer rewrites only a flagged sentence, and code splices it back into the text.
+- **One sentence.** A writer rewrites only a flagged sentence, and code splices it back into the text. A writer may reply DELETE to remove a sentence that states nothing.
 - **Pick variant.** Code builds edits of a flagged sentence: without its opening transition, its concession clause, its trailing commentary or its intensifiers, with plain words for stock ones, or deleted. The judge says which edits keep every claim, and which reads plainest. Code takes the plainest of those. No writer is called.
 - **Recombine.** Code lines up the sentences of a unit's best texts. The judge says which version of each sentence carries fewer defects, and code assembles the least flagged version of each.
 
