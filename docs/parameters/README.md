@@ -34,7 +34,7 @@ Standalone style questions are asked about the rewrite alone: the original is **
 
 A faithful rewrite cannot make a generic source specific without inventing detail or deleting claims. Asked about the text alone, `generic_content` failed every faithful rewrite of the config docs description (0.37–0.46 against 0.61). Asked against the source, it separates faithful rewrites (0.78–0.99) from rewrites that turned a detail generic or added a generic sentence (0.03–0.06). It has no corpus floor (the corpus has no rewrites), so it uses TypeSafe's 0.70 line.
 
-`positive_skew` is a property of the whole document, so a unit is judged inside its document: the other units at their current source text, in the state's `context.document`. Only this question gets the document. The config docs description unit is wholly positive, but its caveat sits in another unit. Alone it scored 0.27–0.35; with its document, 0.89.
+`positive_skew` is a property of the whole document, so a unit is judged inside its document: the other units at their current source text, in the state's `context.document`. `paragraph_uniformity` gets the document for the same reason: a unit is one paragraph, so alone it read 0.99 while the document read 0.71–0.73; with the document it reads 0.73–0.78. Only these two questions get the document. The config docs description unit is wholly positive, but its caveat sits in another unit. Alone it scored 0.27–0.35; with its document, 0.89.
 
 Span diagnosis never sees the original.
 

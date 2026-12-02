@@ -75,6 +75,7 @@ class Config:
     breaker_limit: int = 3  # consecutive errors before a writer is skipped for the rest of the run (transient errors do not count)
     dead_rounds: int = 3  # rounds in a row in which no writer call got through before the run gives up
     backoff: float = 2.0  # seconds of waiting per dead round, so a network blip is waited out
+    margin_rounds: int = 2  # rounds without a new best that a passing unit keeps looking for margin on near-floor parameters
     max_rate_wait: float = 120.0  # longest wait for a provider's retry-after before the next round (a throttled round is waited out, not lost)
     model_concurrency: dict[str, int] = field(default_factory=dict)
     copies: dict[str, int] = field(default_factory=dict)  # writer -> copies of it on the team (default 1): each copy is one more share of the round's tries
@@ -228,7 +229,8 @@ JEV_KINDS = ("jev", "score", "hybrid")  # hybrid counts locate candidate defects
 SOURCE_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse", "generic_content", "positive_skew"))
 # Properties of the whole document, not of one unit: a caveat in another unit makes a wholly positive description balanced
 # (config docs description unit: positive_skew 0.27-0.35 alone, 0.89 with the document; docs/parameter-selection.md).
-DOCUMENT_CONTEXT = frozenset(("positive_skew",))
+# paragraph_uniformity: a unit is one paragraph, so alone it read 0.99 while the document read 0.71-0.73; with the document 0.73-0.78.
+DOCUMENT_CONTEXT = frozenset(("positive_skew", "paragraph_uniformity"))
 OCCURRENCE_CAP = 6  # located candidates per parameter per unit that get their own question; the parameter's question covers the rest
 FRAGILE_MARGIN = 0.05  # a passing score this close to its floor is fragile (writer warning) and gets re-checked before acceptance
 RECHECK_BAND = 0.05  # a score this close to its floor, on either side, is re-asked before it decides anything
@@ -921,11 +923,14 @@ def build_prompt(text: str, scores: dict[str, float], bar: Callable[[str], float
     if failing:
         lines.append("FAILING (a scoring model grades the text; score, the defect it found, and how to fix it), worst first:")
         lines += [f"- {s:.2f}  {BY_ID[pid].label}: {defect_text(BY_ID[pid])} Fix: {BY_ID[pid].fix}" for s, pid in failing]
+    elif fragile:
+        lines.append("Every floor currently passes, but the items under NEAR THE LINE are within reach of failing a fresh reading. "
+                     "Make the smallest edit that moves them clearly past their line, and change nothing else.")
     else:
         lines.append("Every floor currently passes. Return the text unchanged unless a specific remaining defect is evidenced.")
     if fragile:
-        lines.append("\nFRAGILE (passing, but close to the line; do not break these):")
-        lines += [f"- {s:.2f}  {BY_ID[pid].label}: do not introduce: {defect_text(BY_ID[pid])}" for s, pid in fragile]
+        lines.append("\nNEAR THE LINE (passing, but close to failing; do not make these worse):" if failing else "\nNEAR THE LINE:")
+        lines += [f"- {s:.2f}  {BY_ID[pid].label}: {defect_text(BY_ID[pid])} Fix: {BY_ID[pid].fix}" for s, pid in fragile]
     if failed:
         lines.append("\nRECENT ATTEMPTS THAT DID NOT HELP (do not repeat them):")
         lines += [f"- {f}" for f in failed]
@@ -970,8 +975,10 @@ def objective(scores: dict[str, float], bar: Callable[[str], float] | float, *, 
     b = bar if callable(bar) else (lambda pid: bar)  # noqa: E731
     checked = req(scores, b)
     deficits = [max(0.0, b(pid) - value) / max(b(pid), 1e-9) for pid, value in checked.items()]
+    # Passing within RECHECK_BAND of a floor can fail a fresh reading of the final document, so fewer such parameters is better.
+    near = sum(b(pid) <= value < b(pid) + RECHECK_BAND for pid, value in checked.items() if pid != 'faithful')
     return (int(_faith_short(checked, b) > 0), sum(d > 0 for d in deficits),
-            round(max(deficits), 6), round(sum(deficits), 6), round(edit_distance, 6))
+            round(max(deficits), 6), round(sum(deficits), 6), near, round(edit_distance, 6))
 
 
 def n_failing(scores: dict[str, float], bar: Callable[[str], float]) -> int:
@@ -1577,9 +1584,16 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             if not isl.passing:
                 isl.passing, isl.stagnant = True, 0
             polishing_target = cfg.target_grade is not None and grade_of(b.scores) >= cfg.target_grade
-            if untouched or cfg.polish == 0 or polishing_target or isl.stagnant >= cfg.polish:
+            # An edited unit passing within RECHECK_BAND of a floor keeps searching for margin for up to margin_rounds rounds
+            # without a new best: a fresh reading of the final document can land on the other side (review: 0.75-0.83, then 0.56).
+            near = [pid for pid, s in req(b.scores, bar).items() if pid != 'faithful' and bar(pid) <= s < bar(pid) + RECHECK_BAND]
+            margin_done = not near or isl.stagnant >= cfg.margin_rounds
+            if untouched or polishing_target or ((cfg.polish == 0 or isl.stagnant >= cfg.polish) and margin_done):
                 isl.done, isl.passed = True, True
                 isl.why = f"all {len(BY_ID)} mandatory floors hold after the near-floor re-check" + (" (the text was already acceptable)" if untouched else "")
+            elif not margin_done and isl.stagnant == 0:
+                st.log(f"{name}passing, but {', '.join(BY_ID[p].label for p in near[:3])} near the line: looking for margin "
+                       f"(up to {cfg.margin_rounds} rounds without a new best)", "cyan")
         else:
             isl.passing = False
 
@@ -1723,6 +1737,11 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             if ok:
                 return await finish("done", "All mandatory unit floors pass; verifying final document.", True)
             return await finish("stopped", "STOPPED: " + "; ".join(f"{i.name + ': ' if i.name else ''}{i.why}" for i in islands) + ".")
+        # A limit that ends the margin search must not turn a pass into a failure: every unit already passes, so verify it.
+        limit = out_of_time() or (cfg.budget is not None and st.cost_jev + st.cost_gen >= cfg.budget) or (
+            cfg.max_iters is not None and st.iteration >= cfg.max_iters)
+        if limit and cfg.polish == 0 and all(i.passed if i.done else i.passing for i in islands):  # optional polishing keeps its contract
+            return await finish("done", "All mandatory unit floors pass (a limit ended the search for margin); verifying final document.", True)
         if out_of_time():
             return await finish("stopped", f"STOPPED: reached the {duration_text(cfg.time_limit or 0)} time limit.")
         if cfg.budget is not None and st.cost_jev + st.cost_gen >= cfg.budget:
@@ -1871,9 +1890,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     rec["outcome"] = "duplicate_parent" if new == parent.text else "duplicate"
                     st.count("duplicate")
                     # Tell later prompts: without it the same prompt keeps returning the same text (long memo: 61 of 82 replies).
-                    note = ("Returning the text unchanged does not help: edit the failing items." if new == parent.text
-                            else f'"{new[:140]}..." was already tried and did not beat the best: make a different edit.')
-                    if note not in isl.failed:
+                    note = "Returning the text unchanged does not help: edit the failing items."
+                    if new == parent.text and note not in isl.failed:
                         isl.failed.append(note)
                     return
                 seen.add(spec.edit_key(new))

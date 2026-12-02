@@ -361,7 +361,7 @@ def test_writer_sees_label_defect_and_fix_for_failing_and_fragile_parameters():
     prompt = engine.build_prompt('Our hub serves as a center.', scores, bar, [], 'fix it')
     p = engine.BY_ID['copula_avoid']
     assert f"{p.label}: {p.criteria['true']} Fix: {p.fix}" in prompt
-    assert 'FRAGILE' in prompt and engine.BY_ID['section_summary'].label in prompt
+    assert 'NEAR THE LINE' in prompt and engine.BY_ID['section_summary'].label in prompt
     assert engine.RUBRIC_CONTEXT not in prompt  # the scoring preamble is not repeated to writers
 
 
@@ -553,3 +553,38 @@ def test_a_near_floor_audit_rejection_is_rechecked_before_it_bans_the_edit():
 def test_a_clear_audit_rejection_is_not_rechecked():
     result, st, scorer = run('We leverage robust methods to study the sample.\n', 'We use reliable methods to study the sample.\n', OneNoisyAudit(first=.2))
     assert not st.success and scorer.seen['We use reliable methods to study the sample.\n'] == 1
+
+
+def test_among_passing_texts_the_one_further_from_its_floors_ranks_first():
+    bar = lambda pid: .5  # noqa: E731
+    clear = {p.id: .9 for p in engine.BATTERY}
+    close = {**clear, 'puffery': .52}
+    assert engine.objective(clear, bar) < engine.objective(close, bar)
+    failing = {**clear, 'puffery': .4}
+    assert engine.objective(close, bar) < engine.objective(failing, bar)  # passing still beats failing
+
+
+class CloseCall(Scorer):
+    """The edit passes, with puffery just above its floor on every reading."""
+
+    async def score(self, text, shuffle_seed=None):
+        scores, cost = await super().score(text, shuffle_seed)
+        if 'leverage' not in text:
+            scores['puffery'] = engine.BY_ID['puffery'].threshold + .02
+        return scores, cost
+
+
+def test_an_edited_unit_passing_near_a_floor_keeps_looking_for_margin_and_still_passes():
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source)
+    writer = Writer('We use reliable methods to study the sample.\n')
+    cfg = engine.Config(profile='academic', k=1, max_iters=6, repair=False, tolerance=0, polish=0, contrast_share=0, margin_rounds=2)
+    asyncio.run(engine.run(cfg, st, CloseCall(), writer, source))
+    assert writer.calls >= 2 and any('looking for margin' in msg for _, msg, _ in st.logq)
+    assert st.success, st.outcome
+
+
+def test_a_round_limit_during_the_margin_search_still_verifies_the_pass():
+    source = 'We leverage robust methods to study the sample.\n'
+    result, st, _ = run(source, 'We use reliable methods to study the sample.\n', CloseCall())
+    assert st.success and result.startswith('We use reliable'), st.outcome

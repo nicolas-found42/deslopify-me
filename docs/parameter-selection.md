@@ -159,6 +159,14 @@ Floors are now bound per parameter (`battery.param_hash`), so changing `generic_
 
 Live loops after these fixes (OpenCode Go, 5 copies of `deepseek-v4.1-flash`): config docs passed final verification in 1 of 2 four-round loops; the other failed on the final `paragraph_uniformity` reading this re-check now covers. The long memo reached a unit candidate passing all 31; its near-floor re-check then failed `participle` at 0.63–0.67.
 
+### Margin and duplicates (after round 3)
+
+Three benchmark runs on nearly the same code passed 5, 4 and 3 of 8. Every failure in the last run was a near-floor reading that the final re-check confirmed. A unit stopped searching as soon as it cleared every floor, so a fresh reading of the final document could land on the other side.
+
+- **Margin:** among passing texts the objective prefers fewer parameters within 0.05 of their floor. An edited unit that passes with such parameters keeps searching for up to `margin_rounds` (2) rounds without a new best. Its writers are asked to move those parameters clearly past their line. A text that passed untouched is still left alone, and a limit that cuts the margin search short still sends a passing text to final verification.
+- **`paragraph_uniformity` sees the document**, like `positive_skew`: a unit is one paragraph (0.99 alone; the document read 0.71–0.73; the unit with its document 0.73–0.78).
+- **Duplicates are a symptom, not a cause.** Writers return the same text from different prompts: climate gave 10 distinct replies to 40 calls. Temperature reaches the provider (one identical prompt gave 4 replies in 5 calls). Two countermeasures were measured and removed because neither changed the repeat rate: listing the edits already tried on a parent (65% → 72% repeats) and giving each contrast try its own target (72%). The replies converge because the remaining failures need an edit the meaning audit forbids. In climate, every faithful rewrite fails `closer` (0.03–0.05), and dropping the closing claim fails the audit (0.13).
+
 ## Limits
 
 - "Human" is a strong prior, not a label. MAGE's human domains include casual Yelp and Reddit prose, which contains real comma splices and long sentences; a copy-editing tool would want some of the removed checks.
