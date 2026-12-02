@@ -195,7 +195,13 @@ def assertions(text: str) -> list[str]:
 # Every check is mandatory. A low or missing answer blocks release.
 AUTO_ACCEPT = 0.55  # measured: meaning changes score <= 0.35 (an ambiguous ranking drop 0.45-0.51), acceptable de-slop edits >= 0.62; a coin-flip 0.5 is not "preserved"
 REJECT_BELOW = 0.30
-CLOSING_WAIVE = 0.70  # TypeSafe's "yes" line: a closing passage judged generic aspiration this confidently may be dropped
+# A source passage may be dropped or flattened only when two judgments agree it carries nothing (Audit.checked):
+# content_free_i at TypeSafe's "yes" line, and deletable_i at least not leaning "no". Probe (deslop slop text and a factual
+# control, jev-1.14): fluff read 0.92-0.98 content-free, real claims 0.01-0.25; one claim wrapped in puffery ("training
+# sessions played a pivotal role in unlocking...") read 0.74 content-free but 0.19 deletable, so one judgment alone is not enough.
+GENERIC_WAIVE = 0.70
+DELETABLE_MIN = 0.50
+WAIVERS = ('content_free_', 'deletable_')
 PASSAGE_CHECKS = ('preserved_', 'modality_', 'condition_', 'attribution_', 'quantity_')
 ACADEMIC_ADVISORY = frozenset()
 ACADEMIC_INSTRUCTIONS = """ACADEMIC EDITING
@@ -312,15 +318,24 @@ def audit_request(original: str, rewrite: str, scope: str = 'full') -> tuple[dic
             'criteria': {'true': 'This exact citation occurrence remains attached to the same assertion, with the same attribution and scope.',
                          'false': 'This citation occurrence supports a different assertion, its attribution/scope changed, or surrounding edits overstate what it supports.'}}
     if len(source_passages) >= 2:
-        # A judgment, not a check: is the closing passage generic aspiration? Code waives that passage's checks when it is
-        # (Audit.checked). Criteria wording alone did not work: the climate essay's closer read 0.20 with an explicit allowance.
-        last = len(source_passages) - 1
-        questions[f'closing_{last}'] = {
-            'instructions': f'Is `original_passages[{last}]` a generic aspirational closing line: an uplifting statement about the future or a shared effort that adds no specific fact, request, commitment or warning?',
-            'criteria': {'true': 'The passage is generic aspiration that would fit many texts ("Together, we can shape a brighter tomorrow"); '
-                                 'it names no concrete step, date, decision, request, offer, warning or finding.',
-                         'false': 'The passage states something specific: a fact, finding, conclusion, decision, date, commitment, request, offer, '
-                                  'recommendation or warning, or it is the only statement of the text\'s point.'}}
+        # Judgments, not checks: does a source passage carry anything at all? Code waives a passage's checks only when both
+        # say no (Audit.checked). Criteria wording alone did not work: the climate essay's closer read 0.20 with an explicit
+        # allowance, and a text made of hype kept every hype sentence as a protected "assertion". A passage with a number
+        # always carries something, so it is never asked.
+        for i, passage in enumerate(source_passages):
+            if spec.numbers(passage):
+                continue
+            questions[f'content_free_{i}'] = {
+                'instructions': f'Is `original_passages[{i}]` content-free: generic aspiration, hype or cheerleading that states no fact, finding, decision, commitment, request, offer, recommendation or warning a reader could check or act on?',
+                'criteria': {'true': 'The passage would fit many texts unchanged ("The future of work is bright", "Together, we can achieve anything", '
+                                     '"X is a game-changer"); deleting it loses no information a reader could check or act on.',
+                             'false': 'The passage states something specific to this text: a fact, number, named thing, finding, causal claim, decision, '
+                                      'commitment, request, offer, recommendation, limitation or warning, or it is the only statement of the text\'s point. '
+                                      'Stock words around such a claim do not make it content-free.'}}
+            questions[f'deletable_{i}'] = {
+                'instructions': f'Could `original_passages[{i}]` be deleted from `original` without losing any fact, claim, decision, request or warning that the rest of `original` does not also state?',
+                'criteria': {'true': 'Everything the passage says is generic aspiration or hype, or is stated elsewhere in the original.',
+                             'false': 'The passage carries a fact, claim, decision, request, offer, limitation or warning that would be lost.'}}
     questions['document_relationships'] = {
         'instructions': 'Does `rewrite` preserve the relationships between the original document’s passages, entities, claims, and protected evidence?',
         'criteria': {'true': 'Cross-sentence references, chronology, causal relations, quotation context, and citation/quantity ownership are unchanged. If no such relationships exist, none were introduced.',
@@ -329,7 +344,7 @@ def audit_request(original: str, rewrite: str, scope: str = 'full') -> tuple[dic
         'instructions': 'Does `rewrite` retain the original document’s purpose, requested action, and substantive coverage without adding commitments?',
         'criteria': {'true': 'The same purpose, request, commitments, and substantive coverage remain, including information in lists and content after section boundaries. '
                              'Dropping what the passage questions allow (content-free filler, reduced emphasis, promotional adjectives on a factual description, '
-                             'assistant framing, a generic upbeat sign-off or aspirational closing line) is not lost coverage.',
+                             'assistant framing, a generic upbeat sign-off, or hype that states nothing a reader could check or act on) is not lost coverage.',
                      'false': 'The rewrite drops a request, changes a commitment, converts a question into a claim, loses substantive content, or adds a new purpose/action.'}}
     if scope == 'document':
         questions = {key: value for key, value in questions.items() if key.startswith(DOCUMENT_ONLY)}
@@ -356,7 +371,8 @@ def audit_requests(original: str, rewrite: str, scope: str = 'full') -> list[tup
                'rewrite_hash': hashlib.sha256(rewrite.encode('utf-8')).hexdigest()}
     requests = []
     forward = {key: value for key, value in definitions.items()
-               if key.startswith(('preserved_', 'modality_', 'condition_', 'attribution_', 'quantity_', 'closing_'))}
+               if key.startswith(('preserved_', 'modality_', 'condition_', 'attribution_', 'quantity_'))}
+    waivers = {key: value for key, value in definitions.items() if key.startswith(WAIVERS)}
     backward = {key: value for key, value in definitions.items() if key.startswith('supported_')}
     document = {key: value for key, value in definitions.items() if key.startswith('document_')}
     if forward:
@@ -366,6 +382,8 @@ def audit_requests(original: str, rewrite: str, scope: str = 'full') -> list[tup
     if backward:
         requests.append(({**binding, 'original': original, 'rewritten_passages': state['rewritten_passages'],
                           'rewritten_passage_offsets': [[r['start'], r['end']] for r in state['rewritten_passage_records']]}, backward))
+    if waivers:  # about the source alone: the rewrite is not shown, so it cannot sway whether a source passage carried anything
+        requests.append(({**binding, 'original': original, 'original_passages': state['original_passages']}, waivers))
     requests.append(({**binding, 'original': original, 'rewrite': rewrite}, document))
     for i, citation in enumerate(state['original_citations']):
         key = f'citation_{i}'
@@ -387,12 +405,22 @@ class Audit:
 
     @property
     def checked(self) -> dict[str, float]:
-        """The answers that decide acceptance: every check except the `closing_i` judgments, and except the checks of a closing
-        passage judged generic aspiration (P >= CLOSING_WAIVE), which a rewrite may drop like an upbeat sign-off."""
-        waived = {key.split('_', 1)[1] for key, p in self.probabilities.items()
-                  if key.startswith('closing_') and isinstance(p, (int, float)) and p >= CLOSING_WAIVE}
+        """The answers that decide acceptance: every check except the waiver judgments, and except the checks of a source
+        passage both waiver judgments say carries nothing (content_free_i >= GENERIC_WAIVE and deletable_i >= DELETABLE_MIN),
+        which a rewrite may drop or flatten like an upbeat sign-off."""
+        def ok(key: str, floor: float) -> bool:
+            p = self.probabilities.get(key)
+            return isinstance(p, (int, float)) and not isinstance(p, bool) and p >= floor
+        waived = {key.rsplit('_', 1)[1] for key in self.probabilities
+                  if key.startswith('content_free_') and ok(key, GENERIC_WAIVE) and ok('deletable_' + key.rsplit('_', 1)[1], DELETABLE_MIN)}
         return {key: p for key, p in self.probabilities.items()
-                if not key.startswith('closing_') and not (key.startswith(PASSAGE_CHECKS) and key.rsplit('_', 1)[1] in waived)}
+                if not key.startswith(WAIVERS) and not (key.startswith(PASSAGE_CHECKS) and key.rsplit('_', 1)[1] in waived)}
+
+    @property
+    def waived(self) -> list[int]:
+        """Source passages a rewrite may drop: both waiver judgments say they carry nothing."""
+        return sorted({int(k.rsplit('_', 1)[1]) for k in self.probabilities if k.startswith('content_free_')}
+                      - {int(k.rsplit('_', 1)[1]) for k in self.checked if k.startswith(PASSAGE_CHECKS)})
 
     @property
     def problems(self) -> list[str]:

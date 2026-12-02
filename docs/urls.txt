@@ -37,6 +37,8 @@ learn/units/#frozen-units
 learn/tries/
 learn/tries/#the-problem
 learn/tries/#a-try
+learn/tries/#sentence-level-tries
+learn/tries/#the-stages-of-a-try
 learn/tries/#the-content-gates
 learn/tries/#the-meaning-audit
 learn/tries/#scoring
@@ -47,6 +49,7 @@ learn/search/#rounds
 learn/search/#the-best-text-and-the-archive
 learn/search/#patience
 learn/search/#near-floor-re-checks
+learn/search/#escalation
 learn/search/#polish
 learn/acceptance/
 learn/acceptance/#the-problem
@@ -151,6 +154,7 @@ reference/cli/#--jev-model
 reference/cli/#writers
 reference/cli/#--writers
 reference/cli/#--price
+reference/cli/#--escalate
 reference/cli/#--temp
 reference/cli/#--system-file
 reference/cli/#the-search

@@ -134,6 +134,14 @@ uv run deslop.py draft.md --writers groq:some-model --price groq:some-model=0.10
 
 The dollars per million input and output tokens for a writer with no known price. `SPEC=free` counts it as free; `SPEC=skip` leaves its spend out of the budget. Repeatable. See [prices](../learn/writer-team.md#prices).
 
+### `--escalate`
+
+```sh
+uv run deslop.py draft.md --escalate openrouter:deepseek/deepseek-v4-pro
+```
+
+A stronger writer, `provider:model`, for the one-sentence edits of a unit that has gone two rounds without a new best. It is priced like [`--writers`](#--writers) and is not in the normal rotation. Default: none. See [escalation](../learn/search.md#escalation).
+
 ### `--temp`
 
 ```sh

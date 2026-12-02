@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
+import chains
 import spec
 import preservation
 import providers
@@ -90,6 +91,14 @@ class Config:
     faithful_min: float | None = None  # deprecated; the manifest owns the single authoritative floor
     recall_min: float = RECALL_MIN
     allow: frozenset = frozenset()  # lower-case words that may stay although they are on the stock-word list
+    # Chained, sentence-level tries (chains.py). Each round, a unit with flagged sentences gives this share of its tries to
+    # one-sentence writer edits, plus select_tries code-built variant picks and recombine_tries archive recombinations.
+    chain_share: float = 0.34
+    select_tries: int = 1
+    recombine_tries: int = 1
+    escalate: str | None = None  # a stronger writer for the one-sentence edits of a unit that has stalled; not in the normal rotation
+    escalate_after: int = 2  # rounds without a new best before a unit's one-sentence edits go to the escalation writer
+    lost_clause_checks: int = 2  # meaning rejections per unit per round that get the lost-clause loop
 
     def __post_init__(self):
         if type(self.tolerance) is not int or self.tolerance != 0:
@@ -617,6 +626,19 @@ class JevScorer:
                                      'violation_probability': p, 'raw': answer})
         return findings, sum(_cost(r) for r in responses)
 
+    async def chain(self, state: dict, questions: dict[str, tuple[str, dict]]) -> tuple[dict[str, dict], float]:
+        """One request of a chained step: chains.py builds the state and the questions, code reads the answers."""
+        from typesafe_sdk import Choice, Noul
+
+        built = {key: (Noul(**d) if kind == 'noul' else Choice(**d)) for key, (kind, d) in questions.items()}
+        responses = await self._batches(state, built)
+        answers = {}
+        for response in responses:
+            answers.update(response.raw_http_response.json()['answers'])
+        if set(answers) != set(questions):
+            raise EvaluationError('Chained step answers do not match its questions')
+        return answers, sum(_cost(r) for r in responses)
+
     async def __aenter__(self):
         await self.client.__aenter__()
         return self
@@ -964,6 +986,18 @@ def build_prompt(text: str, scores: dict[str, float], bar: Callable[[str], float
 
 
 # --------------------------------------------------------------------------- objective
+def build_local_prompt(text: str, target: dict, allow: frozenset = frozenset()) -> str:
+    """A writer prompt for one flagged sentence (chains.LOCAL). The reply's `text` is the replacement sentence; code splices it in."""
+    p = BY_ID[target['parameter_id']]
+    allowed = f"\nThese words may stay: {', '.join(sorted(allow))}." if allow else ""
+    return (f"Rewrite ONE sentence of the text below. Reply with the JSON object as usual, but its \"text\" field must hold only the new "
+            f"version of that one sentence, not the whole text.\n\nTHE WHOLE TEXT (context only, do not return it):\n{text}\n\n"
+            f"THE SENTENCE TO REWRITE:\n{target['text']}\n\nWHAT IS WRONG WITH IT: {p.label}. {chains.defect_of(p)}\nHOW TO FIX IT: {p.fix}\n\n"
+            "Keep every fact, number, name, condition, cause, commitment and warning the sentence states. If the sentence states nothing a "
+            "reader could check or act on (pure hype or a generic upbeat line), you may return an empty \"text\" to delete it. "
+            f"Do not add anything the text does not say.{allowed}")
+
+
 def _headings(text: str) -> list[str]:
     return [span.text.strip() for span in preservation.protected_spans(text) if span.kind == 'heading']
 
@@ -1262,8 +1296,9 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                                'search_scope': 'unit_contribution_in_stable_source_context',
                                'final_verifier_method': 'fresh_document_counterexample_prompt_and_bidirectional_audit',
                                'statistically_independent_judge': False}, outcome_code='INCOMPLETE')
-    models = list(gens)
-    st.init_models(models)
+    # The escalation writer writes only the one-sentence edits of stalled units, unless it is also on the team.
+    models = [m for m in gens if not (cfg.escalate and m == cfg.escalate and m not in cfg.writers)]
+    st.init_models(list(gens))
     for m, g in gens.items():
         st.set_billing(m, getattr(getattr(g, "pricing", None), "kind", "reported"))
     skipped: dict[str, str] = {}  # writer -> why it was skipped for good
@@ -1581,6 +1616,124 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 raise
         return sorted(failing, key=lambda pid: -(bar(pid) - entry.scores[pid]) * fx.get(pid, 0.5))[:k]
 
+    # ------------------------------------------------------------------ chained, sentence-level steps (chains.py)
+    async def chain_ask(op: str, isl: Island, state: dict, questions: dict) -> dict | None:
+        """One chained Jev step; None when the scorer has no chained steps (an offline fake), so the try falls back."""
+        fn = getattr(scorer, 'chain', None)
+        if not callable(fn):
+            return None
+        async with jev_call(op, 'search', unit=isl.key, questions=len(questions)) as call:
+            answers, cost = await fn(state, questions)
+            call['cost'] = cost
+        st.add_cost('jev', cost)
+        return answers
+
+    async def flagged(isl: Island, entry: Entry) -> list[dict]:
+        """Triage: the parent's sentences that span diagnosis flagged, one finding per sentence (its likeliest defect), likeliest first."""
+        best: dict[tuple[int, int], dict] = {}
+        for f in await diagnostics(isl, entry):
+            k = (f['start'], f['end'])
+            if k not in best or f['violation_probability'] > best[k]['violation_probability']:
+                best[k] = f
+        return sorted(best.values(), key=lambda f: -f['violation_probability'])
+
+    async def select_variant(isl: Island, entry: Entry, found: list[dict]):
+        """Chain 2: code builds edits of a flagged sentence; Jev says which keep its claims and which reads plainest; code picks."""
+        allow = cfg.allow | isl.source.allow
+        for target in found:
+            opts = chains.variants(target['text'], allow)
+            if not opts:
+                continue
+            state, questions = chains.select_questions(target['text'], opts)
+            answers = await chain_ask('select', isl, state, questions)
+            if answers is None:
+                return None
+            keep = [n for n in opts if chains.noul(answers, f'keeps__{n}') >= chains.KEEPS_CLAIMS_MIN]
+            if not keep:
+                continue
+            plain = chains.choice(answers, 'plainest', opts)
+            name = max(keep, key=lambda n: plain[n])
+            return (chains.splice(entry.text, target['start'], target['end'], opts[name]),
+                    f"Picked the {name.replace('_', ' ')} version of a sentence flagged for {BY_ID[target['parameter_id']].label}.",
+                    target, opts[name])
+        return None
+
+    async def recombine(isl: Island, entries: list[Entry], entry: Entry):
+        """Chain 5: sentence versions from other archive texts, judged sentence by sentence for the parent's failing defects;
+        code swaps in each version that is clearly less flagged than the sentence it replaces."""
+        others = [e.text for e in entries if e.text != entry.text]
+        alts = chains.alternatives(entry.text, others, cfg.profile)[:12]
+        failing = [pid for pid, v in req(entry.scores, bar).items() if v < bar(pid) and BY_ID[pid].kind in JEV_KINDS][:6]
+        if not alts or not failing:
+            return None
+        spans = spec.sentence_spans(entry.text, cfg.profile, semantic=True)
+        sentences = {f'current_{i}': entry.text[spans[i].start:spans[i].end] for i in sorted({a.index for a in alts})}
+        sentences.update({f'version_{n}': a.text for n, a in enumerate(alts)})
+        defects = {pid: chains.defect_of(BY_ID[pid]) for pid in failing}
+        state, questions = chains.sentence_defect_questions(sentences, defects)
+        answers = await chain_ask('recombine', isl, state, questions)
+        if answers is None:
+            return None
+        load = {name: sum(chains.noul(answers, f'{name}__{pid}') for pid in defects) for name in sentences}
+        pick: dict[int, tuple[float, chains.Alternative]] = {}
+        for n, a in enumerate(alts):
+            gain = load[f'current_{a.index}'] - load[f'version_{n}']
+            if gain >= chains.RECOMBINE_GAIN and gain > pick.get(a.index, (0.0, a))[0]:
+                pick[a.index] = (gain, a)
+        if not pick:
+            return None
+        new = entry.text
+        for _, a in sorted(pick.values(), key=lambda x: -x[1].start):  # from the end, so earlier offsets stay valid
+            new = chains.splice(new, a.start, a.end, a.text)
+        return new, f"Recombined {len(pick)} sentence{'s' * (len(pick) != 1)} from other archive texts that Jev flagged for fewer defects."
+
+    async def screen(isl: Island, before: str, after: str, pid: str) -> dict | None:
+        """Chain 3: before the full audit and scoring, is the flagged defect gone from the edited sentence, and is its claim kept?"""
+        state, questions = chains.screen_questions(before, after, chains.defect_of(BY_ID[pid]))
+        answers = await chain_ask('screen', isl, state, questions)
+        if answers is None:
+            return None
+        return {key: chains.noul(answers, key) for key in questions}
+
+    async def lost_clauses(isl: Island, passage: str, rewrite: str) -> list[str]:
+        """Chain 4: a shrinking-options loop over the clauses of a source passage the audit says was not preserved: is any
+        clause missing from the rewrite, and which? Code removes each found clause and asks again."""
+        parts = chains.clauses(passage)
+        taken: set[str] = set()
+        remaining = {chains.slug(p, taken): p for p in parts}
+        lost: list[str] = []
+        for _ in range(chains.MAX_LOST_CLAUSES):
+            if not remaining:
+                break
+            state, questions = chains.lost_clause_questions(passage, rewrite, remaining)
+            if len(remaining) == 1:
+                questions.pop('which_missing')  # a Choice needs two options; the companion Noul alone decides
+            answers = await chain_ask('lost_clause', isl, state, questions)
+            if answers is None or chains.noul(answers, 'any_missing') < chains.MISSING_MIN:
+                break
+            if len(remaining) == 1:
+                name = next(iter(remaining))
+            else:
+                probs = chains.choice(answers, 'which_missing', remaining)
+                name = max(probs, key=probs.get)
+            lost.append(remaining.pop(name))
+        return lost
+
+    def assign_chains(slots: list[Slot], isl: Island, entries: list[Entry]) -> list[Slot]:
+        """Turn some of a unit's tries into chained, sentence-level tries, always leaving one whole-text try. A unit that has
+        stalled sends its one-sentence edits to the escalation writer (chain 6)."""
+        if not callable(getattr(scorer, 'chain', None)) or len(slots) < 2:
+            return slots
+        out = list(slots)
+        order = [i for i in range(len(out)) if out[i].label != CONTRAST][::-1]
+        want = [chains.LOCAL] * (max(1, round(len(out) * cfg.chain_share)) if cfg.chain_share > 0 else 0)
+        want += [chains.SELECT] * cfg.select_tries + ([chains.RECOMBINE] * cfg.recombine_tries if len(entries) > 1 else [])
+        escalate = cfg.escalate if (cfg.escalate in gens and isl.stagnant >= cfg.escalate_after and not breaker.tripped(cfg.escalate)) else None
+        for i, label in zip(order, want[:len(out) - 1]):
+            model = escalate if (label == chains.LOCAL and escalate) else out[i].model
+            out[i] = replace(out[i], label=label, focus=FOCI[1][1], other=None, model=model)
+        return out
+
     async def settle(isl: Island) -> None:
         """Re-check near-floor parameters of a passing best, followed by zero-tolerance acceptance.
 
@@ -1793,13 +1946,15 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         plan: list[tuple[Island, list[Entry], Slot]] = []
         for j, isl in enumerate(active):
             entries = [isl.seed_entry] if it <= cfg.seed_rounds else list(isl.archive.entries)
-            plan += [(isl, entries, sl) for sl in plan_slots(shares, cfg.k, it + j, len(entries), rng, cfg.contrast_share, cfg.temp_range)]
+            slots = assign_chains(plan_slots(shares, cfg.k, it + j, len(entries), rng, cfg.contrast_share, cfg.temp_range), isl, entries)
+            plan += [(isl, entries, sl) for sl in slots]
         cands = [Cand(k=n, focus=sl.focus, label=sl.label, model=sl.model, parent=sl.parent, unit=isl.name) for n, (isl, _, sl) in enumerate(plan)]
         st.set(iteration=it, phase=f"round {it}: {len(plan)} tries across {len(writers)} writers" + (f" and {len(active)} units" if len(islands) > 1 else ""), cands=cands)
         before = {i.key: i.archive.best for i in active}
         st.log(f"round {it}: " + "; ".join(f"{i.name + ': ' if i.name else ''}best has {nf(before[i.key])} failing" for i in active)
                + f"; {len(plan)} tries over {', '.join(_short(m) for m in writers)}", "cyan")
         round_t0, round_outcomes, round_retry = time.time(), {}, []
+        lost_budget = {i.key: cfg.lost_clause_checks for i in active}
 
         async def work(c: Cand, isl: Island, entries: list[Entry], slot: Slot) -> None:
             tag = f"{c.k + 1} {_short(slot.model)}" + (f" {isl.name}" if isl.name else "")
@@ -1826,67 +1981,96 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                         focus, other = f"The SECOND TEXT does better on: {labels} Borrow how it handles these, and change nothing else.", sib.text
                     else:
                         focus, other = (f"Fix these failing items with the smallest edits: {labels}" if labels else FOCI[1][1]), None
+                target, code_made, local_sentence = None, None, None
+                if slot.label in (chains.LOCAL, chains.SELECT):
+                    found = await flagged(isl, parent)
+                    if found and slot.label == chains.LOCAL:
+                        target = found[c.k % len(found)]
+                    elif found:
+                        turn = c.k % len(found)
+                        picked = await select_variant(isl, parent, (found[turn:] + found[:turn])[:2])
+                        if picked:
+                            new_text, change_text, target, local_sentence = picked
+                            code_made = (new_text, change_text)
+                elif slot.label == chains.RECOMBINE:
+                    code_made = await recombine(isl, entries, parent)
+                if slot.label in chains.CODE_LABELS and code_made is None:
+                    c.status, c.reason = "skipped", "no variant to try"
+                    rec["outcome"] = "no_variant"
+                    return
+                if target is not None:
+                    rec.update(target_parameter=target['parameter_id'], target_sentence=target['text'][:200])
                 diagnosed = await diagnostics(isl, parent)
-                prompt = build_prompt(parent.text, parent.scores, bar, list(isl.failed), focus, other=other,
-                                      source=starts[isl.key], allow=cfg.allow | src.allow, profile=cfg.profile,
-                                      context=context_for(isl, parent.text), diagnosed=diagnosed)
+                if slot.label == chains.LOCAL and target is not None:
+                    prompt = build_local_prompt(parent.text, target, cfg.allow | src.allow)
+                else:
+                    prompt = build_prompt(parent.text, parent.scores, bar, list(isl.failed), focus, other=other,
+                                          source=starts[isl.key], allow=cfg.allow | src.allow, profile=cfg.profile,
+                                          context=context_for(isl, parent.text), diagnosed=diagnosed)
                 rec.update(prompt_chars=len(prompt), parent_fail=nf(parent), diagnosed=len(diagnosed),
                            targets=[pid for pid, v in req(parent.scores, bar).items() if v < bar(pid)])
                 lap("prepare")
-                async with model_sems.get(slot.model, contextlib.nullcontext()), writer_sem:
+                if code_made is not None:  # a code-built candidate (chains.SELECT or RECOMBINE): no writer call
+                    new, change = code_made
                     lap("queue")
-                    if breaker.tripped(slot.model):
-                        c.status, c.reason = "skipped", "writer skipped after repeated errors"
-                        rec["outcome"] = "skipped"
-                        return
-                    c.status, c.started, c.raw = "generating", time.time(), ""
-                    st.bump(slot.model, "tries")
-                    st.count("tries")
-                    try:
-                        reply = await _streamed(c, gens[slot.model].rewrite(prompt, slot.temp))
-                        new, change, cost = reply
-                    except Exception as e:
-                        if isinstance(e, CostUnavailable):
-                            raise
-                        lap("writer")
-                        st.bump(slot.model, "errors")
-                        st.count("errors")
-                        kind = classify_error(e)
-                        c.status, c.reason = "error", error_reason(e, 80)
-                        rec.update(outcome=f"writer_{kind}", writer_error=error_details(e))
-                        if kind == "fatal":  # a bad key, an empty balance, a plan without this model: every further call would fail the same way
-                            if breaker.trip(slot.model):
+                else:
+                    async with model_sems.get(slot.model, contextlib.nullcontext()), writer_sem:
+                        lap("queue")
+                        if breaker.tripped(slot.model):
+                            c.status, c.reason = "skipped", "writer skipped after repeated errors"
+                            rec["outcome"] = "skipped"
+                            return
+                        c.status, c.started, c.raw = "generating", time.time(), ""
+                        st.bump(slot.model, "tries")
+                        st.count("tries")
+                        try:
+                            reply = await _streamed(c, gens[slot.model].rewrite(prompt, slot.temp))
+                            new, change, cost = reply
+                        except Exception as e:
+                            if isinstance(e, CostUnavailable):
+                                raise
+                            lap("writer")
+                            st.bump(slot.model, "errors")
+                            st.count("errors")
+                            kind = classify_error(e)
+                            c.status, c.reason = "error", error_reason(e, 80)
+                            rec.update(outcome=f"writer_{kind}", writer_error=error_details(e))
+                            if kind == "fatal":  # a bad key, an empty balance, a plan without this model: every further call would fail the same way
+                                if breaker.trip(slot.model):
+                                    st.trip(slot.model)
+                                    skipped[slot.model] = error_reason(e)
+                                    st.event('writer_skipped', model=slot.model, why='fatal_error', error=error_details(e))
+                                    st.log(f"  {_short(slot.model)} cannot be used, skipping it for the rest of the run: {skipped[slot.model]}", "red")
+                                return
+                            if kind == "transient":  # the provider is throttling or the network blinked, the model is not broken: no breaker
+                                st.count("transient")
+                                wait = retry_after_seconds(e)
+                                if wait is not None:
+                                    round_retry.append(wait)
+                                st.log(f"  try {tag} {type(e).__name__}, will retry in the next round", "dim")
+                                return
+                            st.log(f"  try {tag} error: {c.reason}", "red")
+                            if breaker.fail(slot.model):
                                 st.trip(slot.model)
-                                skipped[slot.model] = error_reason(e)
-                                st.event('writer_skipped', model=slot.model, why='fatal_error', error=error_details(e))
-                                st.log(f"  {_short(slot.model)} cannot be used, skipping it for the rest of the run: {skipped[slot.model]}", "red")
+                                st.event('writer_skipped', model=slot.model, why=f'{breaker.limit_for(slot.model)}_errors_in_a_row', error=error_details(e))
+                                st.log(f"  {slot.model}: {breaker.limit_for(slot.model)} errors in a row, skipping it for the rest of the run", "yellow")
                             return
-                        if kind == "transient":  # the provider is throttling or the network blinked, the model is not broken: no breaker
-                            st.count("transient")
-                            wait = retry_after_seconds(e)
-                            if wait is not None:
-                                round_retry.append(wait)
-                            st.log(f"  try {tag} {type(e).__name__}, will retry in the next round", "dim")
-                            return
-                        st.log(f"  try {tag} error: {c.reason}", "red")
-                        if breaker.fail(slot.model):
-                            st.trip(slot.model)
-                            st.event('writer_skipped', model=slot.model, why=f'{breaker.limit_for(slot.model)}_errors_in_a_row', error=error_details(e))
-                            st.log(f"  {slot.model}: {breaker.limit_for(slot.model)} errors in a row, skipping it for the rest of the run", "yellow")
-                        return
-                    lap("writer")
-                    breaker.success(slot.model)
-                    st.add_cost("gen", cost, slot.model)
-                    rec["writer_cost"] = cost
-                    if getattr(reply, "timing", None) is not None:
-                        st.record_timing(slot.model, reply.timing)
-                        rec["writer"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in vars(reply.timing).items()}
+                        lap("writer")
+                        breaker.success(slot.model)
+                        st.add_cost("gen", cost, slot.model)
+                        rec["writer_cost"] = cost
+                        if getattr(reply, "timing", None) is not None:
+                            st.record_timing(slot.model, reply.timing)
+                            rec["writer"] = {k: (round(v, 2) if isinstance(v, float) else v) for k, v in vars(reply.timing).items()}
+                if slot.label == chains.LOCAL and target is not None:  # the writer returned one sentence: splice it into the parent
+                    local_sentence = spec.normalize(new, cfg.profile).strip()
+                    new = chains.splice(parent.text, target['start'], target['end'], local_sentence)
                 new = spec.restore_edges(spec.normalize(new, cfg.profile), src.text)
                 rec.update(words=spec.word_count(new), parent_words=spec.word_count(parent.text), unchanged_from_parent=new == parent.text)
                 c.text, c.change = new, change
                 c.status = "checking"
                 problems = spec.check(new, src)
-                if problems and cfg.repair:
+                if problems and cfg.repair and target is None and code_made is None:  # a one-sentence or code-built try is not re-asked whole
                     c.status = "repairing"
                     try:
                         async with model_sems.get(slot.model, contextlib.nullcontext()), writer_sem:
@@ -1924,6 +2108,18 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                         isl.failed.append(note)
                     return
                 seen.add(spec.edit_key(new))
+                if target is not None and local_sentence is not None:
+                    verdict = await screen(isl, target['text'], local_sentence, target['parameter_id'])
+                    lap("screen")
+                    if verdict is not None:
+                        rec["screen"] = {k: round(v, 3) for k, v in verdict.items()}
+                        stays = verdict['defect_remains'] >= chains.SCREEN_DEFECT_MAX
+                        if stays or verdict.get('claims_kept', 1.0) < chains.SCREEN_CLAIM_MIN:
+                            c.status, c.reason = "rejected", "screened out: " + ("the flagged defect remains" if stays else "the sentence's claim was lost")
+                            rec["outcome"] = "screened"
+                            st.count("screened")
+                            st.log(f"  try {tag} {c.reason}", "dim")
+                            return
                 recall = spec.content_recall(src.text, new)
                 # Lexical overlap is diagnostic; synonyms must not be mistaken for a dropped claim.
                 c.status = "faithful?"
@@ -1938,7 +2134,21 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                     rec["outcome"] = "semantic"
                     c.status, c.reason = 'rejected', '; '.join(audit.problems[:3]) or 'semantic audit has no checks'
                     st.count('semantic')
-                    isl.failed.append(f'Meaning preservation failed: {c.reason}; restore the affected source passage before changing style.')
+                    note = f'Meaning preservation failed: {c.reason}; restore the affected source passage before changing style.'
+                    worst = sorted((v, k) for k, v in audit.checked.items() if v < preservation.AUTO_ACCEPT and k.startswith(preservation.PASSAGE_CHECKS))
+                    if worst and lost_budget.get(isl.key, 0) > 0:
+                        lost_budget[isl.key] -= 1
+                        idx = int(worst[0][1].rsplit('_', 1)[1])
+                        source_spans = spec.sentence_spans(src.text, semantic=True)  # the audit's own passage split
+                        if idx < len(source_spans):
+                            passage = src.text[source_spans[idx].start:source_spans[idx].end]
+                            lost = await lost_clauses(isl, passage, new)
+                            lap("lost_clause")
+                            rec["lost_clauses"] = lost
+                            note = (f'An edit lost meaning from the source sentence "{passage}"'
+                                    + (': it no longer says ' + '; '.join(f'"{x}"' for x in lost) if lost else '')
+                                    + '. Keep that said, in plain words, while fixing the style.')
+                    isl.failed.append(note)
                     st.log(f'  try {tag} needs semantic review: {c.reason}', 'yellow')
                     return
                 faith = audit_floor(audit)

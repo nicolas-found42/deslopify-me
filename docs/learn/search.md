@@ -33,6 +33,10 @@ A unit that passes with a parameter close to its floor keeps searching for margi
 Asking again in a new order measures stability. It is the same judge, so the readings are not independent votes. A reading is never retried until it comes out favorable.
 :::
 
+## Escalation
+
+A unit that has gone two rounds without a new best can send its one-sentence edits to a stronger writer, named with [`--escalate`](../reference/cli.md#--escalate). The stronger writer sees only the flagged sentences, so it costs little. Without it, the unit keeps its team.
+
 ## Polish
 
 A unit that passes stops. [`--polish`](../reference/cli.md#--polish) keeps it searching for this many rounds without a new best. It is 0 by default, so acceptable wording is not rewritten.

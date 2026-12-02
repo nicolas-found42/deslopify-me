@@ -22,8 +22,8 @@ from pathlib import Path
 
 WRITER_ERRORS = ("writer_transient", "writer_fatal", "writer_other")
 # Where a try can end, in pipeline order. "scored" tries reached the battery; the rest stopped earlier.
-OUTCOMES = ("skipped", *WRITER_ERRORS, "gates", "duplicate_parent", "duplicate", "semantic", "faithful", "scored", "engine_error", "cancelled", "unknown")
-STAGES = ("prepare", "queue", "writer", "repair", "checks", "audit", "score", "recheck", "after")
+OUTCOMES = ("skipped", "no_variant", *WRITER_ERRORS, "gates", "duplicate_parent", "duplicate", "screened", "semantic", "faithful", "scored", "engine_error", "cancelled", "unknown")
+STAGES = ("prepare", "queue", "writer", "repair", "checks", "screen", "audit", "lost_clause", "score", "recheck", "after")
 DEGRADED_ERROR_SHARE = 0.20  # more writer calls failing than this and the run did not get the tries it was configured for
 
 
