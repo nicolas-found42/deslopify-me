@@ -5,7 +5,7 @@
     "schema_version": 3,
     "rubric_version": "3.0",
     "judge_model": "typesafe/jev-1.14-20261014",
-    "manifest_hash": "79ffc49caac731fb3e5d2b16e9c1902d7f7a8e90165dd4f2731823678bd18a25",
+    "manifest_hash": "1ecc913732bc8a94d858de0f51f369e7a18132904ca0f975ca4e3330b4081002",
     "calibration_status": "pending",
     "acceptance": "all_parameters_all_scopes"
   },
@@ -216,7 +216,7 @@
       "scope": "document",
       "criteria": {
         "true": "Paragraphs share an identical template that reflects a generator's pattern rather than the content.",
-        "false": "Similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure."
+        "false": "Any text with fewer than three paragraphs, which cannot show a repeated template; similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure."
       },
       "acceptable_levels": [],
       "rubric_version": "3.0",

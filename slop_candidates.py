@@ -106,7 +106,7 @@ CANDIDATES: dict[str, dict] = {
         "varied paragraph shape",
         "Do the paragraphs follow one mechanical template (same length, same opening move, same closing move) regardless of content?",
         "Paragraphs share an identical template that reflects a generator's pattern rather than the content.",
-        "Similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure.",
+        "Any text with fewer than three paragraphs, which cannot show a repeated template; similar paragraphs in forms, FAQs, specifications or other genres where a fixed shape is expected; academic sections with conventional structure.",
         "Let each paragraph's shape follow its content: drop template openers or closers that repeat.",
         group="structure", scope="document"),
     "opener_repetition": rate(

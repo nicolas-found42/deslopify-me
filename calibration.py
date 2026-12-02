@@ -599,6 +599,9 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] in ("prepare", "freeze"):
         return _preparation_cli(argv)
+    if argv and argv[0] in ("plan", "template", "compare-framing"):
+        from calibration_plan import cli
+        return cli(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path)
     parser.add_argument("--out", required=True, type=Path)
