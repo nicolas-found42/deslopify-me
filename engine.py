@@ -35,6 +35,7 @@ import providers
 import units as units_mod
 from evaluation import (SCHEMA_VERSION, ContextBudgetExceeded, EvaluationError, ScoreRecord, answer_record,
                         evaluate, policy_hash, probability, question_batches, text_hash, validate_scores)
+import battery as battery_mod
 from battery import BATTERY, BY_ID, DEFAULT_JUDGE, threshold_of
 from slop_candidates import CONTEXT as RUBRIC_CONTEXT, POSITIVE_POLARITY
 from state import Cand, RunState, cost_text, timing_summary
@@ -472,6 +473,17 @@ class JevScorer:
         # and markup (MARKUP_VISIBLE). Every text in a request gets the same view: a raw original next to a masked text reads as
         # names and code removed (unchanged config docs input: generic_content 0.13), and markup is visible only where it is judged.
         pid_of = lambda k: occurrences[k][0] if k in occurrences else k  # noqa: E731
+        # Decided in code (project owner's decision, 2026-12-02): original headings are protected and the structure check rejects
+        # any added or removed heading, so when the rewrite's headings are the source's, heading_style has nothing of the rewrite to
+        # judge. The judge scored the source's own heading instead (config docs 0.54 as is, 0.53 with a heading added).
+        decided = {}
+        if original and 'heading_style' in BY_ID and 'heading_style' in battery_mod.CODE_DECIDABLE and _headings(text) == _headings(original):
+            decided['heading_style'] = ScoreRecord(
+                'heading_style', 1.0, 'code', text_hash(text), text_hash(original), policy_hash(state), stage, model='code',
+                rubric_version=getattr(BY_ID['heading_style'], 'rubric_version', ''),
+                calibration_status=getattr(BY_ID['heading_style'], 'calibration_status', 'provisional'),
+                normalization={'decided_in_code': 'the headings are exactly the source headings'})
+            questions = {k: q for k, q in questions.items() if pid_of(k) not in decided}
         groups: dict[tuple[bool, bool, bool], dict] = {}
         for k, q in questions.items():
             pid = pid_of(k)
@@ -503,6 +515,7 @@ class JevScorer:
                                                                 'raw': record.raw, 'request_id': record.request_id})
                 else:
                     records[pid] = record
+        records.update(decided)
         expected = {p.id for p in BATTERY if p.kind in JEV_KINDS}
         validate_scores({pid: r.score for pid, r in records.items()}, expected)
         for pid, record in list(records.items()):
@@ -951,6 +964,10 @@ def build_prompt(text: str, scores: dict[str, float], bar: Callable[[str], float
 
 
 # --------------------------------------------------------------------------- objective
+def _headings(text: str) -> list[str]:
+    return [span.text.strip() for span in preservation.protected_spans(text) if span.kind == 'heading']
+
+
 def _analysis_view(text: str, profile: str = 'general') -> str:
     return spec.analysis_view(text, profile=profile)
 

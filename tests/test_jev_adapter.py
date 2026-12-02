@@ -255,3 +255,15 @@ def test_formatting_questions_see_markup_in_both_texts():
             assert '**' not in state['text']
     assert any({key.split('__')[0] for key in q} & engine.FORMAT_RELATIVE for _, q in client.requests)
     assert any('paragraph_uniformity' in q and '**' in state['text'] for state, q in client.requests)
+
+
+def test_heading_style_is_decided_in_code_when_the_headings_are_the_sources():
+    """The rewrite cannot change headings, and the judge scored the source's own heading (0.54 as is, 0.53 with one added)."""
+    client = WireClient()
+    source = '## Overview\n\nThe loader reads files quickly.\n'
+    records, _ = asyncio.run(scorer(client).score_detailed('## Overview\n\nThe loader reads files.\n', original=source))
+    assert records['heading_style'].score == 1.0 and records['heading_style'].model == 'code'
+    assert not any(key.split('__')[0] == 'heading_style' for _, q in client.requests for key in q)
+    client = WireClient()
+    records, _ = asyncio.run(scorer(client).score_detailed('## Overview\n\n## Usage\n\nThe loader reads files.\n', original=source))
+    assert any(key.split('__')[0] == 'heading_style' for _, q in client.requests for key in q)  # a changed heading is judged

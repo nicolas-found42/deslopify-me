@@ -15,6 +15,9 @@ DEFAULT_THRESHOLD = 0.80  # compatibility only; loaded manifests require explici
 DEFAULT_JUDGE = "typesafe/jev-1.14-20261014"
 SCHEMA_VERSION = 3
 RUBRIC_VERSION = "3.3"
+# Parameters the engine decides in code when the judge has nothing of the rewrite to judge (engine.score_detailed):
+# heading_style passes when the rewrite's headings are exactly the source's, which the protected-span and structure checks require.
+CODE_DECIDABLE = frozenset({"heading_style"})
 BATTERY_FILE = Path(__file__).parent / "battery_deslop.json"
 EXPECTED_IDS = frozenset((
     "ai_disclosure", "bold_emphasis", "bold_leadin", "both_sides", "challenges_formula",

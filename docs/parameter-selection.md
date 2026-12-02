@@ -180,6 +180,8 @@ A generic aspirational closing line ("By working together, we can unlock a susta
 | `positive_skew` was absolute, and a celebratory update has no downside to keep. | The unchanged bullets source read 0.60 against 0.68. | Project owner's decision: source-relative, so the defect is a rewrite more one-sided than its source. Unchanged positive source 0.97; drawbacks kept 0.89–0.90; drawbacks dropped or softened 0.01. |
 | Source-relative `generic_content` counted an allowed deletion as genericness. | The memo sign-off without "Let's make Q3 our best quarter yet!" read 0.55 (the dropped sentence named Q3). | Omissions are left to the meaning audit. Same sign-off 0.77–0.82; probe 10 of 10 right; made-generic rewrites still 0.04–0.08. |
 
+`heading_style` is decided in code (project owner's decision): when the rewrite's headings are exactly the source's, it passes without a question (`battery.CODE_DECIDABLE`). Original headings are protected and the structure check rejects added or removed headings, so the judge had nothing of the rewrite to judge. It scored the source's own heading instead: config docs 0.54 as is, 0.53 with a heading added. That failed config docs' final check at 0.52–0.54. A changed heading is still judged.
+
 Floors: `positive_skew` and `paragraph_uniformity` use 0.70 now that their definitions changed (`paragraph_uniformity`'s corpus floor was already 0.70); every other corpus floor is kept.
 
 ## Limits

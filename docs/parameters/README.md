@@ -36,6 +36,8 @@ A faithful rewrite cannot make a generic source specific without inventing detai
 
 `positive_skew` is a property of the whole document, so a unit is judged inside its document: the other units at their current source text, in the state's `context.document`. `paragraph_uniformity` gets the document for the same reason: a unit is one paragraph, so alone it read 0.99 while the document read 0.71–0.73; with the document it reads 0.73–0.78. Only these two questions get the document. The config docs description unit is wholly positive, but its caveat sits in another unit. Alone it scored 0.27–0.35; with its document, 0.89.
 
+`heading_style` is not asked when the rewrite's headings are exactly the source's: the checks already forbid changing them, so it passes in code (`battery.CODE_DECIDABLE`).
+
 Span diagnosis never sees the original.
 
 ## What writers see
