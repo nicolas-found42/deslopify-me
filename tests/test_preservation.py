@@ -114,7 +114,7 @@ def test_sentence_review_keeps_decimal_abbreviation_and_citation_context():
     source = 'Dr. Smith reported $33.989 billion (Smith et al., 2026). The trial may work.'
     assert preservation.assertions(source) == ['Dr. Smith reported $33.989 billion (Smith et al., 2026).', 'The trial may work.']
     _, questions = preservation.audit_request(source, source)
-    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'document_relationships', 'document_scope'} == set(questions)
+    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'closing_1', 'document_relationships', 'document_scope'} == set(questions)
 
 
 def test_outer_whitespace_and_paragraph_count_preserved():
@@ -342,3 +342,16 @@ def test_condition_modality_and_attribution_questions_share_the_filler_definitio
     assert 'condition_0' in questions
     assert '`original_passage_filler[0]`' in questions['condition_0']['criteria']['true']
     assert state['original_passage_filler'][0]
+
+
+def test_a_closing_passage_judged_generic_aspiration_may_be_dropped_and_only_then():
+    source = 'Revenue grew 18%. Together, we can shape a brighter tomorrow.'
+    _, questions = preservation.audit_request(source, 'Revenue grew 18%.')
+    assert 'closing_1' in questions and 'closing_0' not in questions
+    answers = {k: .95 for k in questions}
+    answers.update(preserved_1=.2, closing_1=.9)
+    assert preservation.Audit(answers, tuple(questions)).accepted  # generic aspiration: its checks are waived
+    answers.update(closing_1=.4)
+    assert not preservation.Audit(answers, tuple(questions)).accepted  # not clearly generic: the passage must stay
+    answers.update(preserved_1=.95, preserved_0=.2, closing_1=.9)
+    assert not preservation.Audit(answers, tuple(questions)).accepted  # only the closing passage is waived

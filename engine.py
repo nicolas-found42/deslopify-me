@@ -1322,7 +1322,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         it never caught a change the audit missed and rejected 14 of 15 audit-accepted edits for accumulating
         allowed softenings (docs/parameter-selection.md).
         """
-        return probability(min(audit.probabilities.values()), 'faithful')
+        return probability(min(audit.checked.values()), 'faithful')
 
     async def jev_faithful(original: str, t: str) -> float:
         async with jev_call('faithful', 'search', candidate_hash=text_hash(t)) as call:
@@ -1394,7 +1394,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         # A rejection that rests only on answers just under the floor gets the style re-check: agreeing readings settle at the
         # lower one, a split goes to the median of three. Without it one noisy reading bans a correct edit for the whole run,
         # because the rejected text counts as tried (long memo: condition_0 0.53 on an intact condition, then 42 duplicates).
-        near = lambda a: [k for k, v in a.probabilities.items() if v < preservation.AUTO_ACCEPT]  # noqa: E731
+        near = lambda a: [k for k, v in a.checked.items() if v < preservation.AUTO_ACCEPT]  # noqa: E731
         failing = near(audit)
         if failing and all(audit.probabilities[k] >= preservation.AUTO_ACCEPT - RECHECK_BAND for k in failing):
             readings = {k: [audit.probabilities[k]] for k in failing}
@@ -1903,8 +1903,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                 audit = await semantic_audit(src.text, new, stage='candidate', unit=isl.key)
                 lap("audit")
                 rec.update(audit_questions=len(audit.expected),
-                           audit_failed={k: round(v, 3) for k, v in audit.probabilities.items() if v < preservation.AUTO_ACCEPT},
-                           audit_min=round(min(audit.probabilities.values()), 3) if audit.probabilities else None)
+                           audit_failed={k: round(v, 3) for k, v in audit.checked.items() if v < preservation.AUTO_ACCEPT},
+                           audit_min=round(min(audit.checked.values()), 3) if audit.checked else None)
                 if not audit.accepted:
                     rec["outcome"] = "semantic"
                     c.status, c.reason = 'rejected', '; '.join(audit.problems[:3]) or 'semantic audit has no checks'

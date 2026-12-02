@@ -167,6 +167,10 @@ Three benchmark runs on nearly the same code passed 5, 4 and 3 of 8. Every failu
 - **`paragraph_uniformity` sees the document**, like `positive_skew`: a unit is one paragraph (0.99 alone; the document read 0.71–0.73; the unit with its document 0.73–0.78).
 - **Duplicates are a symptom, not a cause.** Writers return the same text from different prompts: climate gave 10 distinct replies to 40 calls. Temperature reaches the provider (one identical prompt gave 4 replies in 5 calls). Two countermeasures were measured and removed because neither changed the repeat rate: listing the edits already tried on a parent (65% → 72% repeats) and giving each contrast try its own target (72%). The replies converge because the remaining failures need an edit the meaning audit forbids. In climate, every faithful rewrite fails `closer` (0.03–0.05), and dropping the closing claim fails the audit (0.13).
 
+### Generic closing lines (project owner's decision, 2026-12-02)
+
+A generic aspirational closing line ("By working together, we can unlock a sustainable future for generations to come") may now be dropped, like the upbeat sign-off the audit already allowed. Adding that permission to the criteria did not work: the dropped essay closer still read 0.20, with 0.22 on the possibility question. So the audit now asks a separate judgment about the source's last passage (`closing_i`): is it generic aspiration that adds no specific fact, request, commitment or warning? When Jev answers yes with P ≥ 0.70, code waives that passage's checks (`Audit.checked`). The writers' `closer` fix line says the same. Live probe, two new cases: the essay with its closer dropped is accepted; a notice whose closing commitment ("From April 2, all loans will be handled at the new building") is dropped is still rejected (`closing_2` 0.00). Result: 0 wrong of 38.
+
 ## Limits
 
 - "Human" is a strong prior, not a label. MAGE's human domains include casual Yelp and Reddit prose, which contains real comma splices and long sentences; a copy-editing tool would want some of the removed checks.

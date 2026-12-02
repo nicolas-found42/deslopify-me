@@ -6,7 +6,7 @@
     "schema_version": 3,
     "rubric_version": "3.2",
     "judge_model": "typesafe/jev-1.14-20261014",
-    "manifest_hash": "02ec836f6a2d1975e56bc9a0e3961aa86b5f0b4997208dda8e03e33fd7f3da6c",
+    "manifest_hash": "88868bc84f096332d8f005f6066596edec4241df236dff04184dbd8f1161acfe",
     "calibration_status": "pending",
     "acceptance": "all_parameters_all_scopes"
   },
@@ -615,7 +615,7 @@
       "calibration_status": "pending",
       "floor_origin": "proxy_corpus:549478a6abcd",
       "calibration_context": {},
-      "fix": "End on the last substantive point or the real next step. A closing that makes a claim, recommendation or request stays, restated plainly.",
+      "fix": "End on the last substantive point or the real next step: drop a generic upbeat closing line that adds no specific fact, request, commitment or warning. A closing that makes a specific claim, recommendation or request stays, restated plainly.",
       "aggregate": "global"
     },
     {

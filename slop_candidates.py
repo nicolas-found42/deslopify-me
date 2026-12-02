@@ -228,7 +228,7 @@ CANDIDATES: dict[str, dict] = {
         "Does the document end with a generic upbeat takeaway, moral or bigger-picture prediction?",
         "The ending is a generic upbeat prediction, repetitive moral or unsupported bigger-picture claim.",
         "Endings that summarize a long document usefully, state next steps, sign off in a message, or carry a sourced conclusion.",
-        "End on the last substantive point or the real next step. A closing that makes a claim, recommendation or request stays, restated plainly.",
+        "End on the last substantive point or the real next step: drop a generic upbeat closing line that adds no specific fact, request, commitment or warning. A closing that makes a specific claim, recommendation or request stays, restated plainly.",
         scope="document", inject="generic"),
     "section_summary": located(
         "no mid-text recaps",

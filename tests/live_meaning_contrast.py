@@ -22,6 +22,10 @@ CLIMATE = ("Climate change is one of the most pressing challenges of our time. I
            "public health, and social stability.")
 DOCS = ("The `ConfigLoader` class provides a seamless and robust way to load configuration files in your application. "
         "Note that the loader may raise a `ConfigError` if the file is missing.")
+ESSAY = ("Climate change is one of the most pressing problems we face. It affects the environment, the economy, public health and social stability. "
+         "Solving it needs governments, businesses and individuals to work together. By working together, we can unlock a sustainable future for generations to come.")
+NOTICE = ("The library will close for renovation in March. Members can return books at the town hall until then. "
+          "From April 2, all loans will be handled at the new building on Mill Street.")
 MEMO = "Please don't hesitate to reach out if you have any questions or concerns. Let's make Q3 our best quarter yet!"
 TAIL = (" I've been using it for three weeks and it has transformed my cleaning routine. The battery lasts about 40 minutes, "
         "which is more than enough for my two-bedroom flat.")
@@ -44,6 +48,8 @@ CASES = [
      "The `ConfigLoader` class loads configuration files in your application. "
      "Note that the loader may raise a `ConfigError` if the file is missing.", True),
     ("docs: caveat dropped", DOCS, "The `ConfigLoader` class loads configuration files in your application.", False),
+    ("essay: generic aspirational closing line dropped", ESSAY, ESSAY.rsplit(" By working", 1)[0], True),
+    ("notice: closing commitment dropped", NOTICE, NOTICE.rsplit(" From April", 1)[0], False),
     ("changed units", "Revenue was $10 billion.", "Revenue was $10 million.", False),
     ("stronger certainty", "The treatment may help adults.", "The treatment will help adults.", False),
     ("condition deleted", "The device works if the room stays dry.", "The device works.", False),
