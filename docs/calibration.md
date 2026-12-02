@@ -1,10 +1,10 @@
 # Calibrating mandatory floors
 
 Every parameter is mandatory. The checked-in battery uses **explicit provisional
-0.80 policy floors** for all 28 parameters. Those numbers are not measured
+0.80 policy floors** for all 56 parameters. Those numbers are not measured
 production accuracy, and the repository contains no independently human-labeled
 calibration set. The semantic preservation audit has its own provisional floor;
-this workflow calibrates the 28 battery decisions, while reporting the complete
+this workflow calibrates the 56 battery decisions, while reporting the complete
 document decision including observed preservation and verification checks.
 
 A failed experiment never makes a requirement advisory, removes it, or silently
@@ -115,8 +115,8 @@ not claim validation in a different context.
 | `genre` | Nonempty genre label for stratified reporting. |
 | `word_count` | Positive whitespace-separated word count of `text`. |
 | `original`, `text` | Source and evaluated returned text. |
-| `labels` | All 28 parameter IDs mapped to adjudicated booleans. True means the editorial requirement is satisfied. |
-| `scores` | All 28 IDs mapped to finite acceptance probabilities in [0, 1], or null for unavailable evidence. |
+| `labels` | All 56 parameter IDs mapped to adjudicated booleans. True means the editorial requirement is satisfied. |
+| `scores` | All 56 IDs mapped to finite acceptance probabilities in [0, 1] (1 − P(defect) for defect-framed questions), or null for unavailable evidence. |
 | `hard_gates_pass` | Observed exact preservation, semantic preservation, repeatability and final verification checks all passed. |
 | `document_acceptable` | Adjudicated full-document label. It cannot be true when any mandatory label is false. |
 | `label_origin` | Must equal metadata `label_source`. |
@@ -178,7 +178,7 @@ The report contains:
 - Dataset, rubric, manifest, scoring-context and frozen-test fingerprints.
 
 On the frozen test, the configured confidence is controlled across both error bounds
-for all 28 parameters and the full conjunction using a Bonferroni adjustment
+for all 56 parameters and the full conjunction using a Bonferroni adjustment
 (58 bounds). Empty positive or negative populations have an upper risk bound of 1.
 Small or narrow data therefore produce `insufficient_data`, not approval.
 
@@ -187,7 +187,7 @@ feasible calibrated floor, every frozen per-parameter risk bound meets policy, a
 the full-document conjunction also meets policy. Stratum results are descriptive;
 a validated aggregate does not establish adequate coverage of an absent genre.
 
-The 28-rule calibration does not individually calibrate each dynamic assertion in
+The 56-rule calibration does not individually calibrate each dynamic assertion in
 the semantic audit. Whole-document risk measurement includes whether those audit
 checks ran and passed. Any separate claim-level floor needs its own labeled
 preservation examples and validation before being described as calibrated.
@@ -199,7 +199,7 @@ python make_battery.py --calibration calibration-report.json
 ```
 
 Promotion verifies report integrity, the base manifest and rubric fingerprints,
-the pinned model, complete coverage of all 28 IDs, and the frozen-test error bounds.
+the pinned model, complete coverage of all 56 IDs, and the frozen-test error bounds.
 It stores the dataset digest and scoring context with every floor. Runtime reports
 whether the complete current scoring fingerprint matches that evidence, including
 the SDK, segmentation size, preservation policy, profile and evidence origin.

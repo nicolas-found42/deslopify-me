@@ -25,6 +25,7 @@ from textual.widgets import Button, Collapsible, DataTable, Footer, Header, Inpu
 from textual.widgets.option_list import Option
 
 import engine
+from battery import BATTERY
 import providers
 import runner
 import spec
@@ -306,7 +307,7 @@ class SetupScreen(Screen):
                     yield Input(str(s.k), type="integer", id="k")
                     yield Static("keep words", classes="label")
                     yield Input(s.allow, placeholder="robust,landscape", id="allow", tooltip="Stock words that may stay in the text")
-                yield Static("All 28 criteria must pass, followed by final document validation.", classes="hint")
+                yield Static(f"All {len(BATTERY)} criteria must pass, followed by final document validation.", classes="hint")
                 yield Static("Search limits  (s stops after the round, x stops now)", classes="title")
                 with Horizontal(classes="options"):
                     yield Static("budget $", classes="label")

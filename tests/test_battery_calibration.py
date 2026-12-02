@@ -42,9 +42,11 @@ def policy():
 def test_manifest_covers_every_requirement_with_explicit_provisional_floors():
     loaded = battery.load()
     assert {p.id for p in loaded} == battery.EXPECTED_IDS
-    assert len(loaded) == 28
+    assert len(loaded) == 56
     assert all(p.required and p.threshold == .8 and p.calibration_status == "pending" for p in loaded)
-    assert sum(p.kind == "hybrid" for p in loaded) == 11
+    assert sum(p.kind == "hybrid" for p in loaded) == 32
+    assert all(p.fix.strip() for p in loaded)
+    assert {p.aggregate for p in loaded if p.kind == "hybrid"} == {"worst_occurrence", "document_rate"}
     assert battery.BY_ID["plain"].acceptable_levels == (1, 2)
     assert battery.BY_ID["voice"].required and battery.BY_ID["vague"].required
     assert battery.manifest_hash(loaded) == manifest()["meta"]["manifest_hash"]
@@ -249,7 +251,7 @@ def test_report_includes_length_and_genre_strata_and_reliability():
     assert "501+" in frozen["strata"]["length"]
     assert "long report" in frozen["strata"]["genre"]
     assert frozen["per_parameter"]["faithful"]["reliability"]["bins"]
-    assert report["confidence_policy"]["comparisons"] == 58
+    assert report["confidence_policy"]["comparisons"] == 2 * (56 + 1)
 
 
 def test_rewritten_report_cannot_promote_floors_without_intact_digest():
@@ -321,7 +323,10 @@ def test_actual_engine_sdk_wire_evidence_imports_unlabeled_annotations(tmp_path,
                 answers[key] = {"type": "score", "score": .99 * (len(levels) - 1), "confidence": .99,
                                 "probabilities": probabilities, "legend": dict(enumerate(levels))}
             else:
-                answers[key] = {"type": "noul", "noul": .99}
+                # Rubric 3.0 asks style questions as "is the defect present?"; preservation gates keep "is it preserved?".
+                pid = key.split("__")[0]
+                defect_question = pid in battery.BY_ID and battery.BY_ID[pid].kind in ("jev", "hybrid")
+                answers[key] = {"type": "noul", "noul": .01 if defect_question else .99}
         return httpx2.Response(200, json={"model": battery.DEFAULT_JUDGE, "usage": {"cost": 0}, "answers": answers})
 
     def mocked_client(**kwargs):
@@ -401,7 +406,7 @@ def test_successful_promotion_requires_negative_and_positive_family_coverage_for
     report = calibration.run_calibration(metadata, rows, "simulated-test-data", battery.BATTERY, policy())
     assert report["status"] == "validated"
     promoted = make_battery.from_calibration(battery.BATTERY, report)
-    assert len(promoted) == 28 and all(p.required and p.calibration_status == "validated" for p in promoted)
+    assert len(promoted) == 56 and all(p.required and p.calibration_status == "validated" for p in promoted)
     assert all(p.calibration_context == metadata["scorer"] for p in promoted)
     # Lose negative evidence for just one requirement: all-parameter promotion fails.
     for row in rows:

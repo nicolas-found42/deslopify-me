@@ -2,7 +2,7 @@
 
 Edit formulaic prose while preserving what it says. Writer models propose edits; TypeSafe Jev supplies typed judgments; code decides which candidates can replace the source.
 
-**All 28 parameters are mandatory in both profiles.** A result passes only when every parameter clears its own explicit floor, all preservation checks pass, and the exact assembled output completes final validation. A high mean cannot compensate for a failed or missing parameter.
+**All 56 parameters are mandatory in both profiles.** A result passes only when every parameter clears its own explicit floor, all preservation checks pass, and the exact assembled output completes final validation. A high mean cannot compensate for a failed or missing parameter.
 
 For academic papers, use `--profile academic` to give the judge and writers scholarly context. Both profiles protect quotations, citations, references, tables, and numeric occurrences and require bidirectional meaning review. The tool does not verify the truth of the source or determine its authorship.
 
@@ -74,7 +74,7 @@ This prints JSON and exits 1 if deterministic preservation checks fail, 0 if the
 
 The exact recognizer covers common Markdown and citation forms. It is not a complete Markdown, APA, or document-format parser. Numerical string checks do not bind every number to its entity, measure, unit, or time period; the semantic checks address those relationships but are fallible. Review consequential academic edits. See [academic-safety.md](docs/academic-safety.md) for the policy and its limits.
 
-`--profile general` is the default. It has the same mandatory parameter coverage and bidirectional semantic admission checks as academic mode; the profile changes the writing context, never which rules may be skipped. The meaning check is told which stock wording it detected in each source sentence (the `lex_stock`, stock-phrase, “not merely X; rather Y”, padding-transition and intensifier patterns); dropping that wording and the generic framing it carries does not count as an omission, but every claim it decorates must remain, and a listed word with a specific technical meaning stays substantive.
+`--profile general` is the default. It has the same mandatory parameter coverage and bidirectional semantic admission checks as academic mode; the profile changes the writing context, never which rules may be skipped. The meaning check is told which stock wording it detected in each source sentence (the stock-word, stock-phrase, “not merely X; rather Y” frame, padding-transition and intensifier patterns; a contrast is listed by its frame words only); dropping that wording and the generic framing it carries does not count as an omission, but every claim it decorates must remain, and a listed word with a specific technical meaning stays substantive.
 
 ## Results and stopping
 
@@ -99,7 +99,7 @@ A passing result and a search limit are different outcomes:
 
 The displayed mean is diagnostic. It is not a percentage of writing quality and has no authority to approve a result. `--target-grade` is retained only as an optional polishing aim after all mandatory floors pass. `--polish` defaults to 0 to avoid unnecessary rewrites. Repeating a judgment checks stability; shuffling question order does not make it an independent judge. The separate final assessment evaluates the complete returned document and is bound to its SHA-256 hash.
 
-Every score must be present, finite, within its valid range and of the expected response type. For the ordinal `plain` rubric, acceptance uses the probability assigned to acceptable levels, not the normalized expected level. Missing answers and uncertainty block approval. A document containing only protected material is returned unchanged with `NO_EDITABLE_CONTENT`, not a fabricated 28/28 pass.
+Every score must be present, finite, within its valid range and of the expected response type. For the ordinal `plain` rubric, acceptance uses the probability assigned to acceptable levels, not the normalized expected level. Missing answers and uncertainty block approval. A document containing only protected material is returned unchanged with `NO_EDITABLE_CONTENT`, not a fabricated 56/56 pass.
 
 Stopping after the round lets the tries in flight finish and count. Stop now, and the time limit, drop the tries still in flight but keep safely admitted candidates. Exit 0 means the full acceptance contract passed; 1 means it did not, including incomplete and protected-only inputs. A stopped run can write a preserved candidate or the original while returning nonzero. A candidate that failed semantic admission cannot become the fallback. A runtime error does not overwrite the requested output. Unknown or invalid provider costs stop editing rather than silently counting as zero.
 
@@ -111,7 +111,7 @@ See [acceptance-policy.md](docs/acceptance-policy.md) for the full acceptance co
 
 ## Calibrating floors
 
-Use separately labeled document families for rubric development, threshold calibration and a frozen final evaluation. All variants of an original must stay in one split. Each record needs labels and scores for all 28 parameters, provenance, genre/length information and the scoring configuration fingerprint. Select explicit false-acceptance and false-rejection targets before inspecting test results.
+Use separately labeled document families for rubric development, threshold calibration and a frozen final evaluation. All variants of an original must stay in one split. Each record needs labels and scores for all 56 parameters, provenance, genre/length information and the scoring configuration fingerprint. Select explicit false-acceptance and false-rejection targets before inspecting test results.
 
 ```sh
 uv run python calibration.py labeled-evaluations.jsonl --out calibration-report.json --max-false-accept 0.05 --max-false-reject 0.10
@@ -152,6 +152,6 @@ The five research clones now live under [reference-projects/](reference-projects
 
 ## Files
 
-The 28 scoring parameters, what each one means and exactly how it is scored are documented in [docs/parameters/](docs/parameters/README.md).
+The 56 scoring parameters, the question each asks and the fix each gives writers are documented in [docs/parameters/](docs/parameters/README.md).
 
 `deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard (word diffs, writer lanes, the latest edit's glow); [tui-research.md](docs/tui-research.md) records why it uses rich, Textual and `difflib` and no further library. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.

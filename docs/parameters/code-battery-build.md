@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Source: how the battery was built
 
 The files that screen candidate phrasings, derive thresholds and generate `battery_deslop.json`, plus the experiment behind `faithful`. Line-for-line copies, taken at commit `4eadaaf`. Read-only: edit the originals in the repository root. See [code-index.md](code-index.md) for where each rule lives.

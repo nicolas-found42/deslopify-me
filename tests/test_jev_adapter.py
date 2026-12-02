@@ -25,7 +25,10 @@ class WireClient:
                                 'legend': {str(i): level for i, level in enumerate(q['criteria'])},
                                 'probabilities': {str(i): float(i == 1) for i in range(len(q['criteria']))}}
             else:
-                answers[key] = {'type': 'noul', 'noul': .99}
+                # Style questions ask whether a defect is present (rubric 3.0); everything else asks whether it is acceptable.
+                pid = key.split('__')[0]
+                defect = pid in engine.BY_ID and engine.BY_ID[pid].kind in ('jev', 'hybrid')
+                answers[key] = {'type': 'noul', 'noul': .01 if defect else .99}
         raw = {'model': engine.DEFAULT_JUDGE, 'id': f'offline-{len(self.requests)}',
                'answers': answers, 'usage': {'cost': 0}}
         if self.transform:
@@ -62,20 +65,57 @@ def test_allowed_term_policy_reaches_hybrid_judge_and_localizer():
     client = WireClient()
     asyncio.run(scorer(client).score_detailed('We use Harness.', original='We use Harness.', allow=frozenset({'harness'})))
     assert all(state['allowed_terms'] == ['harness'] for state, _ in client.requests)
-    assert not any('lex_stock__occurrence' in key for _, questions in client.requests for key in questions)
-    assert any('lex_stock' in questions for _, questions in client.requests)  # aggregate criterion still mandatory
+    assert not any('stock__occurrence' in key for _, questions in client.requests for key in questions)
+    assert any('stock' in questions for _, questions in client.requests)  # aggregate criterion still mandatory
 
 
 def test_a_bad_occurrence_cannot_be_averaged_away_by_global_hybrid_score():
     def fail_occurrence(raw):
         for key, value in raw['answers'].items():
-            if key.startswith('lex_stock__occurrence'):
-                value['noul'] = .1
+            if key.startswith('stock__occurrence'):
+                value['noul'] = .9  # P(defect) for this occurrence
 
     records, _ = asyncio.run(scorer(WireClient(fail_occurrence)).score_detailed('We leverage methods.'))
-    assert records['lex_stock'].score == .1
-    assert records['lex_stock'].raw['noul'] == .99
-    assert records['lex_stock'].evidence[0]['probability'] == .1
+    assert records['stock'].score == pytest.approx(.1)
+    assert records['stock'].raw['noul'] == .01
+    assert records['stock'].evidence[0]['probability'] == pytest.approx(.1)
+
+
+def test_defect_questions_are_affirmative_and_scored_as_one_minus_p_defect():
+    def defect_everywhere(raw):
+        raw['answers']['puffery']['noul'] = .97
+
+    client = WireClient(defect_everywhere)
+    records, _ = asyncio.run(scorer(client).score_detailed('Our groundbreaking tool changes everything.'))
+    question = next(q['puffery'].model_dump() for _, q in client.requests if 'puffery' in q)
+    assert question['instructions']['question'].startswith('Does the text')
+    assert question['criteria']['true'] == engine.BY_ID['puffery'].criteria['true']
+    assert records['puffery'].score == pytest.approx(.03)
+    assert records['puffery'].raw['noul'] == .97
+    assert records['puffery'].normalization['polarity'] == 'defect_present'
+    assert records['plain'].score == 1.0  # Score keeps its acceptable-level polarity
+
+
+def test_clean_framing_is_available_for_comparison_and_is_not_inverted():
+    client = WireClient()
+    s = scorer(client)
+    s.framing = 'clean'
+    questions = s.questions()
+    q = questions['puffery'].model_dump()
+    assert q['instructions']['question'].startswith('Is the text free of this defect')
+    assert q['criteria']['false'] == engine.BY_ID['puffery'].criteria['true']
+    assert not engine.inverted(engine.BY_ID['puffery'], 'clean') and engine.inverted(engine.BY_ID['puffery'])
+
+
+def test_occurrence_questions_are_capped_and_rate_parameters_get_no_occurrence_questions():
+    text = ' '.join(f'We leverage tool {i}.' for i in range(12)) + ' Moreover, it works. Moreover, it scales. Moreover, it ships.'
+    client = WireClient()
+    asyncio.run(scorer(client).score_detailed(text))
+    keys = [key for _, questions in client.requests for key in questions]
+    assert sum(k.startswith('stock__occurrence') for k in keys) == engine.OCCURRENCE_CAP
+    assert not any(k.startswith('transition_overuse__occurrence') for k in keys)
+    rate_question = next(q['transition_overuse'].model_dump() for _, q in client.requests if 'transition_overuse' in q)
+    assert 'frequency judgment' in rate_question['instructions']['aggregation']
 
 
 @pytest.mark.parametrize('mutate', [

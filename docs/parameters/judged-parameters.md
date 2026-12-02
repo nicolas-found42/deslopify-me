@@ -1,3 +1,5 @@
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+
 # Judged parameters: meaning and style
 
 *The parameters that TypeSafe Jev answers: `faithful` (a question about the original and the rewrite together) and the 16 style parameters. Combined from `meaning.md` and `style.md`.*

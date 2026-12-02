@@ -202,20 +202,55 @@ STOCK_RX = _rx(
     r"testament", r"cornerstone", r"multifaceted", r"intricate", r"vibrant", r"bustling", r"meticulous(?:ly)?", r"commendable",
     r"game-?chang(?:er|ing)", r"cutting-edge", r"state-of-the-art", r"groundbreaking", r"transformative", r"revolutioni[sz](?:e|es|ed|ing)",
     r"holistic", r"synerg(?:y|ies)", r"paradigm", r"dive into", r"deep dive", r"navigate the (?:complexit\w+|landscape)", r"ever-evolving",
-    r"fast-paced", r"underscor(?:e|es|ed|ing)", r"showcas(?:e|es|ed|ing)", r"boasts?", r"myriad", r"plethora", r"treasure trove", r"embark(?:s|ed|ing)?",
+    r"fast-paced", r"underscor(?:e|es|ed|ing)", r"showcas(?:e|es|ed|ing)", r"myriad", r"plethora", r"treasure trove", r"embark(?:s|ed|ing)?",
     r"supercharg(?:e|es|ed|ing)", r"world-class", r"best-in-class", r"next-level", r"unparalleled", r"unwavering", r"profound(?:ly)?",
     r"ultimate", r"endless possibilities", r"brighter tomorrow", r"beacon",
 )
-# phrases of an assistant or of a writer announcing what they are about to say
-PHRASE_RX = _rx(
+# Each parameter owns its own locator; PHRASE_RX is the union kept for filler hints and old lab tools.
+CHATBOT_RX = _rx(
     r"i hope this (?:email |message |helps|finds)[^.!?\n]*", r"hope that helps", r"let me know if", r"feel free to", r"don't hesitate to", r"do not hesitate to",
-    r"happy to help", r"(?:more than )?happy to assist", r"great question", r"as an ai", r"here's the thing", r"let me break (?:this|it) down",
-    r"let's dive in", r"in this article,? we", r"without further ado", r"it(?:'s| is) (?:important|worth) (?:to )?(?:note|noting|remember|mention)\w*",
-    r"it should be noted", r"you've got this", r"thank you so much for reaching out", r"sincerely apologi[sz]e", r"any inconvenience",
-    r"we truly value", r"reach out", r"circle back", r"in today's (?:fast-paced|digital|modern|ever-changing)[^,.]*", r"at the end of the day",
-    r"i am writing to express", r"i'm thrilled to", r"we are (?:thrilled|excited|delighted) to", r"i'm excited to",
-    r"moving forward", r"in conclusion", r"in summary", r"to sum up", r"the key takeaway",
+    r"happy to help", r"(?:more than )?happy to assist", r"great question", r"you've got this", r"thank you so much for reaching out",
+    r"sincerely apologi[sz]e", r"any inconvenience", r"we truly value", r"i'm thrilled to", r"we are (?:thrilled|excited|delighted) to", r"i'm excited to",
+    r"i am writing to express", r"what a (?:great|wonderful|fantastic) (?:question|idea)", r"you're absolutely right",
 )
+META_RX = _rx(
+    r"let me break (?:this|it) down", r"in this (?:article|post|guide|essay|section),? (?:we|i)(?:'ll| will)?", r"without further ado",
+    r"it(?:'s| is) (?:important|worth|crucial|essential) (?:to )?(?:note|noting|remember|mention|highlight)\w*", r"it should be noted",
+    r"(?:as )?(?:mentioned|noted|discussed) (?:above|earlier|previously)", r"this (?:article|post|guide|section) (?:will )?(?:explore|discuss|examine|cover)s?",
+)
+SETUP_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:the (?:result|answer|catch|kicker|truth|secret|best part|bottom line|problem|reason|twist)\s*[?:]|"
+                      r"here's (?:the thing|why|what|how|the deal)\s*[:.]?|the short answer\s*[?:]?)", re.I | re.M)
+AI_RX = _rx(r"as an ai(?: language model| assistant)?", r"as of my (?:last|latest) (?:update|training)", r"my (?:knowledge|training) (?:cutoff|data)",
+            r"i (?:don't|do not|cannot|can't) (?:browse|access) (?:the internet|real-time)", r"i'm (?:just )?an ai", r"i am (?:just )?an ai")
+SUMMARY_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:in summary|in conclusion|to sum (?:it )?up|to summari[sz]e|in short|in a nutshell|the key takeaway(?: here)? is|overall)\b", re.I | re.M)
+CLICHE_RX = _rx(
+    r"at the end of the day", r"move the needle", r"low-hanging fruit", r"circle back", r"touch base", r"think outside the box",
+    r"take it to the next level", r"hit the ground running", r"on the same page", r"a perfect storm", r"the elephant in the room",
+    r"tip of the iceberg", r"double-edged sword", r"win-win", r"moving forward", r"going forward", r"reach out", r"push the envelope",
+    r"level the playing field", r"a no-brainer", r"bang for (?:your|the) buck", r"when all is said and done",
+)
+URGENCY_RX = _rx(
+    r"now more than ever", r"more (?:important|crucial|critical|essential) than ever", r"in (?:today's|this) (?:fast-paced|digital|modern|ever-changing|rapidly (?:changing|evolving))[^,.\n]*",
+    r"in an (?:era|age|world) (?:of|where|when)", r"in (?:the|this) (?:modern|digital) (?:era|age|world)", r"as (?:technology|the world) (?:continues to )?evolv\w*",
+)
+READER_RX = _rx(
+    r"you might (?:be )?(?:wonder|ask)\w*", r"you may (?:be )?wonder\w*", r"let's (?:explore|dive|delve|take a (?:closer )?look|break (?:it|this) down|unpack)\w*",
+    r"let us explore", r"imagine (?:a world|this|if)", r"picture this", r"have you ever wondered",
+)
+CERTAINTY_RX = _rx(r"undoubtedly", r"unquestionably", r"without (?:a )?doubt", r"clearly", r"obviously", r"it goes without saying", r"needless to say",
+                   r"indisputabl[ey]", r"undeniabl[ey]", r"there is no question that")
+COPULA_RX = _rx(r"serv(?:es|ed|ing|e) as", r"st(?:ands|ood|anding) as", r"acts? as", r"acted as", r"functions? as", r"boast(?:s|ed|ing)?")
+DOUBLET_RX = _rx(r"each and every", r"first and foremost", r"any and all", r"null and void", r"over and above", r"full and complete", r"true and accurate",
+                 r"various and sundry", r"one and only", r"plain and simple", r"cease and desist", r"if and when", r"unless and until", r"basic and fundamental",
+                 r"final and conclusive", r"hope and trust", r"peace and quiet")
+CHALLENGE_RX = re.compile(r"\bdespite (?:its|these|the|their|some|many|all)\b[^.!?\n]{0,50}\bchallenges\b|\bcontinues? to (?:thrive|flourish|evolve|grow|shape|inspire)\b|"
+                          r"\bfuture (?:looks|remains|is) (?:bright|promising)\b|\bpoised (?:to|for) (?:growth|success|continued)\b", re.I)
+FALSE_RANGE_RX = re.compile(r"\bfrom\s+(?P<a>[^,.;:!?\n]{1,40}?)\s+to\s+(?P<b>[^,.;:!?\n]{1,40}?)(?=[,.;:!?\n]|\s+(?:and|or)\b|$)", re.I)
+ENUM_RX = re.compile(r"(?:^|(?<=[.!?]\s))(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|fourth(?:ly)?|lastly|last but not least|to begin with)\b,?", re.I | re.M)
+PLACEHOLDER_RX = re.compile(r"\[(?:your|insert|company|recipient|client|placeholder|date|name|link|todo|tbd)\b[^\]\n]{0,40}\]|\{\{[^{}\n]{1,40}\}\}|"
+                            r"<(?:insert|your)\b[^<>\n]{0,40}>|\binsert [a-z ]{1,30} here\b", re.I)
+PAREN_RX = re.compile(r"\([^()\n]{3,}\)")
+PHRASE_RX = re.compile("|".join(rx.pattern for rx in (CHATBOT_RX, META_RX, SUMMARY_RX, CLICHE_RX, URGENCY_RX, READER_RX)), re.I | re.M)
 # "not X but Y" and its relatives
 NEGPAR_RX = re.compile(r"\b(?:it(?:'s| is| isn't| is not)|this(?:'s| is| isn't| is not)|that(?:'s| is| isn't| is not)|(?:isn't|is not|wasn't|was not|aren't|are not))\s+(?:just|only|merely|simply)?\s*[^.!?\n]{0,60}?(?:,|—|;)?\s*(?:but|it's|it is|rather)\b|\bnot (?:just|only|merely)\b[^.!?\n]{0,70}\b(?:but|it's|also)\b", re.I)
 # sentence-opening transitions that pad
@@ -354,7 +389,7 @@ def findings(text: str, allow=(), profile: str = 'general') -> list[dict]:
     ``start``/``end`` are Unicode character offsets into the unmodified input,
     so ``text[start:end]`` always equals each record's ``text``. Counts and
     screening limits only explain why a span was selected. Absence of findings
-    never supplies a passing model answer. All eleven hybrid rules are judged.
+    never supplies a passing model answer. Every hybrid rule is judged.
     """
     view = analysis_view(text, profile)
     allowed = {str(a).translate(_CURLY).casefold() for a in allow}
@@ -413,23 +448,116 @@ def findings(text: str, allow=(), profile: str = 'general') -> list[dict]:
     for match in list(re.finditer(r'!(?!=)', view)) + list(_EMOJI.finditer(view)):
         add('bang', match.start(), match.end(), 'Exclamation or emoji candidate; assess whether tone and purpose justify it.', 1, 0, scope='occurrence')
     for pid, rx, reason in (
-        ('lex_stock', STOCK_RX, 'Stock wording candidate; preserve allowed terminology and judge its actual use.'),
-        ('lex_phrase', PHRASE_RX, 'Formulaic phrase candidate; assess whether it carries useful intent.'),
-        ('lex_phrase', TRANSITION_RX, 'Generic transition candidate; assess whether it clarifies the connection.'),
-        ('negpar_rx', NEGPAR_RX, 'Contrast construction candidate; distinguish useful correction from decorative contrast.'),
+        ('stock', STOCK_RX, 'Stock wording candidate; preserve allowed terminology and judge its actual use.'),
+        ('chatbot', CHATBOT_RX, 'Assistant phrase candidate; keep a real apology, thanks, greeting or request.'),
+        ('meta', META_RX, 'Announcing phrase candidate; keep signposting the reader needs.'),
+        ('negpar', NEGPAR_RX, 'Contrast construction candidate; distinguish useful correction from decorative contrast.'),
+        ('transition_overuse', TRANSITION_RX, 'Sentence-opening transition candidate; assess whether it marks a real logical relation.'),
+        ('copula_avoid', COPULA_RX, 'Copula substitute candidate; a literal role or function is fine.'),
+        ('doublets', DOUBLET_RX, 'Redundant pair candidate; legal terms of art may stay.'),
+        ('cliche', CLICHE_RX, 'Stock idiom candidate; assess whether a specific statement would be clearer.'),
+        ('setup_reveal', SETUP_RX, 'Setup-and-reveal candidate; assess whether a plain statement would do.'),
+        ('ai_disclosure', AI_RX, 'AI self-reference candidate; text about AI is fine.'),
+        ('section_summary', SUMMARY_RX, 'Recap candidate; a conclusion of a long document may be needed.'),
+        ('urgency_frame', URGENCY_RX, 'Urgency or era frame candidate; a specific time statement is fine.'),
+        ('reader_address', READER_RX, 'Scripted reader address candidate; direct instructions are fine.'),
+        ('certainty_boost', CERTAINTY_RX, 'Certainty booster candidate; check whether the source establishes it.'),
+        ('challenges_formula', CHALLENGE_RX, 'Challenges-and-prospects formula candidate.'),
+        ('enumeration_scaffold', ENUM_RX, 'Ordinal scaffolding candidate; real ordered steps are fine.'),
+        ('placeholder', PLACEHOLDER_RX, 'Placeholder or template residue candidate.'),
+        ('parenthetical', PAREN_RX, 'Parenthetical aside candidate; citations, units and abbreviations are fine.'),
     ):
         for match in rx.finditer(view):
-            if pid == 'lex_stock' and match[0].casefold() in allowed:
+            if pid == 'stock' and match[0].casefold() in allowed:
                 continue
-            add(pid, match.start(), match.end(), reason, 1, 0, scope='occurrence')
+            lo, hi = match.start(), match.end()
+            while lo < hi and view[lo] in ' ,':
+                lo += 1
+            while hi > lo and view[hi - 1] in ' ,':
+                hi -= 1
+            add(pid, lo, hi, reason, 1, 0, scope='occurrence')
+    for match in FALSE_RANGE_RX.finditer(view):
+        ends = (match['a'], match['b'])
+        if any(re.search(r'\d', e) for e in ends) or all(e[:1].isupper() for e in ends):
+            continue  # numeric, dated and named ranges are real
+        add('false_range', match.start(), match.end(), '"from X to Y" candidate; a real scale or sequence is fine.', 1, 0, scope='occurrence')
+    for i in range(len(sentences) - 1):
+        here, nxt = sentences[i], sentences[i + 1]
+        if here.text.rstrip().endswith('?') and here.block == nxt.block and not nxt.text.rstrip().endswith('?'):
+            add('rhetorical_question', here.start, nxt.end, 'Question answered by the next sentence; assess whether it is a hook.', 1, 0)
+    run: list[Sentence] = []
+    for sentence in sentences + [None]:
+        first = sentence.words[0].casefold() if sentence and sentence.words else None
+        if run and (first is None or first != run[0].words[0].casefold()):
+            if len(run) >= OPENER_RUN_MIN:
+                add('opener_repetition', run[0].start, run[-1].end, f'{len(run)} consecutive sentences open with "{run[0].words[0]}".',
+                    len(run), OPENER_RUN_MIN - 1, scope='paragraph')
+            run = []
+        if first is not None:
+            run.append(sentence)
+    out.extend(_format_findings(text))
     return sorted(out, key=lambda f: (f['start'], f['end'], f['parameter_id']))
+
+
+OPENER_RUN_MIN = 3
+_TITLE_MINOR = frozenset("a an the and but or nor for so yet of in on at to by up as via vs per with from into onto over than".split())
+_BOLD_LEADIN = re.compile(r"(?m)^[ \t]*(?:[-*+•][ \t]+|\d+[.)][ \t]+)?(\*\*|__)[^*_\n]{1,60}?:?\1:?")
+_EMPHASIS = re.compile(r"(?<![\w*_])(\*\*|__|\*|_)(?=\S)([^*_\n]{1,80}?)(?<=\S)\1(?![\w*_])")
+
+
+def format_view(text: str) -> str:
+    """Offset-preserving copy with frozen material masked but headings and emphasis markers kept, for format locators."""
+    chars = list(text)
+    for span in preservation.protected_spans(text):
+        if span.kind != 'heading':
+            chars[span.start:span.end] = ['\n' if c == '\n' else ' ' for c in span.text]
+    return ''.join(chars)
+
+
+def _format_findings(text: str) -> list[dict]:
+    view, out = format_view(text), []
+
+    def add(pid, start, end, reason, scope='occurrence'):
+        out.append({'parameter_id': pid, 'start': start, 'end': end, 'text': text[start:end], 'reason': reason,
+                    'observed': 1, 'screening_limit': 0, 'scope': scope})
+
+    leadins = [(m.start(1), m.end()) for m in _BOLD_LEADIN.finditer(view)]
+    for lo, hi in leadins:
+        add('bold_leadin', lo, hi, 'Bold lead-in label candidate; keep labels the original had.')
+    for m in _EMPHASIS.finditer(view):
+        if not any(lo <= m.start() < hi for lo, hi in leadins) and kind_of(view[view.rfind('\n', 0, m.start()) + 1:m.start() + 1]) != 'heading':
+            add('bold_emphasis', m.start(), m.end(), 'Emphasis candidate; keep emphasis the original had.')
+    for m in re.finditer(r'(?m)^ {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$', view):
+        words_ = re.findall(r"[A-Za-z][\w'’-]*", m[1])
+        major = [w for w in words_[1:] if w.casefold() not in _TITLE_MINOR]
+        if len(words_) >= 3 and len(major) >= 2 and all(w[0].isupper() for w in major) and not all(w.isupper() for w in major):
+            add('heading_style', m.start(1), m.end(1), 'Title Case heading candidate; original headings are protected and only reported.')
+    return out
+
+
+def capped(rows: list[dict], limit: int = 6) -> list[dict]:
+    """At most `limit` candidates per parameter, in document order; the parameter's own question covers the rest."""
+    seen: dict[str, int] = {}
+    kept = []
+    for row in rows:
+        n = seen.get(row['parameter_id'], 0)
+        if n < limit:
+            kept.append(row)
+        seen[row['parameter_id']] = n + 1
+    return kept
+
+
+HYBRID_IDS = ('len_sentence', 'conj', 'and_chain', 'commas', 'staccato', 'splice', 'dash', 'bang', 'stock', 'chatbot', 'meta', 'negpar',
+              'transition_overuse', 'copula_avoid', 'doublets', 'cliche', 'setup_reveal', 'ai_disclosure', 'section_summary', 'urgency_frame',
+              'reader_address', 'certainty_boost', 'challenges_formula', 'enumeration_scaffold', 'placeholder', 'parenthetical', 'false_range',
+              'rhetorical_question', 'opener_repetition', 'bold_leadin', 'bold_emphasis', 'heading_style')
 
 
 def computed_scores(text: str, allow=(), profile: str = 'general') -> dict[str, float]:
     """Historical count-based diagnostic scores; never a contextual pass gate."""
     rows = findings(text, allow, profile)
     groups = {pid: [f for f in rows if f['parameter_id'] == pid] for pid in COMPUTED}
-    steps = {'len_sentence': .03, 'conj': .15, 'and_chain': .06, 'commas': .15, 'staccato': .20}
+    steps = {'len_sentence': .03, 'conj': .15, 'and_chain': .06, 'commas': .15, 'staccato': .20, 'opener_repetition': .20}
     result = {}
     for pid, candidates in groups.items():
         if pid in steps:
@@ -440,11 +568,9 @@ def computed_scores(text: str, allow=(), profile: str = 'general') -> dict[str, 
     return result
 
 
-# Backward-compatible helpers for diagnostic tools and old lab records. The
-# battery marks these IDs as hybrid, so their numeric proxies cannot approve text.
-COMPUTED: dict = {pid: (lambda text, _pid=pid: computed_scores(text)[_pid]) for pid in (
-    'len_sentence', 'conj', 'and_chain', 'commas', 'staccato', 'splice', 'dash', 'bang',
-    'lex_stock', 'lex_phrase', 'negpar_rx')}
+# Diagnostic helpers for lab tools and old records. The battery marks these IDs
+# as hybrid, so their numeric proxies cannot approve text.
+COMPUTED: dict = {pid: (lambda text, _pid=pid: computed_scores(text)[_pid]) for pid in HYBRID_IDS}
 
 
 def sentence_report(text: str, allow: frozenset[str] = frozenset(), profile: str = 'general') -> str:

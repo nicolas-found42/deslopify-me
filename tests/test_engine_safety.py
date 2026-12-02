@@ -347,3 +347,14 @@ def test_typography_only_change_is_a_duplicate_not_an_improvement():
     assert result == source
     assert st.funnel['duplicate'] == 1
     assert scorer.audit_calls == 0
+
+
+def test_writer_sees_label_defect_and_fix_for_failing_and_fragile_parameters():
+    bar = lambda pid: .8  # noqa: E731
+    scores = {p.id: .99 for p in engine.BATTERY}
+    scores['copula_avoid'], scores['cliche'] = .3, .82
+    prompt = engine.build_prompt('Our hub serves as a center.', scores, bar, [], 'fix it')
+    p = engine.BY_ID['copula_avoid']
+    assert f"{p.label}: {p.criteria['true']} Fix: {p.fix}" in prompt
+    assert 'FRAGILE' in prompt and engine.BY_ID['cliche'].label in prompt
+    assert engine.RUBRIC_CONTEXT not in prompt  # the scoring preamble is not repeated to writers

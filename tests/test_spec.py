@@ -1,6 +1,7 @@
 """Behavioral regression tests for shared prose analysis and contextual evidence."""
 import pytest
 
+import battery
 import preservation
 import spec
 import units
@@ -60,7 +61,7 @@ def test_normalization_never_performs_unreviewed_punctuation_edits():
 def test_curly_apostrophe_candidates_keep_exact_original_offsets():
     text = 'A note. Don’t hesitate to call. It’s not just fast, but useful.'
     rows = spec.findings(text)
-    assert {'lex_phrase', 'negpar_rx'} <= {row['parameter_id'] for row in rows}
+    assert {'chatbot', 'negpar'} <= {row['parameter_id'] for row in rows}
     assert any('Don’t' in row['text'] for row in rows)
     for row in rows:
         assert text[row['start']:row['end']] == row['text']
@@ -69,16 +70,16 @@ def test_curly_apostrophe_candidates_keep_exact_original_offsets():
 
 def test_allowed_terms_reach_findings_counts_and_prompt_feedback():
     text = 'We measure financial leverage using this formula.'
-    assert 'lex_stock' in pids(text)
-    assert 'lex_stock' not in pids(text, allow=('LEVERAGE',))
+    assert 'stock' in pids(text)
+    assert 'stock' not in pids(text, allow=('LEVERAGE',))
     assert spec.stock_hits(text, frozenset({'LEVERAGE'})) == []
-    assert spec.computed_scores(text, allow=('leverage',))['lex_stock'] == 1
-    assert 'lex_stock' not in spec.sentence_report(text, frozenset({'leverage'}))
+    assert spec.computed_scores(text, allow=('leverage',))['stock'] == 1
+    assert 'stock' not in spec.sentence_report(text, frozenset({'leverage'}))
 
 
 def test_protected_content_is_not_reintroduced_to_style_checks():
     text = '# Leverage!\n\nUse `leverage!` from [Leverage!](https://example.org/a--b).\n\n“Leverage it!”\n'
-    assert not {'lex_stock', 'dash', 'bang'} & pids(text)
+    assert not {'stock', 'dash', 'bang'} & pids(text)
     view = spec.analysis_view(text)
     for span in preservation.protected_spans(text):
         assert not view[span.start:span.end].strip()
@@ -148,3 +149,43 @@ def test_section_boundaries_are_respected_without_blank_lines():
     editable = [part for part in parts if not part.frozen]
     assert [(part.text, part.section) for part in editable] == [
         ('First content.\n', '# First'), ('Second content.\n', '## Second')]
+
+
+SLOPPY = '''# The Future Of Remote Work
+
+**Key point:** Our platform serves as a hub. In today's fast-paced world, it's not just a tool, it's a movement. The result? Faster teams. Moreover, it boasts **seamless** sync from onboarding to culture. Firstly, it helps. Secondly, it scales. Why does this matter? Because teams win. Each and every user loves it. As an AI language model, I can't verify that. At the end of the day, [Your Name] will decide (as noted earlier).
+'''
+
+
+def test_every_new_locator_finds_its_pattern_at_exact_offsets():
+    rows = spec.findings(SLOPPY)
+    found = {row['parameter_id'] for row in rows}
+    assert {'heading_style', 'bold_leadin', 'bold_emphasis', 'copula_avoid', 'urgency_frame', 'negpar', 'setup_reveal',
+            'rhetorical_question', 'transition_overuse', 'false_range', 'enumeration_scaffold', 'doublets', 'ai_disclosure',
+            'cliche', 'placeholder', 'parenthetical', 'meta', 'stock'} <= found
+    for row in rows:
+        assert SLOPPY[row['start']:row['end']] == row['text']
+    assert set(spec.HYBRID_IDS) == {p.id for p in battery.BATTERY if p.kind == 'hybrid'}
+
+
+@pytest.mark.parametrize('text', [
+    'Prices rose from 2019 to 2024.', 'We drove from London to Paris.', 'Sales grew from 10 to 20 units.'])
+def test_real_ranges_are_not_false_range_candidates(text):
+    assert 'false_range' not in pids(text)
+
+
+def test_sentence_case_and_short_headings_are_not_flagged():
+    assert 'heading_style' not in pids('# How we ship releases\n\nWe ship weekly.\n')
+    assert 'heading_style' not in pids('# API\n\nIt works.\n')
+
+
+def test_opener_repetition_needs_three_consecutive_sentences():
+    assert 'opener_repetition' in pids('We test. We ship. We measure. Then we rest.')
+    assert 'opener_repetition' not in pids('We test. We ship. Then we measure.')
+
+
+def test_capped_keeps_document_order_per_parameter():
+    rows = [{'parameter_id': 'stock', 'n': i} for i in range(9)] + [{'parameter_id': 'dash', 'n': 0}]
+    kept = spec.capped(rows, 6)
+    assert [r['n'] for r in kept if r['parameter_id'] == 'stock'] == list(range(6))
+    assert any(r['parameter_id'] == 'dash' for r in kept)

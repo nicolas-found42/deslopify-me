@@ -54,6 +54,9 @@ def _probability(value, *, positive=False):
             and math.isfinite(value) and (0 < value if positive else 0 <= value) and value <= 1)
 
 
+PROMPT_VERSION = "3.0"  # rubric 3.0 asks affirmative defect questions; scores from 2.0 prompts are not comparable
+
+
 def _scoring_context(scorer, params=None, *, production=False):
     from preservation import AUTO_ACCEPT
 
@@ -62,8 +65,8 @@ def _scoring_context(scorer, params=None, *, production=False):
         raise ValueError(f"scorer metadata requires exactly {', '.join(SCORER_FIELDS)}")
     if scorer["model"] != battery.DEFAULT_JUDGE or scorer["rubric_hash"] != rubric_hash(params):
         raise ValueError("dataset scorer model or rubric differs from the pinned production contract")
-    if (any(scorer[key] != "2.0" for key in (
-            "prompt_version", "normalizer_version", "segmenter_version", "semantic_audit_version"))
+    if (scorer["prompt_version"] != PROMPT_VERSION or any(scorer[key] != "2.0" for key in (
+            "normalizer_version", "segmenter_version", "semantic_audit_version"))
             or scorer["semantic_floor"] != str(AUTO_ACCEPT)):
         raise ValueError("dataset scoring pipeline versions or semantic floor differ from production")
     if not scorer["unit_words"].isdigit() or int(scorer["unit_words"]) < 1:

@@ -30,7 +30,7 @@ def build(chosen: dict | None = None) -> tuple[list[Param], dict]:
             threshold=0.8, scope=s["scope"], criteria=dict(s["criteria"]),
             acceptable_levels=tuple(s.get("acceptable_levels", ())),
             rubric_version=RUBRIC_VERSION, calibration_status="pending",
-            floor_origin="provisional_policy",
+            floor_origin="provisional_policy", fix=s["fix"], aggregate=s["aggregate"],
         )
         for pid, s in CANDIDATES.items()
     ]

@@ -357,11 +357,16 @@ def test_the_running_app_shows_a_writers_words_while_it_streams(tmp_path):
         app.screen.set_text(SOURCE)
         await pilot.press("ctrl+r")
         await settle(pilot, 1.5)
-        st = app.last_run.state
-        assert st.cands and st.cands[0].status == "generating"  # still streaming
-        live = " ".join(tui.partial_text(st.cands[0].raw).split())
-        first = app.export_screenshot().replace("&#160;", " ")
-        # the lane shows a long run of the newest words (the screen may lag the stream by a refresh, so any 26-character run counts)
+        # The lane shows a long run of the newest words. The screen may lag the stream by a refresh, so any
+        # 26-character run counts, and a loaded machine gets a few more refreshes before the check fails.
+        for _ in range(10):
+            st = app.last_run.state
+            assert st.cands and st.cands[0].status == "generating"  # still streaming
+            live = " ".join(tui.partial_text(st.cands[0].raw).split())
+            first = app.export_screenshot().replace("&#160;", " ")
+            if "▌" in first and any(live[i:i + 26] in first for i in range(len(live) - 25)):
+                break
+            await settle(pilot, 0.25)
         assert "▌" in first and any(live[i:i + 26] in first for i in range(len(live) - 25))
         await settle(pilot, 1.0)
         later = app.export_screenshot().replace("&#160;", " ")
