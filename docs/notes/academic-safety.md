@@ -20,7 +20,7 @@ Each proposed edit is checked against its source in both directions:
 
 The audit uses source and candidate passages with offsets and context. A review passage may contain several assertions: this is a coverage ledger, not a claim that the program extracted an exhaustive formal fact model. The judge evaluates proposed passages; it does not generate factual explanations or silently fill in missing information.
 
-Every audit item must clear its own acceptance floor. The current semantic floor is 0.85, explicitly a provisional policy value. Missing, invalid, nonfinite, empty or uncertain results reject admission. The overall `faithful` parameter must also pass its battery floor. A high style score cannot compensate for any semantic failure. An unavailable audit implementation blocks both profiles.
+Every audit item must clear its own acceptance floor. The current semantic floor is 0.55 (`preservation.AUTO_ACCEPT`), explicitly a provisional policy value. Missing, invalid, nonfinite, empty or uncertain results reject admission. The overall `faithful` parameter must also pass its battery floor. A high style score cannot compensate for any semantic failure. An unavailable audit implementation blocks both profiles.
 
 Candidates that fail these checks never enter the eligible archive. The original remains a fallback. If a requirement cannot be satisfied without inventing missing specifics, removing meaningful qualifications or changing a protected span, the correct outcome is unresolved rather than a forced edit.
 

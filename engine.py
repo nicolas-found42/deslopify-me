@@ -226,14 +226,14 @@ class Generator(Protocol):
 JEV_KINDS = ("jev", "score", "hybrid")  # hybrid counts locate candidate defects; Jev judges their context
 # Parameters whose question is whether the rewrite added something the original did not have. Only these see the original:
 # when it shares the state with standalone style questions, Jev partly judges the original instead of the text
-# (same rewrite: throat 0.37-0.48 with the original present, 0.96-0.97 without; docs/parameter-selection.md).
+# (same rewrite: throat 0.37-0.48 with the original present, 0.96-0.97 without; docs/notes/parameter-selection.md).
 SOURCE_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse", "generic_content", "positive_skew"))
 # Formatting questions compare markup, so they see the text and the original with headings and emphasis markers kept
 # (spec.format_view). The analysis view blanks markup, and with the original blanked as well the unchanged bullets source
 # failed bold_leadin (0.38): the judge saw the bold labels flagged but no bold in either text.
 FORMAT_RELATIVE = frozenset(("bold_leadin", "bold_emphasis", "heading_style", "format_mismatch", "list_overuse"))
 # Properties of the whole document, not of one unit: a caveat in another unit makes a wholly positive description balanced
-# (config docs description unit: positive_skew 0.27-0.35 alone, 0.89 with the document; docs/parameter-selection.md).
+# (config docs description unit: positive_skew 0.27-0.35 alone, 0.89 with the document; docs/notes/parameter-selection.md).
 # paragraph_uniformity: a unit is one paragraph, so alone it read 0.99 while the document read 0.71-0.73; with the document 0.73-0.78.
 # (positive_skew needed it while it was absolute; since rubric 3.3 it compares the unit with its source.)
 DOCUMENT_CONTEXT = frozenset(("paragraph_uniformity",))
@@ -1349,7 +1349,7 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
 
         One definition of meaning preservation. A separate whole-document question used to run after the audit;
         it never caught a change the audit missed and rejected 14 of 15 audit-accepted edits for accumulating
-        allowed softenings (docs/parameter-selection.md).
+        allowed softenings (docs/notes/parameter-selection.md).
         """
         return probability(min(audit.checked.values()), 'faithful')
 

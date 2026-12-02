@@ -14,5 +14,8 @@ tmp/
 output/
 .DS_Store
 
-# Downloaded evaluation corpora (licences and provenance in docs/evaluation-data.md)
+# Downloaded evaluation corpora (licences and provenance in docs/notes/evaluation-data.md)
 data/external/
+
+# The docs site build (docs/site.py build)
+_site/

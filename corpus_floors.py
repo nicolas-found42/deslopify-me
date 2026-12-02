@@ -4,7 +4,7 @@
     uv run --with pyarrow python corpus_floors.py score  --out data/external/scores/corpus.jsonl [--per-domain 1000]
     uv run python corpus_floors.py floors --scores data/external/scores/corpus.jsonl [--out proxy_floors.json]
 
-Pools (150-250 words; provenance and checksums in docs/evaluation-data.md):
+Pools (150-250 words; provenance and checksums in docs/notes/evaluation-data.md):
   human   MAGE human passages, all splits, up to --per-domain per genre: text that should pass.
   ai      Beemo instruction-tuned model outputs: text that usually carries AI style.
   edited  Beemo expert edits of those outputs, paired by id and judged against the output they edit.
