@@ -5,7 +5,7 @@ which parameters moved, why the meaning audit rejected tries, and how each write
     uv run python observe.py report runs/<timestamp>              # one run
     uv run python observe.py report bench/<timestamp>-<tag>       # every text of a benchmark, then each text
     uv run python observe.py report <dir> --json                  # the same, as data
-    uv run python observe.py watch bench/<timestamp>-<tag>        # live, redrawn every 2 s (open it in its own terminal)
+    uv run python observe.py watch bench/<timestamp>-<tag>        # live view with progress bars (watch.py)
 
 Validity comes first because a run whose writers never got through reports "unchanged", which reads like a deslopping failure but measures
 nothing. Runs recorded before the `try` event existed are summarised from their log lines, and say so.
@@ -357,7 +357,7 @@ def main(argv=None) -> int:
     r.add_argument("--json", action="store_true")
     w = sub.add_parser("watch")
     w.add_argument("path", type=Path)
-    w.add_argument("--every", type=float, default=2.0)
+    w.add_argument("--every", type=float, default=1.0)
     args = ap.parse_args(argv)
     from rich.console import Console
 
@@ -368,12 +368,10 @@ def main(argv=None) -> int:
         else:
             Console(width=170).print(view)
         return 0
-    from rich.live import Live
+    import watch  # the live view: a scrollable Textual app with progress bars
 
-    with Live(build(args.path)[0], refresh_per_second=1, screen=True) as live:
-        while True:
-            time.sleep(args.every)
-            live.update(build(args.path)[0])
+    watch.run_app(args.path, args.every)
+    return 0
 
 
 if __name__ == "__main__":

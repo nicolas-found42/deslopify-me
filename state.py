@@ -106,7 +106,8 @@ class RunState:
     def event(self, kind: str, **data) -> None:
         if not self.out_dir:
             return
-        rec = {"t": round(time.time() - self.started, 2), "kind": kind, **data}
+        now = time.time()
+        rec = {"t": round(now - self.started, 2), "ts": round(now, 2), "kind": kind, **data}  # ts: wall clock, for live countdowns
         with self.lock, (self.out_dir / "events.jsonl").open("a") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
