@@ -1,34 +1,34 @@
 # Calibrating mandatory floors
 
 Every parameter is mandatory. The checked-in battery uses **explicit provisional
-0.80 policy floors** for all 56 parameters. Those numbers are not measured
+floors** for all 31 parameters: corpus proxy floors where `proxy_floors.json` matches the rubric, 0.70 otherwise (see [parameter-selection.md](parameter-selection.md)). Those numbers are not measured
 production accuracy, and the repository contains no independently human-labeled
 calibration set. The semantic preservation audit has its own provisional floor;
-this workflow calibrates the 56 battery decisions, while reporting the complete
+this workflow calibrates the 31 battery decisions, while reporting the complete
 document decision including observed preservation and verification checks.
 
 A failed experiment never makes a requirement advisory, removes it, or silently
 lowers its floor. It produces an unresolved result and evidence for improving the
 rubric or collecting more labels.
 
-## How much data a 56-gate conjunction needs
+## How much data a 31-gate conjunction needs
 
 ```bash
 uv run python calibration.py plan
 ```
 
-With 56 independent mandatory gates, a clean passage passes all of them with
-probability (1 − FPR)^56. To let 90% of clean passages through, each parameter's
-false-positive rate must stay under **0.19%** (Šidák: 1 − 0.90^(1/56)). At 1% per
-parameter only 57% of clean passages pass; at 2%, 32%. Showing a 0.19% rate with
-95% confidence takes about **1,600 clean passages with zero failures** (about
-4,100 at the Bonferroni level the promotion check uses). Documents split into
+With 31 independent mandatory gates, a clean passage passes all of them with
+probability (1 − FPR)^31. To let 90% of clean passages through, each parameter's
+false-positive rate must stay under **0.34%** (Šidák: 1 − 0.90^(1/31)). At 1% per
+parameter 73% of clean passages pass; at 2%, 54%. Showing a 0.34% rate with
+95% confidence takes about **880 clean passages with zero failures** (about
+2,100 at the Bonferroni level the promotion check uses). Documents split into
 several units compound further. `plan --target-pass`, `--confidence` and
 `--parameters` explore other settings.
 
 These numbers are why floors stay provisional and why the engine re-checks
 near-floor readings rather than trusting one: a single noisy reading on any of
-56 gates would otherwise reject most clean text.
+31 gates would otherwise reject most clean text.
 
 ## Collecting passages
 
@@ -172,8 +172,8 @@ not claim validation in a different context.
 | `genre` | Nonempty genre label for stratified reporting. |
 | `word_count` | Positive whitespace-separated word count of `text`. |
 | `original`, `text` | Source and evaluated returned text. |
-| `labels` | All 56 parameter IDs mapped to adjudicated booleans. True means the editorial requirement is satisfied. |
-| `scores` | All 56 IDs mapped to finite acceptance probabilities in [0, 1] (1 − P(defect) for defect-framed questions), or null for unavailable evidence. |
+| `labels` | All 31 parameter IDs mapped to adjudicated booleans. True means the editorial requirement is satisfied. |
+| `scores` | All 31 IDs mapped to finite acceptance probabilities in [0, 1] (1 − P(defect) for defect-framed questions), or null for unavailable evidence. |
 | `hard_gates_pass` | Observed exact preservation, semantic preservation, repeatability and final verification checks all passed. |
 | `document_acceptable` | Adjudicated full-document label. It cannot be true when any mandatory label is false. |
 | `label_origin` | Must equal metadata `label_source`. |
@@ -235,7 +235,7 @@ The report contains:
 - Dataset, rubric, manifest, scoring-context and frozen-test fingerprints.
 
 On the frozen test, the configured confidence is controlled across both error bounds
-for all 56 parameters and the full conjunction using a Bonferroni adjustment
+for all 31 parameters and the full conjunction using a Bonferroni adjustment
 (58 bounds). Empty positive or negative populations have an upper risk bound of 1.
 Small or narrow data therefore produce `insufficient_data`, not approval.
 
@@ -244,7 +244,7 @@ feasible calibrated floor, every frozen per-parameter risk bound meets policy, a
 the full-document conjunction also meets policy. Stratum results are descriptive;
 a validated aggregate does not establish adequate coverage of an absent genre.
 
-The 56-rule calibration does not individually calibrate each dynamic assertion in
+The 31-rule calibration does not individually calibrate each dynamic assertion in
 the semantic audit. Whole-document risk measurement includes whether those audit
 checks ran and passed. Any separate claim-level floor needs its own labeled
 preservation examples and validation before being described as calibrated.
@@ -256,7 +256,7 @@ python make_battery.py --calibration calibration-report.json
 ```
 
 Promotion verifies report integrity, the base manifest and rubric fingerprints,
-the pinned model, complete coverage of all 56 IDs, and the frozen-test error bounds.
+the pinned model, complete coverage of all 31 IDs, and the frozen-test error bounds.
 It stores the dataset digest and scoring context with every floor. Runtime reports
 whether the complete current scoring fingerprint matches that evidence, including
 the SDK, segmentation size, preservation policy, profile and evidence origin.

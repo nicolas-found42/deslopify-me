@@ -1,4 +1,4 @@
-"""Strict, versioned contract for the 56 mandatory editorial requirements.
+"""Strict, versioned contract for the 31 mandatory editorial requirements.
 
 Floors are explicit policy decisions until independently calibrated. Hybrid
 detectors provide evidence to contextual judgments; they do not determine truth.
@@ -14,20 +14,18 @@ from pathlib import Path
 DEFAULT_THRESHOLD = 0.80  # compatibility only; loaded manifests require explicit floors
 DEFAULT_JUDGE = "typesafe/jev-1.14-20261014"
 SCHEMA_VERSION = 3
-RUBRIC_VERSION = "3.0"
+RUBRIC_VERSION = "3.3"
+# Parameters the engine decides in code when the judge has nothing of the rewrite to judge (engine.score_detailed):
+# heading_style passes when the rewrite's headings are exactly the source's, which the protected-span and structure checks require.
+CODE_DECIDABLE = frozenset({"heading_style"})
 BATTERY_FILE = Path(__file__).parent / "battery_deslop.json"
 EXPECTED_IDS = frozenset((
-    "abstract_agency", "ai_disclosure", "and_chain", "attrib", "bang",
-    "bold_emphasis", "bold_leadin", "both_sides", "certainty_boost", "challenges_formula",
-    "chatbot", "cliche", "closer", "commas", "conj",
-    "copula_avoid", "dash", "doublets", "enumeration_scaffold", "faithful",
-    "false_range", "filler", "format_mismatch", "heading_style", "hedge",
-    "len_sentence", "list_overuse", "meta", "negpar", "nominalization",
-    "opener_repetition", "over_explanation", "padding", "paragraph_uniformity", "paragraph_wrapup",
-    "parenthetical", "participle", "passive", "pep", "placeholder",
-    "plain", "puffery", "reader_address", "rhetorical_question", "rule_of_three",
-    "section_summary", "setup_reveal", "splice", "staccato", "stock",
-    "synonym_cycling", "throat", "transition_overuse", "urgency_frame", "vague",
+    "ai_disclosure", "bold_emphasis", "bold_leadin", "both_sides", "challenges_formula",
+    "chatbot", "closer", "copula_avoid", "enumeration_scaffold", "faithful",
+    "format_mismatch", "generic_content", "heading_style", "list_overuse", "meta",
+    "opener_repetition", "paragraph_uniformity", "paragraph_wrapup", "participle", "pep",
+    "plain", "positive_skew", "puffery", "reader_address", "rule_of_three",
+    "section_summary", "stock", "throat", "transition_overuse", "urgency_frame",
     "voice",
 ))
 KINDS = frozenset(("hybrid", "jev", "score", "gate"))
@@ -166,14 +164,31 @@ def manifest_metadata(params: list[Param] | None = None) -> dict:
 
 
 def rubric_hash(params: list[Param] | None = None) -> str:
-    """Identify evaluator definitions independently of floors and their provenance."""
+    """Identify evaluator definitions independently of floors and their provenance.
+
+    `fix` is excluded: it is the writer's repair instruction and never reaches the judge, so editing it does not
+    invalidate scores or floors measured with the same questions.
+    """
     rows = []
     for p in BATTERY if params is None else params:
         row = asdict(p)
-        for key in ("threshold", "calibration_status", "floor_origin", "calibration_context"):
+        for key in ("threshold", "calibration_status", "floor_origin", "calibration_context", "fix"):
             row.pop(key)
         rows.append(row)
     raw = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def param_hash(p: Param) -> str:
+    """One parameter's judge-facing definition: what a floor measured for it applies to.
+
+    Leaves out floors and their provenance, the writer-only `fix` line and the rubric version label, so changing one
+    parameter's question invalidates that parameter's floor and no other.
+    """
+    row = asdict(p)
+    for key in ("threshold", "calibration_status", "floor_origin", "calibration_context", "fix", "rubric_version"):
+        row.pop(key)
+    raw = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
 
 

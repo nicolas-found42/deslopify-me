@@ -26,7 +26,7 @@ Candidates that fail these checks never enter the eligible archive. The original
 
 ## Contextual style requirements
 
-All 56 style and meaning parameters are mandatory. Necessary qualifiers, technical terms, genuine contrasts, purposeful short instructions, numeric ranges and meaningful punctuation can satisfy their contextual rubrics. Deterministic counts localize possible problems; they do not establish that a legitimate construction is bad writing.
+All 31 style and meaning parameters are mandatory. Necessary qualifiers, technical terms, genuine contrasts, purposeful short instructions, numeric ranges and meaningful punctuation can satisfy their contextual rubrics. Deterministic counts localize possible problems; they do not establish that a legitimate construction is bad writing.
 
 `--allow` is carried through detection, judging and writer feedback. It permits a term in context, not unsupported claims or arbitrary additions. Source wording and declared profile guide voice and register; the tool must not fabricate anecdotes, mistakes or stronger opinions to make text appear human.
 

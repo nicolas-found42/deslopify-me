@@ -2,7 +2,7 @@
 
 Edit formulaic prose while preserving what it says. Writer models propose edits; TypeSafe Jev supplies typed judgments; code decides which candidates can replace the source.
 
-**All 56 parameters are mandatory in both profiles.** A result passes only when every parameter clears its own explicit floor, all preservation checks pass, and the exact assembled output completes final validation. A high mean cannot compensate for a failed or missing parameter.
+**All 31 parameters are mandatory in both profiles.** A result passes only when every parameter clears its own explicit floor, all preservation checks pass, and the exact assembled output completes final validation. A high mean cannot compensate for a failed or missing parameter.
 
 For academic papers, use `--profile academic` to give the judge and writers scholarly context. Both profiles protect quotations, citations, references, tables, and numeric occurrences and require bidirectional meaning review. The tool does not verify the truth of the source or determine its authorship.
 
@@ -86,6 +86,24 @@ A normal CLI run writes under `runs/<timestamp>/`:
 - `evaluation.json`: the returned-text evaluation, final verification and scoring-policy metadata.
 - `requests/`: credential-free TypeSafe request and response payloads.
 
+`events.jsonl` records every step of the run. `run_start` and `run_end` hold the settings, floors and outcome. Each try gets one `try` event with:
+
+- its outcome: a writer error, the content gates, a duplicate, the meaning audit or scored;
+- the seconds it spent in each stage (preparing the prompt, waiting for a writer slot, writing, repair, the audit, scoring, re-checks);
+- the writer's latency, tokens and finish reason;
+- the audit questions it failed;
+- the parameters it fixed and broke.
+
+A writer error keeps its HTTP status, the provider's message and allow-listed rate-limit headers. Each `jev_call` records how long a Jev request waited for a slot, how long it ran and what it cost. Each `round` records its duration and how its tries ended. `writer_skipped` records a writer being dropped, after three errors in a row for each copy of it on the team. `writers_unreachable` and `writers_throttled` record rounds that got no writer call through, or mostly throttled calls. Such a round waits as long as the provider's `Retry-After` asks, up to two minutes, and does not use up patience.
+
+`observe.py` turns those events into an explanation of the run:
+
+```bash
+uv run python observe.py report runs/<timestamp>
+```
+
+It works the same on a benchmark directory. `watch` instead of `report` opens a live, scrollable view (`watch.py`). It lists every text with bars for parameters passing and writer calls that succeeded. For the selected text it shows what is happening now (the current round's tries, or a countdown while waiting out a rate limit), patience left per unit, where tries ended and the latest log lines. Keys: arrows select, `f` follows the running text, `j`/`k` scroll, `q` quits. It first says whether the run measured the deslopper. A run is **invalid** when its writers never got through, so its "unchanged" output says nothing about deslopping. It is **degraded** when more than 20% of writer calls failed, a writer was skipped or a round got no call through. The benchmark writes this verdict into `summary.md` and saves each text's report as `observe.txt`.
+
 A passing result and a search limit are different outcomes:
 
 | ends the run | app | CLI | outcome |
@@ -97,9 +115,9 @@ A passing result and a search limit are different outcomes:
 | spend reaches a **budget** | `budget $` | `--budget 0.50` | stopped |
 | you stop it | `s` after the round, `x` or `s` twice now | Ctrl-C after the round, twice now | stopped |
 
-The displayed mean is diagnostic. It is not a percentage of writing quality and has no authority to approve a result. `--target-grade` is retained only as an optional polishing aim after all mandatory floors pass. `--polish` defaults to 0 to avoid unnecessary rewrites. Parameters scoring within 0.05 of their floor, and Score answers given with low confidence, are re-asked before they decide anything: agreeing readings settle at the lower one and a split goes to the median of three. During the search this happens only when every remaining failure of a try is that close, so one noisy reading cannot block an otherwise passing try. Re-asking with shuffled question order checks stability; it is not an independent judge. The separate final assessment evaluates the complete returned document and is bound to its SHA-256 hash.
+The displayed mean is diagnostic. It is not a percentage of writing quality and has no authority to approve a result. `--target-grade` is retained only as an optional polishing aim after all mandatory floors pass. `--polish` defaults to 0 to avoid unnecessary rewrites. Parameters scoring within 0.05 of their floor, and Score answers given with low confidence, are re-asked before they decide anything: agreeing readings settle at the lower one and a split goes to the median of three. During the search this happens only when every remaining failure of a try is that close, so one noisy reading cannot block an otherwise passing try. Re-asking with shuffled question order checks stability; it is not an independent judge. The separate final assessment evaluates the complete returned document, re-checks its near-floor readings the same way, and is bound to its SHA-256 hash.
 
-Every score must be present, finite, within its valid range and of the expected response type. For the ordinal `plain` rubric, acceptance uses the probability assigned to acceptable levels, not the normalized expected level. Missing answers and uncertainty block approval. A document containing only protected material is returned unchanged with `NO_EDITABLE_CONTENT`, not a fabricated 56/56 pass.
+Every score must be present, finite, within its valid range and of the expected response type. For the ordinal `plain` rubric, acceptance uses the probability assigned to acceptable levels, not the normalized expected level. Missing answers and uncertainty block approval. A document containing only protected material is returned unchanged with `NO_EDITABLE_CONTENT`, not a fabricated 31/31 pass.
 
 Stopping after the round lets the tries in flight finish and count. Stop now, and the time limit, drop the tries still in flight but keep safely admitted candidates. Exit 0 means the full acceptance contract passed; 1 means it did not, including incomplete and protected-only inputs. A stopped run can write a preserved candidate or the original while returning nonzero. A candidate that failed semantic admission cannot become the fallback. A runtime error does not overwrite the requested output. Unknown or invalid provider costs stop editing rather than silently counting as zero.
 
@@ -111,7 +129,7 @@ See [acceptance-policy.md](docs/acceptance-policy.md) for the full acceptance co
 
 ## Calibrating floors
 
-Use separately labeled document families for rubric development, threshold calibration and a frozen final evaluation. All variants of an original must stay in one split. Each record needs labels and scores for all 56 parameters, provenance, genre/length information and the scoring configuration fingerprint. Select explicit false-acceptance and false-rejection targets before inspecting test results.
+Use separately labeled document families for rubric development, threshold calibration and a frozen final evaluation. All variants of an original must stay in one split. Each record needs labels and scores for all 31 parameters, provenance, genre/length information and the scoring configuration fingerprint. Select explicit false-acceptance and false-rejection targets before inspecting test results.
 
 ```sh
 uv run python calibration.py labeled-evaluations.jsonl --out calibration-report.json --max-false-accept 0.05 --max-false-reject 0.10
@@ -152,6 +170,6 @@ The five research clones now live under [reference-projects/](reference-projects
 
 ## Files
 
-The 56 scoring parameters, the question each asks and the fix each gives writers are documented in [docs/parameters/](docs/parameters/README.md).
+The 31 scoring parameters, the question each asks and the fix each gives writers are documented in [docs/parameters/](docs/parameters/README.md).
 
-`deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard (word diffs, writer lanes, the latest edit's glow); [tui-research.md](docs/tui-research.md) records why it uses rich, Textual and `difflib` and no further library. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.
+`deslop.py` handles the CLI and opens the app. `app.py` is the Textual app. `providers.py` lists providers, models and prices. `runner.py` starts a run and remembers settings. `engine.py` owns the editing loop, scorer, writers and reports; `evaluation.py` owns strict typed evidence and acceptance. `battery.py` validates and versions the mandatory contract. `preservation.py` owns protected spans and bidirectional semantic audits. `spec.py` provides shared prose analysis, localized candidate findings and exact checks. `units.py` splits and rejoins documents without losing separators. `tui.py` draws the dashboard (word diffs, writer lanes, the latest edit's glow); [tui-research.md](docs/tui-research.md) records why it uses rich, Textual and `difflib` and no further library. `observe.py` explains a run or a benchmark from its events, and `watch.py` shows one live. `calibration.py` evaluates labeled data, and `make_battery.py` only promotes validated calibration evidence. The legacy corpus and lab scripts remain exploratory tools.

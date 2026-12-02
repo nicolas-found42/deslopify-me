@@ -44,4 +44,5 @@ async def main():
     assert all(r['accepted'] == r['expected_acceptance'] for r in records if r['expected_acceptance'] is not None), 'Review the raw judgments; do not tune thresholds to these cases.'
 
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())

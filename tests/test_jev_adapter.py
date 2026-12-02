@@ -83,7 +83,8 @@ def test_a_bad_occurrence_cannot_be_averaged_away_by_global_hybrid_score():
 
 def test_defect_questions_are_affirmative_and_scored_as_one_minus_p_defect():
     def defect_everywhere(raw):
-        raw['answers']['puffery']['noul'] = .97
+        if 'puffery' in raw['answers']:
+            raw['answers']['puffery']['noul'] = .97
 
     client = WireClient(defect_everywhere)
     records, _ = asyncio.run(scorer(client).score_detailed('Our groundbreaking tool changes everything.'))
@@ -128,7 +129,7 @@ def test_raw_response_contract_and_model_pin_are_mandatory(mutate):
     client = WireClient(mutate)
     with pytest.raises(EvaluationError):
         asyncio.run(scorer(client).score_detailed('The sample was measured.'))
-    assert len(client.requests) == 1  # invalid output is not retried until lucky
+    assert len(client.requests) <= 2  # at most one request per question group: invalid output is not retried until lucky
 
 
 def test_sdk_owns_retry_policy_and_adapter_does_not_retry_permanent_errors(monkeypatch):
@@ -183,3 +184,86 @@ def test_real_serialized_final_questions_and_audit_fit_a_two_thousand_word_docum
     # The adapter's own configured context budget has assessed the actual SDK
     # question objects for every request above. No text was removed to fit them.
     assert any(state.get('original') == document or state.get('rewrite') == document for state, _ in client.requests)
+
+
+def test_overall_faithful_gate_shares_the_passage_audit_criteria():
+    client = WireClient()
+    asyncio.run(scorer(client).faithful('It is incredibly quiet.', 'It is quiet.'))
+    state, questions = client.requests[-1]
+    q = questions['q'].model_dump()
+    assert q['criteria'] == preservation.preservation_criteria('`original_filler`')
+    assert 'incredibly' in state['original_filler']
+
+
+def test_standalone_style_questions_never_see_the_original():
+    """With the original in state, Jev partly judged it instead of the text (throat 0.37-0.48 vs 0.96-0.97 without)."""
+    client = WireClient()
+    asyncio.run(scorer(client).score_detailed('We use reliable tools.', original='Certainly! We leverage robust tools.'))
+    for state, questions in client.requests:
+        pids = {key.split('__')[0] for key in questions}
+        if 'original' in state:
+            assert pids <= engine.SOURCE_RELATIVE
+        else:
+            assert not pids & engine.SOURCE_RELATIVE
+    assert any('original' in state for state, _ in client.requests)
+
+
+def test_only_whole_document_questions_see_the_document():
+    """paragraph_uniformity is a property of the document: one paragraph alone read 0.99, the document 0.71-0.73."""
+    client = WireClient()
+    asyncio.run(scorer(client).score_detailed('We use reliable tools.', original='We leverage robust tools.',
+                                              context={'document': 'We use reliable tools.\n\nThey fail without power.', 'unit_index': 0}))
+    for state, questions in client.requests:
+        pids = {key.split('__')[0] for key in questions}
+        if 'document' in state['context']:
+            assert pids <= engine.DOCUMENT_CONTEXT
+        else:
+            assert not pids & engine.DOCUMENT_CONTEXT
+    assert any('document' in state['context'] for state, _ in client.requests)
+
+
+def test_generic_content_is_judged_against_its_source():
+    assert {'generic_content', 'positive_skew'} <= engine.SOURCE_RELATIVE
+    q = engine.BY_ID['generic_content'].q
+    assert '`original`' in q and 'more generic' in q
+
+
+def test_the_original_is_shown_in_the_same_view_as_the_text():
+    """A masked text next to a raw original reads as names removed: the unchanged config docs input scored generic_content 0.13."""
+    client = WireClient()
+    source = 'Call `ConfigLoader.load()` to read it.'
+    asyncio.run(scorer(client).score_detailed(source, original=source, context={'document': source + '\n\nMore.'}))
+    for state, _ in client.requests:
+        if 'original' in state:
+            assert state['original'] == state['text'] and '`' not in state['original']  # same view either way
+        if 'document' in state['context']:
+            assert '`' not in state['context']['document']
+
+
+def test_formatting_questions_see_markup_in_both_texts():
+    """The analysis view blanks markup; formatting questions compare it, so they get spec.format_view of both texts."""
+    client = WireClient()
+    source = '## Notes\n\n- **Faster builds:** We cut build times from 14 minutes to 6.\n'
+    asyncio.run(scorer(client).score_detailed(source, original=source))
+    for state, questions in client.requests:
+        pids = {key.split('__')[0] for key in questions}
+        if pids & engine.MARKUP_VISIBLE:
+            assert pids <= engine.MARKUP_VISIBLE and '**Faster builds:**' in state['text']
+            if 'original' in state:
+                assert '**Faster builds:**' in state['original']
+        else:
+            assert '**' not in state['text']
+    assert any({key.split('__')[0] for key in q} & engine.FORMAT_RELATIVE for _, q in client.requests)
+    assert any('paragraph_uniformity' in q and '**' in state['text'] for state, q in client.requests)
+
+
+def test_heading_style_is_decided_in_code_when_the_headings_are_the_sources():
+    """The rewrite cannot change headings, and the judge scored the source's own heading (0.54 as is, 0.53 with one added)."""
+    client = WireClient()
+    source = '## Overview\n\nThe loader reads files quickly.\n'
+    records, _ = asyncio.run(scorer(client).score_detailed('## Overview\n\nThe loader reads files.\n', original=source))
+    assert records['heading_style'].score == 1.0 and records['heading_style'].model == 'code'
+    assert not any(key.split('__')[0] == 'heading_style' for _, q in client.requests for key in q)
+    client = WireClient()
+    records, _ = asyncio.run(scorer(client).score_detailed('## Overview\n\n## Usage\n\nThe loader reads files.\n', original=source))
+    assert any(key.split('__')[0] == 'heading_style' for _, q in client.requests for key in q)  # a changed heading is judged

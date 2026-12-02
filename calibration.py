@@ -479,7 +479,7 @@ def _saved_score_provenance(root, metadata, context):
             if key in battery.EXPECTED_IDS:
                 observed_parameters.add(key)
         pairs.append({"request": request, "response": response})
-    expected_parameters = {p.id for p in battery.BATTERY if p.kind != "gate"}
+    expected_parameters = {p.id for p in battery.BATTERY if p.kind != "gate"} - battery.CODE_DECIDABLE  # may be decided without a question
     if not pairs or observed_models != expected_models or not expected_parameters <= observed_parameters:
         raise ValueError("complete typed production score evidence and matching served models are required")
     return {"served_models": sorted(metadata["served_models"]), "typed_response_count": len(pairs),

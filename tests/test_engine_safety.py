@@ -194,8 +194,9 @@ def test_sdk_probability_coercion_does_not_approve_malformed_answer():
 @pytest.mark.parametrize('profile', ['general', 'academic'])
 def test_all_profiles_reject_low_fidelity_before_archive_admission(profile):
     class LowFidelity(Scorer):
-        async def faithful(self, original, text):
-            return .79, 0
+        async def audit(self, original, text):
+            _, questions = preservation.audit_request(original, text)
+            return preservation.Audit(dict.fromkeys(questions, engine.BY_ID['faithful'].threshold - .01), tuple(questions)), 0
 
     source = 'We leverage robust methods to study the sample.'
     st = RunState(cfg={}, source_text=source)
@@ -203,22 +204,24 @@ def test_all_profiles_reject_low_fidelity_before_archive_admission(profile):
     output = asyncio.run(engine.run(cfg, st, LowFidelity(), Writer('We use reliable methods to study the sample.'), source))
     assert output == source
     assert not st.success
-    assert st.funnel['faithful'] == 1
+    assert st.funnel['semantic'] == 1  # faithful is the audit's weakest answer, so low fidelity is an audit rejection
 
 
 def test_repeat_fidelity_failure_cannot_be_reclassified_as_confirmed():
     class Unstable(Scorer):
         calls = 0
 
-        async def faithful(self, original, text):
+        async def audit(self, original, text):
             self.calls += 1
-            return (.99 if self.calls == 1 else .79), 0
+            _, questions = preservation.audit_request(original, text)
+            value = .99 if self.calls == 1 else engine.BY_ID['faithful'].threshold - .01
+            return preservation.Audit(dict.fromkeys(questions, value), tuple(questions)), 0
 
     source = 'We leverage robust methods to study the sample.'
     output, st, _ = run(source, 'We use reliable methods to study the sample.', Unstable())
     assert output == source
     assert not st.success
-    # faithful is far from the band at search time, so the strict final verification is what re-asks it
+    # the candidate's audit passes; the final verification audit of the assembled document fails
     assert st.outcome_code == 'FAIL' and not st.final_validation['attempted_validation']['passed']
 
 
@@ -245,8 +248,8 @@ def test_every_parameter_is_rechecked_on_the_whole_multisection_document():
         async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
             self.contexts.append((text, original, context, stage))
             scores, cost = await self.score(text, shuffle_seed)
-            if stage == 'final_verification':
-                scores['padding'] = .79  # cross-unit repetition is not visible to a unit-only check
+            if stage in ('final_verification', 'final_recheck'):  # a real document-level defect reads low on every re-check
+                scores['paragraph_uniformity'] = engine.BY_ID['paragraph_uniformity'].threshold - .01  # cross-unit templating is not visible to a unit-only check
             return scores, cost
 
     class ContextWriter:
@@ -266,7 +269,7 @@ def test_every_parameter_is_rechecked_on_the_whole_multisection_document():
     assert final[0][0] == source.replace('leverage robust', 'use reliable')
     assert final[0][1] == source and final[0][2]['scope'] == 'document'
     assert not st.success and st.outcome_code == 'FAIL'
-    assert st.scores['padding'] == .79
+    assert st.scores['paragraph_uniformity'] == engine.BY_ID['paragraph_uniformity'].threshold - .01
     assert output == final[0][0]  # meaning-preserving provisional edit, explicitly not certified
 
 
@@ -353,11 +356,12 @@ def test_typography_only_change_is_a_duplicate_not_an_improvement():
 def test_writer_sees_label_defect_and_fix_for_failing_and_fragile_parameters():
     bar = lambda pid: .8  # noqa: E731
     scores = {p.id: .99 for p in engine.BATTERY}
-    scores['copula_avoid'], scores['cliche'] = .3, .82
+    scores['copula_avoid'] = .2
+    scores['section_summary'] = .82  # passing the explicit .8 bar above, by less than the fragile margin
     prompt = engine.build_prompt('Our hub serves as a center.', scores, bar, [], 'fix it')
     p = engine.BY_ID['copula_avoid']
     assert f"{p.label}: {p.criteria['true']} Fix: {p.fix}" in prompt
-    assert 'FRAGILE' in prompt and engine.BY_ID['cliche'].label in prompt
+    assert 'NEAR THE LINE' in prompt and engine.BY_ID['section_summary'].label in prompt
     assert engine.RUBRIC_CONTEXT not in prompt  # the scoring preamble is not repeated to writers
 
 
@@ -387,7 +391,8 @@ def test_recheck_merge_agrees_at_the_lower_reading_and_splits_go_to_the_median_o
 
 def test_a_lucky_near_floor_reading_does_not_pass_when_two_of_three_fail():
     source = 'We leverage robust methods to study the sample.'
-    scorer = NearFloor('puffery', [.82, .78, .77])
+    f = engine.BY_ID['puffery'].threshold
+    scorer = NearFloor('puffery', [f + .02, f - .02, f - .03])
     output, st, _ = run(source, 'We use reliable methods to study the sample.', scorer)
     assert not st.success  # the improved text may be returned, but never as a pass
     assert any('re-check failed on 1' in msg for _, msg, _ in st.logq)
@@ -397,7 +402,8 @@ def test_a_lucky_near_floor_reading_does_not_pass_when_two_of_three_fail():
 def test_a_noisy_near_floor_failure_does_not_block_a_passing_try():
     source = 'We leverage robust methods to study the sample.\n'
     rewrite = 'We use reliable methods to study the sample.\n'
-    scorer = NearFloor('puffery', [.78, .83, .84])
+    f = engine.BY_ID['puffery'].threshold
+    scorer = NearFloor('puffery', [f - .02, f + .03, f + .04])
     output, st, _ = run(source, rewrite, scorer)
     assert output == rewrite and st.success
     assert st.funnel['rechecks'] >= 2
@@ -437,3 +443,148 @@ def test_low_confidence_score_answer_is_re_asked_even_far_from_its_floor():
     output, st, _ = run(source, rewrite, Detailed())
     assert st.success
     assert st.funnel['rechecks'] >= 1  # plain was answered with confidence .3
+
+
+def test_writer_guidance_cuts_hype_but_keeps_verdicts_rankings_and_claims():
+    prompt = engine.SYSTEM_PROMPT
+    assert 'Cut the hype, never the verdict' in prompt
+    assert 'Rankings, comparisons and scope are claims' in prompt
+    assert 'Never make it more specific than the source' in prompt
+    assert 'not by swapping in a milder one' in prompt
+    for p in engine.BATTERY:
+        assert 'or cut it' not in p.fix, p.id  # deleting the claim along with its slop is what the meaning audit rejects
+    assert 'keep an evaluation that is the point' in engine.BY_ID['puffery'].fix
+    assert 'keep the claim' in engine.BY_ID['urgency_frame'].fix
+    assert 'never a claim' in engine.BY_ID['throat'].fix
+
+
+class NoisyDocumentAudit(Scorer):
+    """Unit audits pass; over the whole document the passage questions answer low, as Jev did on the long memo."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    async def audit(self, original, text, scope='full'):
+        self.calls.append((scope, '\n\n' in original))
+        _, questions = preservation.audit_request(original, text, scope)
+        whole = '\n\n' in original
+        p = {k: (.3 if whole and k.startswith('preserved_') else .95) for k in questions}
+        return preservation.Audit(p, tuple(questions)), 0
+
+
+def test_a_document_whose_units_passed_their_audits_is_audited_only_across_units():
+    source = 'We leverage robust methods to study the sample.\n\nWe leverage robust tools to measure it.\n'
+    st = RunState(cfg={}, source_text=source)
+    scorer = NoisyDocumentAudit()
+    cfg = engine.Config(profile='academic', k=1, max_iters=2, repair=False, tolerance=0, polish=0, contrast_share=0, unit_words=8)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert st.n_units == 2
+    document_audits = [scope for scope, whole in scorer.calls if whole]
+    assert document_audits and set(document_audits) == {'document'}
+    # Long memo: one unit improved, the other stuck. The improvement is kept instead of the whole text reverting.
+    assert 'Original retained' not in st.outcome and st.text.startswith('We use reliable methods'), st.outcome
+
+
+def test_a_final_reading_that_contradicts_the_search_is_rechecked_however_low():
+    class OutlierFinal(Scorer):
+        readings = []
+
+        async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
+            scores, cost = await self.score(text, shuffle_seed)
+            if stage in ('final_verification', 'final_recheck'):
+                floor = engine.BY_ID['positive_skew'].threshold
+                scores['positive_skew'] = floor - .12 if stage == 'final_verification' else floor + .07
+                self.readings.append(scores['positive_skew'])
+            return scores, cost
+
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source)
+    scorer = OutlierFinal()
+    cfg = engine.Config(profile='academic', k=1, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=0)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert len(scorer.readings) == 3 and st.success, st.outcome
+
+
+def test_one_noisy_near_floor_reading_of_the_final_document_does_not_fail_it():
+    class NoisyFinal(Scorer):
+        readings = []
+
+        async def score_context(self, text, *, original, profile, allow, context, stage, shuffle_seed=None):
+            scores, cost = await self.score(text, shuffle_seed)
+            if stage in ('final_verification', 'final_recheck'):
+                floor = engine.BY_ID['paragraph_uniformity'].threshold
+                scores['paragraph_uniformity'] = floor - .04 if stage == 'final_verification' else floor + .03
+                self.readings.append(scores['paragraph_uniformity'])
+            return scores, cost
+
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source)
+    scorer = NoisyFinal()
+    cfg = engine.Config(profile='academic', k=1, max_iters=1, repair=False, tolerance=0, polish=0, contrast_share=0)
+    asyncio.run(engine.run(cfg, st, scorer, Writer('We use reliable methods to study the sample.\n'), source))
+    assert len(scorer.readings) == 3  # a split goes to the median of three
+    assert st.success, st.outcome
+
+
+class OneNoisyAudit(Scorer):
+    """The first audit of an edit reads one answer just under the floor; repeats read it clearly above."""
+
+    def __init__(self, first=.53):
+        super().__init__()
+        self.first, self.seen = first, {}
+
+    async def audit(self, original, text):
+        self.audit_calls += 1
+        _, questions = preservation.audit_request(original, text)
+        n = self.seen[text] = self.seen.get(text, 0) + 1
+        p = dict.fromkeys(questions, .95)
+        if original != text and n == 1:
+            p[next(iter(questions))] = self.first
+        return preservation.Audit(p, tuple(questions)), 0
+
+
+def test_a_near_floor_audit_rejection_is_rechecked_before_it_bans_the_edit():
+    result, st, scorer = run('We leverage robust methods to study the sample.\n', 'We use reliable methods to study the sample.\n', OneNoisyAudit())
+    assert st.success and result.startswith('We use reliable')
+    assert scorer.seen['We use reliable methods to study the sample.\n'] >= 3  # first reading, a split, the median of three
+
+
+def test_a_clear_audit_rejection_is_not_rechecked():
+    result, st, scorer = run('We leverage robust methods to study the sample.\n', 'We use reliable methods to study the sample.\n', OneNoisyAudit(first=.2))
+    assert not st.success and scorer.seen['We use reliable methods to study the sample.\n'] == 1
+
+
+def test_among_passing_texts_the_one_further_from_its_floors_ranks_first():
+    bar = lambda pid: .5  # noqa: E731
+    clear = {p.id: .9 for p in engine.BATTERY}
+    close = {**clear, 'puffery': .52}
+    assert engine.objective(clear, bar) < engine.objective(close, bar)
+    failing = {**clear, 'puffery': .4}
+    assert engine.objective(close, bar) < engine.objective(failing, bar)  # passing still beats failing
+
+
+class CloseCall(Scorer):
+    """The edit passes, with puffery just above its floor on every reading."""
+
+    async def score(self, text, shuffle_seed=None):
+        scores, cost = await super().score(text, shuffle_seed)
+        if 'leverage' not in text:
+            scores['puffery'] = engine.BY_ID['puffery'].threshold + .02
+        return scores, cost
+
+
+def test_an_edited_unit_passing_near_a_floor_keeps_looking_for_margin_and_still_passes():
+    source = 'We leverage robust methods to study the sample.\n'
+    st = RunState(cfg={}, source_text=source)
+    writer = Writer('We use reliable methods to study the sample.\n')
+    cfg = engine.Config(profile='academic', k=1, max_iters=6, repair=False, tolerance=0, polish=0, contrast_share=0, margin_rounds=2)
+    asyncio.run(engine.run(cfg, st, CloseCall(), writer, source))
+    assert writer.calls >= 2 and any('looking for margin' in msg for _, msg, _ in st.logq)
+    assert st.success, st.outcome
+
+
+def test_a_round_limit_during_the_margin_search_still_verifies_the_pass():
+    source = 'We leverage robust methods to study the sample.\n'
+    result, st, _ = run(source, 'We use reliable methods to study the sample.\n', CloseCall())
+    assert st.success and result.startswith('We use reliable'), st.outcome

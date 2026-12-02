@@ -89,7 +89,7 @@ def test_units_round_trip_whitespace_and_protected_multiline_quotes():
         units.join_units([], [units.Unit('x', '', False)])
 
 
-@pytest.mark.parametrize('value', [None, float('nan'), float('inf'), -.1, 1.1, True, .5, .84])
+@pytest.mark.parametrize('value', [None, float('nan'), float('inf'), -.1, 1.1, True, .5, preservation.AUTO_ACCEPT - .01])
 def test_semantic_uncertainty_and_invalid_answers_never_accept(value):
     assert not preservation.Audit({'preserved_0': value}, ('preserved_0',)).accepted
 
@@ -114,7 +114,7 @@ def test_sentence_review_keeps_decimal_abbreviation_and_citation_context():
     source = 'Dr. Smith reported $33.989 billion (Smith et al., 2026). The trial may work.'
     assert preservation.assertions(source) == ['Dr. Smith reported $33.989 billion (Smith et al., 2026).', 'The trial may work.']
     _, questions = preservation.audit_request(source, source)
-    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'document_relationships', 'document_scope'} == set(questions)
+    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'closing_1', 'document_relationships', 'document_scope'} == set(questions)
 
 
 def test_outer_whitespace_and_paragraph_count_preserved():
@@ -185,7 +185,7 @@ def test_audit_has_specific_conditions_modality_attribution_and_quantity_checks(
     assert state['original_passages'] == [source]
     for key in expected:
         scores = dict.fromkeys(expected, .99)
-        scores[key] = .84
+        scores[key] = preservation.AUTO_ACCEPT - .01
         assert not preservation.Audit(scores, tuple(expected)).accepted
 
 
@@ -302,3 +302,56 @@ def test_author_date_citations_are_protected(citation):
 @pytest.mark.parametrize('aside', ['(in 2024 to seamlessly revolutionize the landscape)', '(launched in 2024)', '(between 2020 and 2024)'])
 def test_prose_that_mentions_a_year_is_not_a_citation(aside):
     assert not [s for s in preservation.protected_spans(f'We shipped it {aside} last year.') if s.kind == 'citation']
+
+
+def test_a_negation_inside_filler_does_not_trigger_a_modality_question():
+    """'Please don't hesitate to reach out' carries no negated claim; asking whether its negation survived rejected plain rewrites."""
+    _, questions = preservation.audit_request("Please don't hesitate to reach out if you have any questions or concerns.",
+                                              'Reach out if you have any questions or concerns.')
+    assert 'modality_0' not in questions and 'condition_0' in questions
+    _, questions = preservation.audit_request('The patch may not fix older devices.', 'The patch fixes older devices.')
+    assert 'modality_0' in questions
+
+
+def test_reducing_emphasis_is_allowed_but_dropping_or_changing_an_evaluation_is_not():
+    _, questions = preservation.audit_request('It is incredibly quiet.', 'It is quiet.')
+    criteria = questions['preserved_0']['criteria']
+    assert preservation.EMPHASIS_ALLOWANCE in criteria['true']
+    assert criteria['false'] == preservation.MEANING_CHANGE
+    assert 'made more specific' in criteria['false'] and 'audience' in criteria['false']
+
+
+def test_meaning_floor_rejects_a_coin_flip_and_accepts_a_leaning_yes():
+    assert not preservation.Audit({'preserved_0': .5}, ('preserved_0',)).accepted
+    assert preservation.Audit({'preserved_0': preservation.AUTO_ACCEPT}, ('preserved_0',)).accepted
+    assert .5 < preservation.AUTO_ACCEPT < .62  # inside the measured gap between meaning changes and acceptable edits
+
+
+def test_document_scope_asks_only_what_no_unit_audit_covers():
+    source = 'The method may work (Smith, 2026). It was tested twice.'
+    _, full = preservation.audit_request(source, source)
+    _, doc = preservation.audit_request(source, source, 'document')
+    assert any(k.startswith('preserved_') for k in full)
+    assert set(doc) == {k for k in full if k.startswith(preservation.DOCUMENT_ONLY)} and 'document_scope' in doc
+    assert all(set(q) <= set(doc) for _, q in preservation.audit_requests(source, source, 'document'))
+
+
+def test_condition_modality_and_attribution_questions_share_the_filler_definition():
+    source = "Please don't hesitate to reach out if you have any questions."
+    state, questions = preservation.audit_request(source, 'Please reach out if you have any questions.')
+    assert 'condition_0' in questions
+    assert '`original_passage_filler[0]`' in questions['condition_0']['criteria']['true']
+    assert state['original_passage_filler'][0]
+
+
+def test_a_closing_passage_judged_generic_aspiration_may_be_dropped_and_only_then():
+    source = 'Revenue grew 18%. Together, we can shape a brighter tomorrow.'
+    _, questions = preservation.audit_request(source, 'Revenue grew 18%.')
+    assert 'closing_1' in questions and 'closing_0' not in questions
+    answers = {k: .95 for k in questions}
+    answers.update(preserved_1=.2, closing_1=.9)
+    assert preservation.Audit(answers, tuple(questions)).accepted  # generic aspiration: its checks are waived
+    answers.update(closing_1=.4)
+    assert not preservation.Audit(answers, tuple(questions)).accepted  # not clearly generic: the passage must stay
+    answers.update(preserved_1=.95, preserved_0=.2, closing_1=.9)
+    assert not preservation.Audit(answers, tuple(questions)).accepted  # only the closing passage is waived

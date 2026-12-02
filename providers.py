@@ -36,6 +36,7 @@ class Provider:
     billing: str  # reported | metered | flat
     concurrency: int | None = None  # default cap on simultaneous calls to one model of this provider
     note: str = ""
+    session_header: str | None = None  # a header the provider wants with one stable ID per writer, for routing and prompt caching
 
     def key(self) -> str | None:
         for name in self.env:
@@ -59,6 +60,9 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
              note="subscription; Z.ai licenses it for coding tools, so check its terms before using it for other work"),
     Provider("ollama", "Ollama Cloud", ("OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEY"), "https://ollama.com/v1", "https://ollama.com/v1/models", "flat", 2),
     Provider("meta", "Meta Model API", ("META_MUSE_API_KEY", "MODEL_API_KEY"), "https://api.meta.ai/v1", "https://api.meta.ai/v1/models", "metered", 4),
+    Provider("opencode-go", "OpenCode Go", ("OPENCODE_API_KEY",), "https://opencode.ai/inference/go/openai/v1",
+             "https://opencode.ai/inference/go/openai/v1/models", "flat", 4, session_header="x-opencode-session",
+             note="subscription with 5-hour, weekly and monthly usage limits; each writer sends its own stable session ID"),
 )}
 
 # $ per million tokens (input, output) for providers whose listing carries no price. Checked 2026-11-30 against
@@ -242,7 +246,7 @@ def _parse_meta(payload) -> list[ModelInfo]:
 
 
 _PARSERS = {"openrouter": _parse_openrouter, "groq": _parse_groq, "zai": _parse_plain("zai"), "zai-coding": _parse_plain("zai-coding"),
-            "ollama": _parse_plain("ollama"), "meta": _parse_meta}
+            "ollama": _parse_plain("ollama"), "meta": _parse_meta, "opencode-go": _parse_plain("opencode-go")}
 _CACHE: dict[str, tuple[float, list[ModelInfo]]] = {}
 
 

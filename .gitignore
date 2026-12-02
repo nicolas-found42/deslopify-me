@@ -13,3 +13,6 @@ artifacts/
 tmp/
 output/
 .DS_Store
+
+# Downloaded evaluation corpora (licences and provenance in docs/evaluation-data.md)
+data/external/

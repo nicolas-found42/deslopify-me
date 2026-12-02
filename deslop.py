@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deslopify: edit formulaic prose while preserving its meaning.
 
-All 56 contextual criteria are mandatory. Every criterion must clear its own floor,
+All 31 contextual criteria are mandatory. Every criterion must clear its own floor,
 and preservation plus final document validation must pass before success is reported.
 
     zsh -c 'uv run deslop.py'                            # opens the app in Ghostty: build a model team, paste the text, run it

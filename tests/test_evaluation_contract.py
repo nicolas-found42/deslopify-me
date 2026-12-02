@@ -16,7 +16,7 @@ def test_every_single_failed_parameter_blocks_acceptance(pid, profile):
     scores = clean_scores()
     bar = engine.Config(profile=profile).bar()
     scores[pid] = bar(pid) - .001
-    assert engine.mean(scores) > .98
+    assert engine.mean(scores) > max(bar(p) for p in engine.BY_ID)  # a mean above every floor still cannot approve
     assert not engine.passes(scores, bar)
 
 
@@ -35,7 +35,7 @@ def test_missing_extra_and_empty_scores_cannot_pass():
     assert not engine.passes({**clean_scores(), 'bonus': 1.0}, engine.Config().bar())
 
 
-@pytest.mark.parametrize('options', [{'tolerance': 1}, {'threshold': .1}, {'faithful_min': .55}])
+@pytest.mark.parametrize('options', [{'tolerance': 1}, {'threshold': .1}, {'faithful_min': .45}])
 def test_configuration_cannot_weaken_mandatory_contract(options):
     with pytest.raises(ValueError):
         engine.Config(**options)
@@ -43,8 +43,8 @@ def test_configuration_cannot_weaken_mandatory_contract(options):
 
 def test_fidelity_is_not_tradeable_for_style_in_ranking_or_archive():
     invalid, valid = clean_scores(), clean_scores()
-    invalid['faithful'] = .79
-    valid['stock'] = .79
+    invalid['faithful'] = engine.BY_ID['faithful'].threshold - .01
+    valid['stock'] = engine.BY_ID['stock'].threshold - .01
     bar = engine.Config().bar()
     assert engine.objective(valid, bar) < engine.objective(invalid, bar)
     archive = engine.Archive(bar, source='Source.')
