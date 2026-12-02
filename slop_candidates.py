@@ -1,7 +1,7 @@
 """Versioned contextual editorial requirements. Every parameter is mandatory.
 
 Rubric 3.1 keeps only parameters that measurably separate AI-style prose from human
-prose (docs/parameter-selection.md): each asks one affirmative question, is this
+prose (docs/notes/parameter-selection.md): each asks one affirmative question, is this
 specific defect present? `criteria.true` describes the defect and `criteria.false` what does not
 count as one, so the engine scores a judged parameter as 1 - P(defect). The
 `faithful` gate and the `plain` Score keep their own polarity: for them `true`
@@ -188,7 +188,7 @@ CANDIDATES: dict[str, dict] = {
         "Keep every limitation, cost and negative detail the source gives, with the same weight. Never invent a drawback.",
         group="rhetoric"),
     # Source-relative since rubric 3.2: a faithful rewrite cannot make a generic source specific without inventing detail or
-    # deleting its claims, so the defect is a rewrite that is MORE generic than its source (docs/parameter-selection.md).
+    # deleting its claims, so the defect is a rewrite that is MORE generic than its source (docs/notes/parameter-selection.md).
     "generic_content": rule(
         "no added generic content",
         "Is `text` more generic than `original`: does it replace a specific detail from `original` with a generic claim, or add a sentence that would fit a text on any topic?",

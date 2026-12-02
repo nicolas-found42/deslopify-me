@@ -23,3 +23,4 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: uv run --locked pytest -q
+      - run: uv run --locked python docs/build.py check
