@@ -21,6 +21,7 @@ from check_rust_edit import (
     bytes_diff,
     serve,
 )
+from check_rust_edit_artifacts import verify_final_score_receipt
 
 REFERENCE = """
 import sys
@@ -248,13 +249,27 @@ def compare(left: Receipt, right: Receipt, *, empty: bool) -> None:
     assert fingerprint["evaluator_endpoint"] == endpoint
     assert fingerprint["evidence_origin"] == "typesafe_rust_fixture"
     assert fingerprint["evaluator_adapter"] == "typesafe_rust"
-    # The native report appends its verified endpoint as the final metadata field.
-    extra = f',\n    "evaluator_endpoint": {json.dumps(endpoint)}'.encode()
-    assert native.count(extra) == 1 and extra not in baseline
+    evaluation = json.loads(right.artifacts["h-clean-note/evaluation.json"])
+    assert fingerprint == evaluation["metadata"]
+    history = json.loads(right.artifacts["h-clean-note/history.json"])
+    event_rows = list(
+        map(json.loads, right.artifacts["h-clean-note/events.jsonl"].splitlines())
+    )
+    verify_final_score_receipt(evaluation, history, event_rows)
+    # Drop only the two verified Rust-specific values. Keep the original
+    # whitespace, numbers and field order everywhere else in the report.
+    native_text = native.decode()
+    for key in ("evaluator_endpoint", "native_final_score_receipt"):
+        marker = f',\n    "{key}": '
+        assert native_text.count(marker) == 1 and marker.encode() not in baseline
+        start = native_text.index(marker)
+        value, end = json.JSONDecoder().raw_decode(native_text, start + len(marker))
+        assert value == fingerprint[key]
+        native_text = native_text[:start] + native_text[end:]
     same(
         "results.json",
         normalized_results(baseline),
-        normalized_results(native.replace(extra, b"")),
+        normalized_results(native_text.encode()),
     )
     same(
         "summary.md",

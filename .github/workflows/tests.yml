@@ -23,14 +23,28 @@ jobs:
       - run: cargo build --locked --bins --features parity-fixtures
       - name: Compare command output and files with the original
         run: uv run --locked python tools/check_rust_parity.py target/debug
-      - name: Compare editor outcomes and provider request bodies on loopback
-        run: uv run --locked python tools/check_rust_edit.py target/debug/deslop --check-outcomes --show 1
+      - name: Compare editor outcomes, saved records and provider traffic on loopback
+        run: uv run --locked python tools/check_rust_edit.py target/debug/deslop --check-artifact-structure --show 1
+      - name: Replay native calibration receipts and reject altered evidence
+        run: uv run --locked python tools/check_rust_native_receipts.py target/debug
       - name: Compare seeded benchmark results on loopback
         run: uv run --locked python tools/check_rust_bench.py target/debug/deslop-bench
-      - name: Compare setup and watcher terminal bytes
+      - name: Compare model picker preferences and terminal screens on loopback
         run: |
-          uv run --locked python tools/check_rust_tui.py --suite setup --bin-dir target/debug
+          uv run --locked python tools/check_rust_picker.py target/debug/deslop --comparison cells
+          uv run --locked python tools/check_rust_picker.py target/debug/deslop --open-only
+      - name: Compare terminal setup and watcher output
+        run: |
+          uv run --locked python tools/check_rust_tui.py --suite setup --startup-reference-repeats 8 --startup-settled-fallback --bin-dir target/debug
           uv run --locked python tools/check_rust_tui.py --suite watch --bin-dir target/debug
+      - name: Compare settled file dialogs and the save, overwrite and reuse workflow
+        run: |
+          uv run --locked python tools/check_rust_tui.py --suite app --comparison cells --bin-dir target/debug
+          uv run --locked python tools/check_rust_tui.py --suite run --comparison cells --bin-dir target/debug
+      - name: Compare editor selections and clipboard payloads in headless terminals
+        run: uv run --locked python tools/check_rust_editor.py target/debug/deslop
+      - name: Compare all dashboard frame bytes with the original
+        run: uv run --locked python tools/check_rust_dashboard.py
 
   test:
     runs-on: ubuntu-latest

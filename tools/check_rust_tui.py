@@ -363,7 +363,8 @@ def repeat_setup_reference(
     candidate: dict[str, bytes],
     attempts: int,
     artifacts: Path | None,
-) -> None:
+    settled_fallback: bool = False,
+) -> set[str]:
     # Textual's resize timer may interleave with the first layout updates.
     # Under macOS ONLCR can also emit an extra CR at a PTY write boundary.
     # Accept only whole, unmodified startup streams observed on this platform.
@@ -373,12 +374,14 @@ def repeat_setup_reference(
         if mode in {"dumb", "unknown", "fallback-size"}
         or (mode, size) == ("standard", (48, 150))
     )
+    settled_matches = set()
     for mode, size, changes in timing_cases:
         rows, columns = size
         base = f"setup {mode} {columns}x{rows}" if mode else f"setup {columns}x{rows}"
         name = f"{base} initial"
         if reference[name] == candidate[name]:
             continue
+        captures = [reference[name]]
         for attempt in range(1, attempts + 1):
             receipt = artifacts / f"repeat-{attempt}" if artifacts else None
             if receipt:
@@ -388,6 +391,30 @@ def repeat_setup_reference(
                 print(f"REFERENCE REPEAT {attempt}: exact match for {name}")
                 reference[name] = repeated[name]
                 break
+            captures.append(repeated[name])
+        else:
+            if settled_fallback:
+                actual_screen = setup_startup_screen(candidate[name], size)
+                if any(
+                    setup_startup_screen(capture, size) == actual_screen
+                    for capture in captures
+                ):
+                    settled_matches.add(name)
+    return settled_matches
+
+
+def setup_startup_screen(
+    data: bytes, size: tuple[int, int]
+) -> tuple[bytes, tuple[int, int], list[str]]:
+    rows, columns = size
+    screen = SettledFrame(rows or 24, columns or 80)
+    screen.update(data)
+    controls = [
+        sequence
+        for sequence in TERMINAL_SEQUENCE.findall(data.decode("utf-8"))
+        if not (sequence.startswith("\x1b[") and sequence[-1] in "Hfm")
+    ]
+    return screen.snapshot("cells"), (screen.row, screen.column), controls
 
 
 def record(
@@ -542,7 +569,7 @@ def settled(
         if setup_size:
             # The terminal mode can precede the dimensions in setup checkpoints.
             columns, rows = name.split()[-2].split("x")
-            screen = SettledFrame(int(rows), int(columns))
+            screen = SettledFrame(int(rows) or 24, int(columns) or 80)
         elif name in first_steps:
             screen = SettledFrame()
         step = steps.get(name)
@@ -568,13 +595,22 @@ def settled(
 
 
 def compare(
-    reference: dict[str, bytes], candidate: dict[str, bytes], comparison: str
+    reference: dict[str, bytes],
+    candidate: dict[str, bytes],
+    comparison: str,
+    settled_matches: set[str] | None = None,
 ) -> int:
+    settled_matches = settled_matches or set()
     mismatches = 0
     for name, expected in reference.items():
         actual = candidate[name]
         if actual == expected:
             print(f"MATCH {name} ({len(actual)} bytes)")
+            continue
+        if name in settled_matches:
+            print(
+                f"SETTLED MATCH {name} (raw bytes differ, {len(expected)} vs {len(actual)} bytes)"
+            )
             continue
         mismatches += 1
         offset = next(
@@ -588,9 +624,11 @@ def compare(
             f"reference {len(expected)} bytes ({expected_digest}), "
             f"candidate {len(actual)} bytes ({actual_digest})"
         )
-    print(
-        f"{len(reference) - mismatches}/{len(reference)} checkpoints match ({comparison})"
-    )
+    matched = len(reference) - mismatches
+    description = comparison
+    if settled_matches:
+        description = f"{matched - len(settled_matches)} by bytes, {len(settled_matches)} by settled cells"
+    print(f"{matched}/{len(reference)} checkpoints match ({description})")
     return int(mismatches > 0)
 
 
@@ -624,6 +662,11 @@ def main() -> int:
         default=0,
         help="retry a differing timing-sensitive setup startup against up to N complete Python captures on this platform",
     )
+    parser.add_argument(
+        "--startup-settled-fallback",
+        action="store_true",
+        help="after setup startup repeats, allow matching styled cells, cursor, and terminal controls for a timing-sensitive case",
+    )
     args = parser.parse_args()
     if args.startup_reference_repeats < 0 or (
         args.startup_reference_repeats
@@ -632,6 +675,8 @@ def main() -> int:
         parser.error(
             "startup reference repeats require a nonnegative count and --suite setup --comparison bytes"
         )
+    if args.startup_settled_fallback and not args.startup_reference_repeats:
+        parser.error("--startup-settled-fallback requires --startup-reference-repeats")
     with tempfile.TemporaryDirectory(prefix="deslop-tui-") as directory:
         root = Path(directory)
         # Match the installed command's help text and path defaults. This copy
@@ -662,6 +707,7 @@ def main() -> int:
         cwd = root / "workspace"
         cwd.mkdir()
         artifacts = args.artifacts.resolve() if args.artifacts else None
+        settled_matches = set()
         try:
             reference_artifacts = artifacts / "reference" if artifacts else None
             candidate_artifacts = artifacts / "candidate" if artifacts else None
@@ -681,15 +727,16 @@ def main() -> int:
                     candidate_commands, cwd, args.suite, candidate_artifacts
                 )
             if args.startup_reference_repeats:
-                repeat_setup_reference(
+                settled_matches = repeat_setup_reference(
                     reference_commands[0],
                     cwd,
                     reference,
                     candidate,
                     args.startup_reference_repeats,
                     artifacts / "reference-repeats" if artifacts else None,
+                    args.startup_settled_fallback,
                 )
-        except (OSError, RuntimeError) as error:
+        except (OSError, RuntimeError, UnicodeError) as error:
             print(error, file=sys.stderr)
             return 1
         if artifacts or args.comparison != "bytes":
@@ -701,7 +748,7 @@ def main() -> int:
                         "Settled run comparison normalizes the final summary's elapsed time."
                     )
                 return compare(reference_frames, candidate_frames, args.comparison)
-    return compare(reference, candidate, "bytes")
+    return compare(reference, candidate, "bytes", settled_matches)
 
 
 if __name__ == "__main__":

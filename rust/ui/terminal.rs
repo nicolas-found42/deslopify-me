@@ -1806,7 +1806,7 @@ fn paint_provisional_setup_mount(
 ) {
     #[cfg(target_os = "linux")]
     {
-        // Textual refreshes at Rich's fallback dimensions while the Linux
+        // Textual can refresh at Rich's fallback dimensions while the Linux
         // driver queues its measured terminal size.
         let fallback = &mount.fallback;
         for y in 0..fallback.height {
