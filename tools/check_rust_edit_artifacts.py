@@ -5,7 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import runpy
+from functools import cache
 from itertools import groupby
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -235,6 +238,12 @@ def project_history(history: dict) -> dict:
     return history
 
 
+@cache
+def reference_audit():
+    source = Path(__file__).resolve().parents[1] / "src/policy/preservation.py"
+    return runpy.run_path(str(source))["Audit"]
+
+
 def verify_final_score_receipt(evaluation: dict, history: dict, events: list[dict]):
     metadata = evaluation["metadata"]
     receipt = metadata.pop("native_final_score_receipt", ABSENT)
@@ -277,7 +286,11 @@ def verify_final_score_receipt(evaluation: dict, history: dict, events: list[dic
     candidate = final["candidate_hash"]
     probabilities = audit["probabilities"]
     final_scores["faithful"] = (
-        1.0 if source == candidate else min(probabilities.values())
+        1.0
+        if source == candidate
+        else min(
+            reference_audit()(probabilities, tuple(audit["expected"])).checked.values()
+        )
     )
     local = {
         parameter: min(unit["scores"][parameter] for unit in history["units"])

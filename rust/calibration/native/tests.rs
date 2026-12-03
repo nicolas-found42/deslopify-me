@@ -135,6 +135,37 @@ fn style(
     scores
 }
 
+fn semantic(root: &Path, ordinal: &mut usize, source: &str, candidate: &str) -> Map<String, Value> {
+    let mut probabilities = Map::new();
+    for (state, questions) in preservation::audit_requests(source, candidate, "full").unwrap() {
+        let questions = questions
+            .into_iter()
+            .map(|(id, value)| {
+                (
+                    id,
+                    noul(value["instructions"].clone(), value["criteria"].clone()),
+                )
+            })
+            .collect::<Map<_, _>>();
+        let answers = questions
+            .keys()
+            .map(|id| {
+                let value = if id.starts_with("content_free_") {
+                    0.01
+                } else if id.starts_with("deletable_") {
+                    0.03
+                } else {
+                    0.97
+                };
+                probabilities.insert(id.clone(), json!(value));
+                (id.clone(), json!({"type": "noul", "noul": value}))
+            })
+            .collect();
+        wire(root, ordinal, state, questions, answers, None);
+    }
+    probabilities
+}
+
 /// This is generated solely inside the validator test. No fixture transport is
 /// relabelled, and no files from these tests enter production annotation sets.
 fn fixture(root: &Path, source: &str, fail: bool) -> Value {
@@ -151,27 +182,11 @@ fn fixture(root: &Path, source: &str, fail: bool) -> Value {
         "semantic_floor": preservation::AUTO_ACCEPT, "floors": floors, "scoring_context": ctx,
     }));
     let mut ordinal = 0;
-    let local = style(root, &mut ordinal, texts, params, 1, "search", false);
-    let mut semantic = Map::new();
-    for (state, questions) in preservation::audit_requests(source, candidate, "full").unwrap() {
-        let questions = questions
-            .into_iter()
-            .map(|(id, value)| {
-                (
-                    id,
-                    noul(value["instructions"].clone(), value["criteria"].clone()),
-                )
-            })
-            .collect::<Map<_, _>>();
-        let answers = questions
-            .keys()
-            .map(|id| {
-                semantic.insert(id.clone(), json!(0.97));
-                (id.clone(), json!({"type": "noul", "noul": 0.97}))
-            })
-            .collect();
-        wire(root, &mut ordinal, state, questions, answers, None);
+    if source != candidate {
+        semantic(root, &mut ordinal, source, candidate);
     }
+    let local = style(root, &mut ordinal, texts, params, 1, "search", false);
+    let semantic = semantic(root, &mut ordinal, source, candidate);
     let final_style = style(
         root,
         &mut ordinal,
@@ -260,7 +275,7 @@ fn native_receipts_round_trip_prepare_freeze_and_report_replay() {
     let params = battery::installed();
     let rows: Vec<_> = ["development", "calibration", "frozen_test"].into_iter().enumerate().map(|(i,split)| {
         let dir = root.join(split);
-        fixture(&dir, &format!("The fixture tank number {i} contained plain water."), i != 0);
+        fixture(&dir, &format!("The fixture tank number {i} contained plain water. The tank remained sealed."), i != 0);
         json!({"id": split, "family_id": split, "genre": "technical", "split": split, "run_dir": split})
     }).collect();
     crate::calibration::write_jsonl(&cases, rows.iter()).unwrap();
@@ -306,6 +321,86 @@ fn native_receipts_round_trip_prepare_freeze_and_report_replay() {
         crate::calibration::verify_native_promotion(&tampered, params, &report_path)
             .unwrap_err()
             .contains("differs")
+    );
+}
+
+#[test]
+fn native_receipt_checks_low_waiver_answers_without_applying_the_mandatory_floor() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let source = "The tank held 17 liters. The tank remained sealed.";
+    let saved = fixture(root, source, false);
+    let params = battery::installed();
+    let probabilities = &saved["metadata"]["native_final_score_receipt"]["semantic_probabilities"];
+    assert_eq!(probabilities["content_free_1"], 0.01);
+    assert_eq!(probabilities["deletable_1"], 0.03);
+    verify_saved(root, &saved, source, source, params).unwrap();
+
+    let (path, mut response) = request_files(&root.join("requests"), "-response.json")
+        .unwrap()
+        .into_values()
+        .find_map(|path| {
+            let receipt = read_receipt(&path).unwrap();
+            receipt["answers"].get("content_free_1")?;
+            Some((path, receipt))
+        })
+        .expect("fixture waiver response");
+    response["answers"]["content_free_1"]["noul"] = json!(0.12);
+    save(&path, &response);
+    assert!(
+        verify_saved(root, &saved, source, source, params)
+            .unwrap_err()
+            .contains("probabilities disagree with the typed replies")
+    );
+    response["answers"]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("content_free_1");
+    save(&path, &response);
+    assert!(
+        verify_saved(root, &saved, source, source, params)
+            .unwrap_err()
+            .contains("answer IDs")
+    );
+}
+
+#[test]
+fn native_semantic_replay_requires_both_waivers_and_rechecks_only_mandatory_answers() {
+    let inputs = |preserved, content_free, deletable| {
+        BTreeMap::from([
+            ("preserved_1".into(), preserved),
+            ("content_free_1".into(), content_free),
+            ("deletable_1".into(), deletable),
+            ("document_scope".into(), vec![0.99, 0.1, 0.1]),
+        ])
+    };
+    let audit = replay_audit(inputs(
+        vec![0.53, 0.63, 0.75],
+        vec![0.01, 0.99, 0.9],
+        vec![0.03, 0.99, 0.9],
+    ))
+    .unwrap();
+    assert_eq!(audit.probabilities["content_free_1"], 0.01);
+    assert_eq!(audit.probabilities["deletable_1"], 0.03);
+    assert_eq!(audit.probabilities["document_scope"], 0.99);
+    assert_eq!(minimum_preservation(&audit).unwrap(), 0.63);
+
+    let waived = |deletable| {
+        BTreeMap::from([
+            ("preserved_1".into(), vec![0.2]),
+            ("content_free_1".into(), vec![0.9]),
+            ("deletable_1".into(), vec![deletable]),
+            ("document_scope".into(), vec![0.99]),
+        ])
+    };
+    assert_eq!(
+        minimum_preservation(&replay_audit(waived(0.8)).unwrap()).unwrap(),
+        0.99
+    );
+    assert!(
+        replay_audit(waived(0.03))
+            .unwrap_err()
+            .contains("mandatory floor")
     );
 }
 

@@ -74,6 +74,7 @@ class Scenario:
     output: str
     writer_text: str = EDITED
     baseline_defect: bool = False
+    low_waivers: bool = False
     baseline_marker: str = "in total"
     semantic_defect: bool = False
     final_semantic_defect: bool = False
@@ -114,6 +115,7 @@ SCENARIOS = (
         SOURCE,
         EDITED,
         baseline_defect=True,
+        low_waivers=True,
         min_writes=1,
         expected_tries=("scored",),
     ),
@@ -360,6 +362,10 @@ def judge_reply(scenario: Scenario, payload: dict, ordinal: int, audits: int) ->
                     and "rewrite_hash" in state
                 )
                 value = 0.03 if unit_defect or document_defect else 0.99
+                if scenario.low_waivers and key.startswith(
+                    ("content_free_", "deletable_")
+                ):
+                    value = 0.03
             else:
                 has_rubric = "scope" in instruction and "data_boundary" in instruction
                 final = (

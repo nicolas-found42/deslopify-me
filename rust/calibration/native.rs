@@ -392,6 +392,63 @@ fn semantic_values(
     Ok(values)
 }
 
+fn replay_audit(values: BTreeMap<String, Vec<f64>>) -> Result<preservation::Audit> {
+    let shots = values.values().next().map_or(0, Vec::len);
+    if !(1..=3).contains(&shots) || values.values().any(|readings| readings.len() != shots) {
+        return Err("saved semantic audit lacks complete ordered replies".into());
+    }
+    let mut audit = preservation::Audit {
+        expected: values.keys().cloned().collect(),
+        probabilities: values
+            .iter()
+            .map(|(id, readings)| (id.clone(), json!(readings[0])))
+            .collect(),
+    };
+    // The editor repeats only the failed mandatory checks near the floor. Waiver
+    // questions always keep their initial typed replies, including low answers.
+    let floor = preservation::AUTO_ACCEPT;
+    let mut pending: Vec<_> = audit
+        .checked()
+        .into_iter()
+        .filter_map(|(id, value)| (value.as_f64().unwrap() < floor).then_some(id))
+        .collect();
+    if pending
+        .iter()
+        .any(|id| values[id][0] < floor - RECHECK_BAND)
+    {
+        return Err("saved semantic evidence failed its mandatory floor".into());
+    }
+    for shot in 2..=shots {
+        if pending.is_empty() {
+            return Err("saved semantic evidence contains unused replies".into());
+        }
+        pending.retain(|id| {
+            let (merged, again) = recheck_merge(&values[id][..shot], floor);
+            audit.probabilities.insert(id.clone(), json!(merged));
+            again
+        });
+    }
+    if !pending.is_empty() {
+        return Err("saved semantic audit is missing a mandatory repeat or tiebreaker".into());
+    }
+    if !audit.accepted() {
+        return Err(format!(
+            "saved semantic evidence failed the mandatory checks: {}",
+            audit.problems().join("; ")
+        ));
+    }
+    Ok(audit)
+}
+
+fn minimum_preservation(audit: &preservation::Audit) -> Result<f64> {
+    audit
+        .checked()
+        .values()
+        .filter_map(Value::as_f64)
+        .min_by(f64::total_cmp)
+        .ok_or_else(|| "saved native run lacks mandatory semantic checks".into())
+}
+
 fn final_audit(
     pairs: &[Pair],
     source: &str,
@@ -399,53 +456,11 @@ fn final_audit(
     scope: &str,
     probabilities: &Value,
 ) -> Result<f64> {
-    let values = semantic_values(pairs, source, candidate, scope)?;
-    let probabilities = probabilities
-        .as_object()
-        .ok_or("missing final semantic probabilities")?;
-    if values.len() != probabilities.len() {
-        return Err("saved final audit does not cover all semantic checks".into());
+    let audit = replay_audit(semantic_values(pairs, source, candidate, scope)?)?;
+    if probabilities.as_object() != Some(&audit.probabilities) {
+        return Err("saved final semantic probabilities disagree with the typed replies".into());
     }
-    let shots = values.values().next().unwrap().len();
-    if shots > 3 || values.values().any(|readings| readings.len() != shots) {
-        return Err("saved final semantic audit lacks complete ordered replies".into());
-    }
-    let floor = preservation::AUTO_ACCEPT;
-    let mut used = 1;
-    let mut minimum = 1.0_f64;
-    for (id, readings) in values {
-        let initial = readings[0];
-        let merged = if initial >= floor {
-            initial
-        } else if initial < floor - RECHECK_BAND || shots == 1 {
-            return Err(format!(
-                "{id}: final semantic evidence failed its mandatory floor"
-            ));
-        } else {
-            let (value, again) = recheck_merge(&readings[..2], floor);
-            if again {
-                if shots != 3 {
-                    return Err(format!("{id}: missing final semantic tiebreaker"));
-                }
-                used = 3;
-                recheck_merge(&readings, floor).0
-            } else {
-                used = used.max(2);
-                value
-            }
-        };
-        let saved = battery::evaluation::probability(&probabilities[&id], &id)?;
-        if saved != merged || merged < floor {
-            return Err(format!(
-                "{id}: final semantic evidence disagrees with the typed replies"
-            ));
-        }
-        minimum = minimum.min(merged);
-    }
-    if used != shots {
-        return Err("saved final semantic evidence contains unused replies".into());
-    }
-    Ok(minimum)
+    minimum_preservation(&audit)
 }
 
 fn alternatives_for(source: &str, context: &Value) -> Result<Vec<units::Unit>> {
@@ -617,12 +632,11 @@ fn local_scores(
                 if text == unit.text {
                     *score == 1.0
                 } else {
-                    let typed = semantic_values(pairs, &unit.text, text, "full")?;
-                    *score >= preservation::AUTO_ACCEPT
-                        && typed
-                            .values()
-                            .all(|values| values.iter().any(|value| value >= score))
-                        && typed.values().any(|values| values.contains(score))
+                    let first_style_request = unit_sets[0].pairs[0].ordinal;
+                    let before_scoring = &pairs[..first_style_request - 1];
+                    let audit =
+                        replay_audit(semantic_values(before_scoring, &unit.text, text, "full")?)?;
+                    minimum_preservation(&audit)? == *score
                 }
             } else {
                 observed.get(id).is_some_and(|reading| reading == score)
