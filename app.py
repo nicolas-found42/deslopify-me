@@ -286,6 +286,11 @@ class SetupScreen(Screen):
                     yield Button("Remove", id="remove")
                     yield Button("Test team", id="test")
                 yield Static("", id="team-note", classes="hint")
+                with Horizontal(classes="options"):
+                    yield Static("escalate to", classes="label")
+                    yield Input(escalate_text(s.escalate), placeholder="off  (provider:model of a stronger writer)", id="escalate",
+                                tooltip="A stronger writer for the one-sentence edits of a part that has gone two rounds without a new best. "
+                                        "Not in the normal rotation. Add =IN,OUT ($ per million tokens), =free or =skip if it has no known price.")
                 yield Static("Providers", classes="title")
                 yield Static("", id="provider-status")
             with Vertical(id="right"):
@@ -528,7 +533,8 @@ class SetupScreen(Screen):
                 self.query_one("#target", Input).focus()
                 self.notify("The optional polishing aim must be above 0 and at most 1. Blank turns it off; every floor remains mandatory.", severity="error")
                 return None
-            return Settings(team=list(self.team), profile=str(self.query_one("#profile", Select).value),
+            escalate = self.escalation()
+            return Settings(team=list(self.team), escalate=escalate, profile=str(self.query_one("#profile", Select).value),
                             audience=self.query_one("#audience", Input).value.strip() or "source", judge=str(self.query_one("#judge", Select).value),
                             allow=self.query_one("#allow", Input).value, temp=self.query_one("#temp", Input).value.strip() or "0.2,0.5",
                             system=self.settings.system, battery=self.settings.battery,
@@ -537,6 +543,23 @@ class SetupScreen(Screen):
                             time_limit=number("minutes", float) * 60, target_grade=target)
         except ValueError:
             return None
+
+    def escalation(self) -> providers.Member | None:
+        """The escalate-to field as a writer: `provider:model`, optionally `=IN,OUT`, `=free` or `=skip`. Blank is off."""
+        field = self.query_one("#escalate", Input)
+        text = field.value.strip()
+        if not text:
+            return None
+        spec, sep, price = text.rpartition("=") if "=" in text else (text, "", "")
+        try:
+            member = providers.resolve_members([spec.strip()])[0]
+            if sep:
+                member = member.with_price(*providers.parse_price(price))
+            return member
+        except (ValueError, KeyError) as e:
+            field.focus()
+            self.notify(f"Escalate to: {e}. Write provider:model, like openrouter:deepseek/deepseek-v4-flash.", severity="error")
+            raise ValueError(str(e)) from e
 
     def action_start(self) -> None:
         s = self.collect()
@@ -552,6 +575,16 @@ class SetupScreen(Screen):
         self.settings = s
         runner.save_settings(s)
         self.app.start_run(s, text)  # type: ignore[attr-defined]
+
+
+def escalate_text(member: providers.Member | None) -> str:
+    """A saved escalation writer as the field shows it, with any price the user set."""
+    if member is None:
+        return ""
+    if member.unmetered:
+        return f"{member.spec}=skip"
+    user_priced = member.price_in is not None and providers.PROVIDERS[member.provider].billing != "reported"
+    return member.spec + (f"={member.price_in:g},{member.price_out:g}" if user_priced and member.price_out is not None else "")
 
 
 # --------------------------------------------------------------------------- the run screen

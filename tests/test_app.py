@@ -7,6 +7,7 @@ import engine
 import preservation
 import providers
 import runner
+import app as app_module
 from app import DeslopApp, ModelPicker, PromptDialog, RunScreen, SetupScreen
 from providers import Member, ModelInfo
 from runner import Run, Settings
@@ -340,3 +341,44 @@ def test_setup_screen_scrolls_to_start_in_a_short_window(tmp_path):
             assert screen.get_widget_at(*start.region.center)[0] is start
 
     asyncio.run(go())
+
+
+def test_the_escalation_writer_field_reaches_the_run_and_is_remembered(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        screen.query_one('#escalate').value = 'groq:allam-2-7b=0.2,0.4'
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot, 1.0)
+        assert len(calls) == 1
+
+    app, calls = drive(scenario, tmp_path)
+    escalate = calls[0][1].escalate
+    assert (escalate.spec, escalate.price_in, escalate.price_out) == ('groq:allam-2-7b', 0.2, 0.4)
+    assert calls[0][1].config().escalate == 'groq:allam-2-7b'
+    saved = runner.load_settings()
+    assert saved.escalate == escalate and app_module.escalate_text(saved.escalate) == 'groq:allam-2-7b=0.2,0.4'
+
+
+def test_a_bad_escalation_price_focuses_the_field_instead_of_starting(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        screen.query_one('#escalate').value = 'groq:allam-2-7b=cheap'
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot)
+        assert not calls and app.focused is screen.query_one('#escalate')
+
+    drive(scenario, tmp_path)
+
+
+def test_an_unpriced_escalation_writer_is_reported_before_the_run(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        screen.query_one('#escalate').value = 'groq:allam-2-7b'
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot)
+        assert not calls and 'Escalation writer' in str(screen.query_one('#problems').render())
+
+    drive(scenario, tmp_path)

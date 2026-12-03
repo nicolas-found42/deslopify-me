@@ -140,7 +140,7 @@ The dollars per million input and output tokens for a writer with no known price
 uv run deslop.py draft.md --escalate openrouter:deepseek/deepseek-v4-pro
 ```
 
-A stronger writer, `provider:model`, for the one-sentence edits of a unit that has gone two rounds without a new best. It is priced like [`--writers`](#--writers) and is not in the normal rotation. Default: none. See [escalation](../learn/search.md#escalation).
+A stronger writer, `provider:model`, for the one-sentence edits of a unit that has gone two rounds without a new best. It is priced like [`--writers`](#--writers) and is not in the normal rotation. The app's **escalate to** field sets the same writer. Default: none. See [escalation](../learn/search.md#escalation).
 
 ### `--temp`
 

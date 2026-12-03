@@ -35,7 +35,11 @@ Asking again in a new order measures stability. It is the same judge, so the rea
 
 ## Escalation
 
-A unit that has gone two rounds without a new best can send its one-sentence edits to a stronger writer, named with [`--escalate`](../reference/cli.md#--escalate). The stronger writer sees only the flagged sentences, so it costs little. Without it, the unit keeps its team.
+A unit that has gone two rounds without a new best can send its one-sentence edits to a stronger writer. Name it with [`--escalate`](../reference/cli.md#--escalate), or in the app's **escalate to** field under the writer team.
+
+The stronger writer sees only the flagged sentences, so it costs little. It is not in the normal rotation, so it never writes a whole-text try. Without one, the unit keeps its team.
+
+The stronger writer needs a known price like any writer. In the app, add `=IN,OUT` (dollars per million tokens), `=free` or `=skip` after its name. A model that reasons before answering can run out of tokens on a one-sentence edit, so prefer one that answers directly.
 
 ## Polish
 
