@@ -99,6 +99,9 @@ class Config:
     escalate: str | None = None  # a stronger writer for the one-sentence edits of a unit that has stalled; not in the normal rotation
     escalate_after: int = 2  # rounds without a new best before a unit's one-sentence edits go to the escalation writer
     lost_clause_checks: int = 2  # meaning rejections per unit per round that get the lost-clause loop
+    # Only a stop request ends an endless run (the app): no patience, budget, round or time limit, no giving up on unreachable
+    # writers, and a final validation that does not pass reopens the search. A passing result still ends it.
+    endless: bool = False
 
     def __post_init__(self):
         if type(self.tolerance) is not int or self.tolerance != 0:
@@ -1553,6 +1556,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
 
     seen = {spec.edit_key(t) for t in starts.values()}
     dead = 0
+    reopened = {'on': False}  # endless runs: a final validation failed, so units search on (settle does not close them)
+    failed_finals: set[str] = set()  # hashes of assembled texts that failed final validation
     fix_cache: dict[tuple[str, str], asyncio.Task] = {}  # one fixability request per parent, shared by the round's tries
     diagnostic_tasks: dict[tuple[str, str, str], asyncio.Task] = {}
 
@@ -1770,7 +1775,8 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             # without a new best: a fresh reading of the final document can land on the other side (review: 0.75-0.83, then 0.56).
             near = [pid for pid, s in req(b.scores, bar).items() if pid != 'faithful' and bar(pid) <= s < bar(pid) + RECHECK_BAND]
             margin_done = not near or isl.stagnant >= cfg.margin_rounds
-            if untouched or polishing_target or ((cfg.polish == 0 or isl.stagnant >= cfg.polish) and margin_done):
+            held = cfg.endless and reopened['on'] and not untouched  # the assembled text failed final validation: keep searching
+            if not held and (untouched or polishing_target or ((cfg.polish == 0 or isl.stagnant >= cfg.polish) and margin_done)):
                 isl.done, isl.passed = True, True
                 isl.why = f"all {len(BY_ID)} mandatory floors hold after the near-floor re-check" + (" (the text was already acceptable)" if untouched else "")
             elif not margin_done and isl.stagnant == 0:
@@ -1907,6 +1913,24 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
     def out_of_time() -> bool:
         return cfg.time_limit is not None and time.time() - st.started >= cfg.time_limit
 
+    async def pause(seconds: float) -> None:
+        """Wait, but give way to a stop request at once."""
+        end = time.time() + seconds
+        while time.time() < end and not (st.stop_requested or st.abort_requested):
+            await asyncio.sleep(min(0.5, max(0.0, end - time.time())))
+
+    def reopen(why: str) -> None:
+        """Endless runs: the assembled text did not pass final validation, so every edited unit searches on. The same assembled
+        text is not validated again; the next attempt waits for a new best somewhere."""
+        failed_finals.add(text_hash(assembled()))
+        reopened['on'] = True
+        for i in islands:
+            if i.archive.best.text != starts[i.key]:
+                i.done = i.passed = False
+            i.stagnant = 0
+        st.set(status="running", phase="searching on after final validation", outcome="", success=False)
+        st.log(f"{why}; searching on until it passes or you stop the run", "yellow")
+
     while True:
         if st.stop_requested or st.abort_requested:
             return await finish("stopped", "Stopped by you (in-flight tries dropped)." if st.abort_requested else "Stopped by you.")
@@ -1914,10 +1938,20 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
             if not isl.done:
                 await settle(isl)
         publish()
+        if cfg.endless and reopened['on'] and all(i.passing or i.passed for i in islands) and text_hash(assembled()) not in failed_finals:
+            result = await finish("done", "All mandatory unit floors pass again; verifying the final document.", True)
+            if st.success or st.stop_requested or st.abort_requested:
+                return result
+            reopen(f"final validation did not pass ({st.outcome_code})")
+            continue
         if all(i.done for i in islands):
             ok = all(i.passed for i in islands)
             if ok:
-                return await finish("done", "All mandatory unit floors pass; verifying final document.", True)
+                result = await finish("done", "All mandatory unit floors pass; verifying final document.", True)
+                if not cfg.endless or st.success or st.stop_requested or st.abort_requested:
+                    return result
+                reopen(f"final validation did not pass ({st.outcome_code})")
+                continue
             return await finish("stopped", "STOPPED: " + "; ".join(f"{i.name + ': ' if i.name else ''}{i.why}" for i in islands) + ".")
         # A limit that ends the margin search must not turn a pass into a failure: every unit already passes, so verify it.
         limit = out_of_time() or (cfg.budget is not None and st.cost_jev + st.cost_gen >= cfg.budget) or (
@@ -1931,13 +1965,22 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
         if cfg.max_iters is not None and st.iteration >= cfg.max_iters:
             return await finish("stopped", f"STOPPED: reached the {cfg.max_iters}-round limit.")
         for isl in islands:
-            if not isl.done and not isl.passing and isl.stagnant >= cfg.patience:
+            if not cfg.endless and not isl.done and not isl.passing and isl.stagnant >= cfg.patience:
                 isl.done, isl.why = True, f"no new best in {cfg.patience} rounds"
                 st.log(f"{isl.name + ': ' if isl.name else ''}stopping: {isl.why}", "yellow")
         active = [i for i in islands if not i.done]
         if not active:
             continue
         writers = breaker.active(models)
+        if not writers and cfg.endless:  # a key or a balance can be fixed while the run waits: try every writer again
+            st.log(f"all writers were skipped after errors; trying them again in {cfg.max_rate_wait:.0f}s (stop the run to end it)", "yellow")
+            st.set(phase="waiting to retry the writers")
+            await pause(cfg.max_rate_wait)
+            breaker = Breaker(cfg.breaker_limit, cfg.copies)
+            skipped.clear()
+            for m in models:
+                st.model_stats[m]["tripped"] = False
+            continue
         if not writers:
             return await finish("stopped", "STOPPED: all writers were skipped after repeated errors." + "".join(f" {_short(m)}: {why}." for m, why in skipped.items()))
         shares = [m for m in writers for _ in range(max(1, cfg.copies.get(m, 1)))]  # a model with copies appears once per copy, so it gets that many slots
@@ -2242,14 +2285,14 @@ async def _run(cfg: Config, st: RunState, scorer: Scorer, gens: dict[str, Genera
                      throttled=throttled, tries=len(plan), retry_after=max(round_retry, default=None), wait=round(wait, 2))
             if reached == 0:
                 st.log(f"no writer call got through in round {it} ({dead}/{cfg.dead_rounds})", "yellow")
-                if dead >= cfg.dead_rounds:
+                if dead >= cfg.dead_rounds and not cfg.endless:
                     return await finish("stopped", f"STOPPED: the writers could not be reached in {cfg.dead_rounds} rounds in a row.")
             else:
                 st.log(f"round {it}: {throttled} of {len(plan)} writer calls throttled; not counted toward patience", "yellow")
             if wait > 0:
                 st.set(phase=f"waiting {wait:.0f}s for the writers' rate limit")
                 st.log(f"waiting {wait:.0f}s before the next round" + (f" (the provider asked for {max(round_retry):.0f}s)" if round_retry else ""), "yellow")
-                await asyncio.sleep(wait)
+                await pause(wait)
         any_accepted, n_valid_all = False, 0
         doc_before, last_win = st.text, {}
         for isl in active:

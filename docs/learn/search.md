@@ -16,7 +16,7 @@ Each unit also keeps an **archive** of its five best texts. From the third round
 
 ## Patience
 
-**Patience** is how many rounds a unit keeps going without a new best text. After [`--patience`](../reference/cli.md#--patience) rounds, 6 by default, the unit stops. A round in which the writers were mostly rate-limited does not use up patience.
+**Patience** is how many rounds a unit keeps going without a new best text. After [`--patience`](../reference/cli.md#--patience) rounds, 6 by default, the unit stops. [App runs](limits.md#app-runs-have-no-limits) have no patience. A round in which the writers were mostly rate-limited does not use up patience.
 
 ## Near-floor re-checks
 
@@ -35,11 +35,11 @@ Asking again in a new order measures stability. It is the same judge, so the rea
 
 ## Escalation
 
-A unit that has gone two rounds without a new best can send its one-sentence edits to a stronger writer. Name it with [`--escalate`](../reference/cli.md#--escalate), or in the app's **escalate to** field under the writer team.
+A unit that has gone two rounds without a new best can send its one-sentence edits to a stronger writer. Name it with [`--escalate`](../reference/cli.md#--escalate), or in the app with **Choose…** beside **escalate to**, under the writer team, which opens the model picker.
 
 The stronger writer sees only the flagged sentences, so it costs little. It is not in the normal rotation, so it never writes a whole-text try. Without one, the unit keeps its team.
 
-The stronger writer needs a known price like any writer. In the app, add `=IN,OUT` (dollars per million tokens), `=free` or `=skip` after its name. A model that reasons before answering can run out of tokens on a one-sentence edit, so prefer one that answers directly.
+The stronger writer needs a known price like any writer. In the app, a model with no listed price asks for one when you choose it. A model that reasons before answering can run out of tokens on a one-sentence edit, so prefer one that answers directly.
 
 ## Polish
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -109,8 +110,9 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
 
     BINDINGS = [Binding("escape", "cancel", "Cancel"), Binding("space", "mark", "Mark"), Binding("ctrl+s", "confirm", "Add marked")]
 
-    def __init__(self, on_team: set[str], lister: Callable[[str], list[ModelInfo]] | None = None):
+    def __init__(self, on_team: set[str], lister: Callable[[str], list[ModelInfo]] | None = None, *, single: bool = False):
         super().__init__()
+        self.single = single  # choose one model (the escalation writer): enter takes the highlighted row, nothing is marked
         self.on_team = on_team
         self.lister = lister or providers.list_models
         self.current: str | None = None
@@ -121,14 +123,16 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="picker"):
-            yield Static("Add writers", classes="title")
+            yield Static("Choose the escalation writer" if self.single else "Add writers", classes="title")
             with Horizontal(id="picker-body"):
                 yield OptionList(*[Option(self._provider_label(p), id=p.id) for p in providers.PROVIDERS.values()], id="provider-list")
                 with Vertical(id="model-pane"):
                     yield Input(placeholder="filter models: type part of a name", id="filter")
                     yield DataTable(id="models", cursor_type="row", zebra_stripes=True)
                     yield Static("", id="picker-status", classes="hint")
-            yield Static("space marks a model, enter adds the marked ones (or the highlighted one); ● = already on the team (you can add it again) · click a column title to sort · tab switches pane · esc cancels", classes="hint")
+            yield Static("enter chooses the highlighted model; it writes only the one-sentence edits of a part that has stalled · click a column title to sort · tab switches pane · esc cancels"
+                         if self.single else
+                         "space marks a model, enter adds the marked ones (or the highlighted one); ● = already on the team (you can add it again) · click a column title to sort · tab switches pane · esc cancels", classes="hint")
 
     @staticmethod
     def _provider_label(p: providers.Provider) -> Text:
@@ -228,6 +232,9 @@ class ModelPicker(ModalScreen[list[ModelInfo]]):
             return None
         return self.shown[table.cursor_row]
 
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        return not (self.single and action in ("mark", "confirm"))  # one choice: enter on a row, no marking
+
     def action_mark(self) -> None:
         m = self._cursor_model()
         if m is None or not isinstance(self.focused, DataTable):
@@ -269,6 +276,7 @@ class SetupScreen(Screen):
         super().__init__()
         self.settings = settings
         self.team: list[Member] = list(settings.team)
+        self.escalate: Member | None = settings.escalate
         self.initial_text = text
         self.status: dict[str, Text] = {}
 
@@ -286,11 +294,11 @@ class SetupScreen(Screen):
                     yield Button("Remove", id="remove")
                     yield Button("Test team", id="test")
                 yield Static("", id="team-note", classes="hint")
-                with Horizontal(classes="options"):
+                with Horizontal(classes="escalate"):
                     yield Static("escalate to", classes="label")
-                    yield Input(escalate_text(s.escalate), placeholder="off  (provider:model of a stronger writer)", id="escalate",
-                                tooltip="A stronger writer for the one-sentence edits of a part that has gone two rounds without a new best. "
-                                        "Not in the normal rotation. Add =IN,OUT ($ per million tokens), =free or =skip if it has no known price.")
+                    yield Static("", id="escalate-name")
+                    yield Button("Choose…", id="escalate-pick")
+                    yield Button("Clear", id="escalate-clear")
                 yield Static("Providers", classes="title")
                 yield Static("", id="provider-status")
             with Vertical(id="right"):
@@ -313,18 +321,11 @@ class SetupScreen(Screen):
                     yield Static("keep words", classes="label")
                     yield Input(s.allow, placeholder="robust,landscape", id="allow", tooltip="Stock words that may stay in the text")
                 yield Static(f"All {len(BATTERY)} criteria must pass, followed by final document validation.", classes="hint")
-                yield Static("Search limits  (s stops after the round, x stops now)", classes="title")
-                with Horizontal(classes="options"):
-                    yield Static("budget $", classes="label")
-                    yield Input(f"{s.budget:g}" if s.budget else "", placeholder="off", type="number", id="budget", tooltip="Spend (judge + writers) that ends the run; blank or 0 = off")
-                    yield Static("rounds", classes="label")
-                    yield Input(str(s.max_iters) if s.max_iters else "", placeholder="off", type="integer", id="max_iters", tooltip="Round limit; blank or 0 = off")
-                    yield Static("minutes", classes="label")
-                    yield Input(f"{s.time_limit / 60:g}" if s.time_limit else "", placeholder="off", type="number", id="minutes", tooltip="Time limit; it cuts a round in progress. Blank or 0 = off")
+                yield Static("Stopping", classes="title")
+                yield Static("The run searches until the result passes, or you stop it: s stops after the round, x stops now. "
+                             "Nothing else ends it: no budget, round, time or patience limit.", classes="hint")
                 with Collapsible(title="More options", collapsed=True):
                     with Horizontal(classes="options"):
-                        yield Static("patience", classes="label")
-                        yield Input(str(s.patience), type="integer", id="patience")
                         yield Static("polish", classes="label")
                         yield Input(str(s.polish), type="integer", id="polish", tooltip="Optional extra search after all floors pass; 0 stops at the first complete pass")
                         yield Static("mean aim", classes="label")
@@ -350,6 +351,7 @@ class SetupScreen(Screen):
         table.add_column("$/M in · out", key="price")
         table.add_column("check", key="check")
         self.refresh_team()
+        self.set_escalation(self.escalate)
         self.update_count()
         self.query_one("#text" if self.team else "#add").focus()
         self.fetch_judges()
@@ -509,7 +511,49 @@ class SetupScreen(Screen):
     # -- buttons --------------------------------------------------------------------------------------------------------------
     def on_button_pressed(self, event: Button.Pressed) -> None:
         {"add": self.action_add, "price": self.action_price, "remove": self.action_remove, "test": self.action_test, "load": self.action_load,
-         "paste": self.paste_clipboard, "clear": lambda: self.set_text(""), "start": self.action_start}[str(event.button.id)]()
+         "paste": self.paste_clipboard, "clear": lambda: self.set_text(""), "start": self.action_start,
+         "escalate-pick": self.action_pick_escalation, "escalate-clear": lambda: self.set_escalation(None)}[str(event.button.id)]()
+
+    # -- the escalation writer ------------------------------------------------------------------------------------------------
+    def action_pick_escalation(self) -> None:
+        current = {self.escalate.spec} if self.escalate else set()
+        self.app.push_screen(ModelPicker(current, single=True), self.escalation_picked)
+
+    def escalation_picked(self, picked: list[ModelInfo] | None) -> None:
+        if not picked:
+            return
+        member = providers.member_from(picked[0])
+        self.set_escalation(member)
+        if member.billing == "unpriced":
+            self.price_escalation()
+
+    def price_escalation(self) -> None:
+        m = self.escalate
+        if m is None:
+            return
+
+        def done(answer: str | None) -> None:
+            if answer is None or not answer.strip() or self.escalate is None:
+                return
+            try:
+                self.set_escalation(self.escalate.with_price(*providers.parse_price(answer)))
+            except ValueError as e:
+                self.notify(f"Price of {m.spec}: {e}", severity="error")
+
+        self.app.push_screen(PromptDialog(f"Price of {m.spec}", "It has no listed price. Dollars per million tokens, input then output: 0.10,0.50. "
+                                          "Or “free”, or “skip” to leave its spend uncounted.", "", "0.10,0.50"), done)
+
+    def set_escalation(self, member: providers.Member | None) -> None:
+        self.escalate = member
+        label = self.query_one("#escalate-name", Static)
+        if member is None:
+            label.update(Text("off", style="dim"))
+        else:
+            t = Text(member.spec, style="bold")
+            price = escalate_text(member)[len(member.spec):].lstrip("=")
+            t.append(f"  {price}" if price else ("  ? no price: choose it again" if member.billing == "unpriced" else ""),
+                     style="red" if member.billing == "unpriced" else "dim")
+            label.update(t)
 
     # -- starting -------------------------------------------------------------------------------------------------------------
     def collect(self) -> Settings | None:
@@ -533,33 +577,15 @@ class SetupScreen(Screen):
                 self.query_one("#target", Input).focus()
                 self.notify("The optional polishing aim must be above 0 and at most 1. Blank turns it off; every floor remains mandatory.", severity="error")
                 return None
-            escalate = self.escalation()
-            return Settings(team=list(self.team), escalate=escalate, profile=str(self.query_one("#profile", Select).value),
+            return Settings(team=list(self.team), escalate=self.escalate, profile=str(self.query_one("#profile", Select).value),
                             audience=self.query_one("#audience", Input).value.strip() or "source", judge=str(self.query_one("#judge", Select).value),
                             allow=self.query_one("#allow", Input).value, temp=self.query_one("#temp", Input).value.strip() or "0.2,0.5",
                             system=self.settings.system, battery=self.settings.battery,
-                            budget=number("budget", float), k=number("k", int, 1), patience=number("patience", int, 1), tolerance=0,
-                            polish=number("polish", int), unit_words=number("unit_words", int, 20), max_iters=number("max_iters", int),
-                            time_limit=number("minutes", float) * 60, target_grade=target)
+                            budget=self.settings.budget, k=number("k", int, 1), patience=self.settings.patience, tolerance=0,
+                            polish=number("polish", int), unit_words=number("unit_words", int, 20), max_iters=self.settings.max_iters,
+                            time_limit=self.settings.time_limit, target_grade=target)
         except ValueError:
             return None
-
-    def escalation(self) -> providers.Member | None:
-        """The escalate-to field as a writer: `provider:model`, optionally `=IN,OUT`, `=free` or `=skip`. Blank is off."""
-        field = self.query_one("#escalate", Input)
-        text = field.value.strip()
-        if not text:
-            return None
-        spec, sep, price = text.rpartition("=") if "=" in text else (text, "", "")
-        try:
-            member = providers.resolve_members([spec.strip()])[0]
-            if sep:
-                member = member.with_price(*providers.parse_price(price))
-            return member
-        except (ValueError, KeyError) as e:
-            field.focus()
-            self.notify(f"Escalate to: {e}. Write provider:model, like openrouter:deepseek/deepseek-v4-flash.", severity="error")
-            raise ValueError(str(e)) from e
 
     def action_start(self) -> None:
         s = self.collect()
@@ -734,6 +760,10 @@ class DeslopApp(App[None]):
     #team { height: auto; min-height: 4; max-height: 16; }
     #text { height: 1fr; min-height: 6; }
     .options { height: 3; }
+    .escalate { height: 3; margin-top: 1; }
+    .escalate .label { width: auto; padding: 1 1 0 0; color: $text-muted; }
+    #escalate-name { width: 1fr; padding-top: 1; }
+    .escalate Button { margin-left: 1; min-width: 10; }
     .options .label { width: auto; padding: 1 1 0 0; color: $text-muted; }
     .options Select { width: 1fr; margin-right: 1; }
     .options Input { width: 1fr; margin-right: 1; }
@@ -768,6 +798,7 @@ class DeslopApp(App[None]):
             self.start_run(self.settings, self.text)
 
     def start_run(self, settings: Settings, text: str) -> bool:
+        settings = replace(settings, endless=True)  # an app run ends only when it passes or you stop it
         """Launch a run and show its screen. --out-dir applies to the first run only, so a second run cannot overwrite the first."""
         try:
             run = self.launcher(text, settings, self.out_dir if self.last_run is None else None)

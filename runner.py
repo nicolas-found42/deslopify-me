@@ -54,13 +54,16 @@ class Settings:
     system: str | None = None
     battery: Path = battery.BATTERY_FILE
     escalate: providers.Member | None = None  # a stronger writer for the one-sentence edits of a stalled unit
+    endless: bool = False  # the app's runs: only a stop request ends them (no patience, budget, round or time limit)
 
     def config(self) -> engine.Config:
         low, high = (float(x) for x in self.temp.split(","))
         specs = {m.spec: engine.writer_spec(m) for m in self.team}
         escalate = engine.writer_spec(self.escalate) if self.escalate else None
-        return engine.Config(profile=self.profile, audience=self.audience, k=self.k, threshold=self.threshold, budget=self.budget or None, max_iters=self.max_iters or None,
-                             time_limit=self.time_limit or None, target_grade=self.target_grade, patience=self.patience,
+        limited = not self.endless
+        return engine.Config(profile=self.profile, audience=self.audience, k=self.k, threshold=self.threshold,
+                             budget=(self.budget or None) if limited else None, max_iters=(self.max_iters or None) if limited else None,
+                             time_limit=(self.time_limit or None) if limited else None, endless=self.endless, target_grade=self.target_grade, patience=self.patience,
                              polish=self.polish, tolerance=self.tolerance, writers=list(specs), temp_range=(low, high), jev_model=self.judge, unit_words=self.unit_words,
                              allow=frozenset(w.strip().lower() for w in self.allow.split(",") if w.strip()),
                              model_concurrency={m: s.concurrency for m, s in {**specs, **({self.escalate.spec: escalate} if escalate else {})}.items() if s.concurrency},

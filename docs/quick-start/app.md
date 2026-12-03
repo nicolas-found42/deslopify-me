@@ -42,6 +42,6 @@ The run screen shows the best text so far as a word diff, the [parameters](../le
 
 ## Take the result
 
-The run ends when it has a result, or when a [limit](../learn/limits.md) stops it. See [what a run returns](../learn/acceptance.md#what-a-run-returns). Press [`c`](../reference/keys.md#run-copy) to copy the result, or [`w`](../reference/keys.md#run-save) to save it. The run folder also holds it as [`best.txt`](../reference/run-folder.md#best.txt).
+The run searches until its result passes or you stop it: an app run has [no limits](../learn/limits.md#app-runs-have-no-limits). See [what a run returns](../learn/acceptance.md#what-a-run-returns). Press [`c`](../reference/keys.md#run-copy) to copy the result, or [`w`](../reference/keys.md#run-save) to save it. The run folder also holds it as [`best.txt`](../reference/run-folder.md#best.txt).
 
 Next: [what the run screen shows](../learn/tries.md), or [why deslopify-me works this way](../learn/why.md).
