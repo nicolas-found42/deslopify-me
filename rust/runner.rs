@@ -95,10 +95,20 @@ pub fn load_settings() -> Value {
 fn settings_document(text: &str) -> Option<Value> {
     let mut fields = serde_json::Map::new();
     for (name, raw) in json::object_members(text)? {
+        // Python rejects an integer with more than 4,300 digits while reading
+        // the document, even when the field itself would later be ignored.
+        let digits = raw.strip_prefix('-').unwrap_or(raw);
+        if digits.len() > 4300 && digits.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
         let value = if json::COUNT_FIELDS.contains(&name.as_str()) {
             json::count_from_token(raw).unwrap_or(Value::Null)
         } else {
-            serde_json::from_str(raw).ok()?
+            // object_members already validated the JSON. Legacy preferences can
+            // contain a field whose numbers cannot fit in a native JSON Value,
+            // such as an infinite budget written as 1e400. Skip that field
+            // while retaining the user's other preferences.
+            serde_json::from_str(raw).unwrap_or(Value::Null)
         };
         fields.insert(name, value);
     }
@@ -640,6 +650,13 @@ mod tests {
         saved.as_object_mut().unwrap().remove("patience");
         assert!(json::dumps_counts(&saved, None, true).contains(&format!("\"k\": {large},")));
         assert!(settings_document(r#"{"k": 01}"#).is_none());
+        let prefs = settings_document(&format!(
+            r#"{{"audience":"team","budget":1e400,"extra":{{"number":{large}}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(prefs["audience"], "team");
+        assert_eq!(prefs["budget"], Value::Null);
+        assert!(settings_document(&format!(r#"{{"k":{}}}"#, "9".repeat(4301))).is_none());
 
         let mut settings = default_settings();
         settings["max_iters"] = json!(large);

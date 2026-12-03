@@ -507,9 +507,11 @@ def run(launch: Launcher, case: Case, work: Path) -> Receipt:
         path = work / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.symlink_to(target)
+    # Keep OS and emulator home caches outside the run's artifact directory.
+    home = Path(tempfile.mkdtemp(prefix="deslop-home-", dir=work.parent))
     env = {
         "PATH": os.defpath,
-        "HOME": str(work),
+        "HOME": str(home),
         "XDG_CONFIG_HOME": str(work / "config"),
         "DESLOP_NO_GHOSTTY": "1",
         "LC_ALL": "C",
@@ -547,6 +549,7 @@ def run(launch: Launcher, case: Case, work: Path) -> Receipt:
         )
     finally:
         shutil.rmtree(work)
+        shutil.rmtree(home)
 
 
 def byte_difference(field_name: str, reference: bytes, candidate: bytes) -> str:
