@@ -37,28 +37,31 @@ fn parameter_name<'a>(id: &str, label: &'a str) -> &'a str {
 
 use super::dialog::Menu;
 use super::policy::{ParameterScore, Scorecard, parameters as active_parameters, valid_score};
-use super::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, Style, cell_prefix, rgb, width, wrap};
+use super::terminal::{
+    AMBER, BACKGROUND, FOCUS, Frame, INK, LIGHT, MINT, MUTED as MUTED_INK, NORMAL, PAPER,
+    PAPER_MUTED, PAPER_RULE, RULE, SURFACE, Style, cell_prefix, rgb, width, wrap,
+};
 use crate::preservation::{capitalize, word_count};
 use crate::{
     engine::{Candidate, RunState, Snapshot, word_changes},
     providers,
 };
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::style::Color;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
 
-const COLOR_WHITE: Color = rgb(196, 197, 181);
-const COLOR_LINK: Color = rgb(175, 199, 222);
-const COLOR_GOOD: Color = rgb(135, 215, 135);
-const COLOR_WARN: Color = rgb(255, 215, 95);
+const COLOR_WHITE: Color = LIGHT;
+const COLOR_LINK: Color = rgb(175, 208, 214);
+const COLOR_GOOD: Color = MINT;
+const COLOR_WARN: Color = AMBER;
 const COLOR_BAD: Color = rgb(255, 107, 107);
 const COLOR_CYAN: Color = rgb(88, 209, 235);
-const ACCENT: Color = rgb(229, 81, 186);
+const ACCENT: Color = AMBER;
 const GREY_50: Color = rgb(128, 128, 128);
 
-const MUTED: Style = Style::on_canvas(GREY_82);
+const MUTED: Style = Style::on_canvas(MUTED_INK);
 
 const BODY: Style = Style::on_canvas(COLOR_WHITE);
 
@@ -112,6 +115,7 @@ const SECTIONS: &[Section] = &[
 pub enum Action {
     None,
     Sections,
+    Commands,
     Guide,
     Copy,
     Save,
@@ -135,9 +139,16 @@ fn text(text: impl Into<String>, style: Style) -> Line {
 #[derive(Default)]
 pub struct Dashboard {
     section: Option<Section>,
+    focus: Option<Section>,
+    reveal_focus: bool,
+    focus_screen_row: Option<usize>,
+    focus_progress: f32,
+    compare_result: bool,
     scroll: usize,
     hits: Vec<(usize, Range<usize>, Action)>,
     log_rows: Vec<Option<LogLocation>>,
+    passage_anchor: Option<usize>,
+    passage_scroll: usize,
     viewport: (usize, usize),
     scrollbar_visible: bool,
 }
@@ -154,15 +165,49 @@ impl Dashboard {
 
     pub fn open(&mut self, section: Section) {
         self.section = (section != Section::Overview).then_some(section);
+        self.focus = None;
+        self.reveal_focus = false;
+        self.compare_result = false;
         self.scroll = 0;
         self.log_rows.clear();
+        self.passage_anchor = None;
     }
 
     fn reveal_text(&mut self) {
         let (width, height) = self.viewport;
-        if self.section.is_some() || self.scroll != 0 || width < 110 || height < 44 {
+        if self.section.is_some()
+            || self.scroll != 0
+            || overview_is_compact(width.saturating_sub(1), height)
+        {
             self.open(Section::Text);
         }
+    }
+
+    fn move_focus(&mut self, backward: bool, snapshot: &Snapshot) {
+        let focusable = [
+            Section::Text,
+            Section::Parameters,
+            Section::Lanes,
+            Section::Funnel,
+            Section::Writers,
+            Section::Log,
+            Section::Summary,
+            Section::Units,
+        ];
+        let count = focusable.len() - usize::from(snapshot.units.len() < 2);
+        let selected = self.focus.and_then(|focus| {
+            focusable[..count]
+                .iter()
+                .position(|section| *section == focus)
+        });
+        let next = match (selected, backward) {
+            (None, false) => 0,
+            (None, true) => count - 1,
+            (Some(index), false) => (index + 1) % count,
+            (Some(index), true) => (index + count - 1) % count,
+        };
+        self.focus = Some(focusable[next]);
+        self.reveal_focus = true;
     }
 
     pub fn scroll(&mut self, count: isize) {
@@ -176,21 +221,48 @@ impl Dashboard {
             .unwrap_or(Action::None)
     }
 
-    pub fn key(&mut self, key: KeyEvent, height: usize, state: &RunState, alive: bool) -> Action {
+    pub fn key(&mut self, key: KeyEvent, _height: usize, state: &RunState, alive: bool) -> Action {
+        if key.kind == KeyEventKind::Release {
+            return Action::None;
+        }
+        let backward = matches!(key.code, KeyCode::Tab | KeyCode::BackTab)
+            && (key.code == KeyCode::BackTab || key.modifiers == KeyModifiers::SHIFT);
+        if key.modifiers != KeyModifiers::NONE
+            && !(backward && key.modifiers == KeyModifiers::SHIFT)
+        {
+            return Action::None;
+        }
+        if key.kind == KeyEventKind::Repeat
+            && !matches!(
+                key.code,
+                KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
+            )
+        {
+            return Action::None;
+        }
         let snapshot = state.snapshot();
         match key.code {
             KeyCode::Esc => self.open(Section::Overview),
             KeyCode::Up => self.scroll(-1),
             KeyCode::Down => self.scroll(1),
-            KeyCode::PageUp => self.scroll(-(height.saturating_sub(3) as isize)),
-            KeyCode::PageDown => self.scroll(height.saturating_sub(3) as isize),
+            KeyCode::PageUp => self.scroll(-(self.viewport.1.saturating_sub(1).max(1) as isize)),
+            KeyCode::PageDown => self.scroll(self.viewport.1.saturating_sub(1).max(1) as isize),
+            KeyCode::Tab | KeyCode::BackTab if self.section.is_none() => {
+                self.move_focus(backward, &snapshot);
+            }
+            KeyCode::Enter if self.section.is_none() => {
+                if let Some(focus) = self.focus {
+                    return Action::Section(focus);
+                }
+            }
             KeyCode::Home => self.scroll = 0,
             KeyCode::End => self.scroll = usize::MAX,
             KeyCode::F(1) => return Action::Guide,
             KeyCode::Char('g') => return Action::Sections,
             KeyCode::Char('s' | 'q') if !alive => return Action::Back,
-            KeyCode::Char('s' | 'q') if snapshot.stop_requested => return Action::Abort,
-            KeyCode::Char('s' | 'q') => return Action::Stop,
+            KeyCode::Char('s' | 'q') if !snapshot.stop_requested && !snapshot.abort_requested => {
+                return Action::Stop;
+            }
             KeyCode::Char('x') if alive => return Action::Abort,
             KeyCode::Char('c') if !alive => return Action::Copy,
             KeyCode::Char('w') if !alive => return Action::Save,
@@ -236,17 +308,16 @@ impl Dashboard {
                 self.open(Section::Text);
             }
             Action::Best => self.open(Section::Result),
-            Action::Compare
-                if self.section == Some(Section::Result) || snapshot.spotlight.is_none() =>
-            {
+            Action::Compare if self.section == Some(Section::Result) => {
+                self.compare_result = !self.compare_result;
+                self.scroll = 0;
+            }
+            Action::Compare if snapshot.spotlight.is_none() => {
                 let mode = match snapshot.diff_mode.as_str() {
                     "source" => "latest",
-                    "latest" if self.section != Some(Section::Result) => "clean",
+                    "latest" => "clean",
                     _ => "source",
                 };
-                if self.section == Some(Section::Result) {
-                    state.set_spotlight(None);
-                }
                 state.set_diff_mode(mode);
                 self.reveal_text();
             }
@@ -325,7 +396,11 @@ impl Dashboard {
         if selected == Section::Result || snapshot.spotlight.is_none() {
             rows.push((
                 if selected == Section::Result {
-                    "v  Compare text".into()
+                    if self.compare_result {
+                        "v  Read result without marks".into()
+                    } else {
+                        "v  Compare with input".into()
+                    }
                 } else {
                     "v  Change text view".into()
                 },
@@ -339,20 +414,43 @@ impl Dashboard {
         Menu::new("Sections and keys", rows, cursor)
     }
 
-    pub fn render(&mut self, frame: &mut Frame, st: &Snapshot, alive: bool, result: &str) {
+    pub(super) fn active_pane(&self) -> Option<Section> {
+        self.section.or(self.focus)
+    }
+
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        st: &Snapshot,
+        alive: bool,
+        result: &str,
+        focus_progress: f32,
+    ) {
+        self.focus_progress = focus_progress;
+        self.hits.clear();
         let header = usize::from(frame.height >= 8);
         let foot = frame.height.saturating_sub(1);
         if header > 0 {
-            super::setup::setup_layout::header(frame, "Run dashboard");
+            let title = self.section.map_or_else(
+                || {
+                    self.focus.map_or("Run overview".into(), |section| {
+                        format!("Run overview / {}", section.label())
+                    })
+                },
+                |section| section.label().into(),
+            );
+            super::setup::setup_layout::header(frame, &title);
+            if dashboard_actions_in_header(frame) {
+                let label = "F2 Actions";
+                let x = frame.width - width("F2 Actions   F1 Help") - 2;
+                frame.text(x, 0, label, width(label), Style::new(MINT, SURFACE));
+                self.hits.push((0, x..x + width(label), Action::Commands));
+            }
         }
         let width = frame.width.saturating_sub(1);
         let available = foot.saturating_sub(header);
+        let resized = self.viewport != (frame.width, available);
         self.viewport = (frame.width, available);
-        self.hits.clear();
-        for y in header..foot {
-            frame.fill(width, y, 1, 1, Style::on_canvas(Color::Reset));
-            frame.widget_boundary(width, y);
-        }
         let position = if self.section == Some(Section::Log) && self.scroll > 0 {
             self.log_rows.get(self.scroll).cloned().flatten()
         } else {
@@ -363,7 +461,10 @@ impl Dashboard {
         }
         let grids = dashboard_flow(
             st,
-            result,
+            RunText {
+                result,
+                compare: self.compare_result,
+            },
             width,
             available,
             self.section,
@@ -377,13 +478,47 @@ impl Dashboard {
                 .position(|item| item.as_ref() == Some(&position))
                 .unwrap_or_else(|| self.log_rows.len().saturating_sub(available));
         }
+        let passage = self
+            .section
+            .filter(|section| matches!(section, Section::Result | Section::Text))
+            .and_then(|_| grids.first()?.columns.first())
+            .map(|(_, rows)| rows);
+        let retained = self
+            .passage_anchor
+            .filter(|_| resized && self.scroll != 0 && self.scroll == self.passage_scroll);
+        if let (Some(rows), Some(anchor)) = (passage, retained)
+            && let Some(row) = rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| Some((index, passage_offset(row)?)))
+                .take_while(|&(_, offset)| offset <= anchor)
+                .last()
+                .map(|(index, _)| index)
+        {
+            self.scroll = row;
+        }
+        let focus_row = self.focus.and_then(|section| focused_row(&grids, section));
+        if self.reveal_focus || resized {
+            if let Some(row) = focus_row {
+                self.scroll = super::reveal(self.scroll, row..row + 1, available);
+            }
+            self.reveal_focus = false;
+        }
         let max_height = grids.iter().map(DashboardGrid::height).sum::<usize>();
         self.scroll = self.scroll.min(max_height.saturating_sub(available));
+        self.passage_anchor = passage
+            .and_then(|rows| passage_offset(rows.get(self.scroll)?))
+            .map(|offset| retained.unwrap_or(offset));
+        self.passage_scroll = self.scroll;
+        self.focus_screen_row = focus_row.and_then(|row| {
+            row.checked_sub(self.scroll)
+                .filter(|&visible_row| visible_row < available)
+                .map(|visible_row| header + visible_row)
+        });
         self.scrollbar_visible =
             max_height > available || (max_height == available && self.scrollbar_visible);
         if self.scrollbar_visible && max_height == available {
-            let track = Style::new(LIGHT, rgb(0, 0, 0));
-            frame.fill(width, header, 1, available, track);
+            frame.fill(width, header, 1, available, Style::new(MUTED_INK, SURFACE));
         } else {
             super::setup::setup_layout::scrollbar(
                 frame,
@@ -399,17 +534,11 @@ impl Dashboard {
             let visible = self.scroll.saturating_sub(offset)
                 ..height.min(self.scroll.saturating_add(available).saturating_sub(offset));
             let mut left = 0;
-            let tracks = grid.columns.len();
-            for (index, (w, rows)) in grid.columns.into_iter().enumerate() {
+            for (w, rows) in grid.columns {
                 for item in visible.clone() {
                     let y = header + offset + item - self.scroll;
                     if let Some(entry) = rows.get(item) {
                         self.draw_line(frame, y, left, w, entry);
-                        if index + 1 < tracks {
-                            frame.segment(left + w, y);
-                        }
-                    } else {
-                        frame.segment(left, y);
                     }
                 }
                 left += w + grid.gap;
@@ -432,22 +561,45 @@ impl Dashboard {
         let (line, actions) = entry;
         let mut x = left;
         for (segment, style) in line {
+            let mut style = *style;
+            let active_heading = if let (Some(section), Some(actions)) = (self.focus, actions) {
+                self.focus_screen_row == Some(y) && actions.focuses(section, x - left)
+            } else {
+                self.section.is_some() && self.scroll == 0 && y == usize::from(frame.height >= 8)
+            };
+            if active_heading
+                && self.focus.is_some()
+                && !segment.trim().is_empty()
+                && !segment.starts_with("──")
+            {
+                style = match style.bg {
+                    PAPER => Style::new(PAPER, INK).bold(),
+                    _ => Style::new(LIGHT, FOCUS).bold(),
+                };
+            }
             let remaining = (left + w).saturating_sub(x);
             if remaining == 0 {
                 break;
             }
-            if segment.is_empty() {
-                if w >= 28 && (!self.scrollbar_visible || self.section.is_none()) {
-                    frame.empty_segment(x, y, *style);
-                }
+            let result_rule = self.section == Some(Section::Result)
+                && self.scroll == 0
+                && y < 6
+                && style.bg == PAPER;
+            if (active_heading || result_rule) && segment.starts_with("──") {
+                let ink = if style.bg == PAPER { PAPER_ADD } else { MINT };
+                super::focus_rule(
+                    frame,
+                    x,
+                    y,
+                    width(segment).min(remaining),
+                    self.focus_progress,
+                    style.bg,
+                    ink,
+                );
             } else {
-                frame.text(x, y, segment, remaining, *style);
-                frame.segment(x, y);
+                frame.text(x, y, segment, remaining, style);
             }
             x += width(segment);
-        }
-        if x < left + w && (w < 28 || self.section.is_none()) {
-            frame.segment(x, y);
         }
         if let Some(actions) = actions {
             let visible_width = w.min(frame.width.saturating_sub(left));
@@ -458,99 +610,145 @@ impl Dashboard {
                 }
             }
             if let Some(action) = actions.row {
-                self.hits.push((y, left..left + w, action));
+                self.hits.push((y, left..left + visible_width, action));
             }
         }
     }
 
     fn footer(&mut self, frame: &mut Frame, st: &Snapshot, alive: bool, foot: usize) {
         let width = frame.width;
-        let footer = Style::new(rgb(225, 225, 225), super::terminal::SURFACE);
-        frame.fill(0, foot, width, 1, Style::new(Color::Reset, footer.bg));
-        let wide = width >= 66;
-        let mut keys = vec![(
-            if wide {
-                "g Sections and keys"
-            } else if width >= 6 {
-                "g Menu"
+        let footer = Style::new(LIGHT, SURFACE);
+        let cap = Style::new(MINT, FOCUS).bold();
+        frame.fill(0, foot, width, 1, footer);
+        let roomy = width >= 76;
+        let actions_in_footer = !dashboard_actions_in_header(frame);
+        let mut keys = Vec::new();
+        if actions_in_footer {
+            keys.push((
+                "F2",
+                if width >= 10 { "Actions" } else { "Menu" },
+                Some(Action::Commands),
+            ));
+        }
+        keys.push((
+            "g",
+            if roomy && !actions_in_footer {
+                "Sections and keys"
+            } else if !actions_in_footer || width >= 19 {
+                "Menu"
             } else {
-                "g"
+                ""
             },
             Some(Action::Sections),
-        )];
-        if !alive {
-            if self.section != Some(Section::Result) {
-                keys.push((
-                    if wide { "t View result" } else { "t Result" },
-                    Some(Action::Best),
-                ));
+        ));
+        if self.section.is_none() {
+            if self.focus.is_some() {
+                keys.push(("↵", "Open", None));
             }
-            keys.push((
-                if wide { "c Copy result" } else { "c Copy" },
-                Some(Action::Copy),
-            ));
-            keys.push((
-                if wide { "w Save result" } else { "w Save" },
-                Some(Action::Save),
-            ));
+            keys.push(("Tab", "Panes", None));
+        }
+        if alive {
+            if !st.abort_requested {
+                keys.push(if st.stop_requested {
+                    ("x", "Stop now", Some(Action::Abort))
+                } else {
+                    (
+                        "s",
+                        if roomy {
+                            "Stop after round"
+                        } else {
+                            "After round"
+                        },
+                        Some(Action::Stop),
+                    )
+                });
+            }
+        } else {
+            if self.section != Some(Section::Result) {
+                keys.push(("t", "Result", Some(Action::Best)));
+            }
+            keys.extend([
+                ("c", "Copy", Some(Action::Copy)),
+                ("w", "Save", Some(Action::Save)),
+            ]);
+        }
+        if self.section == Some(Section::Result) || st.spotlight.is_none() && width >= 44 {
+            let label = if self.section == Some(Section::Result) {
+                if self.compare_result {
+                    "Read"
+                } else if width < 48 {
+                    "Diff"
+                } else {
+                    "Compare"
+                }
+            } else {
+                "Text view"
+            };
+            keys.push(("v", label, Some(Action::Compare)));
         }
         if self.section.is_some() {
-            keys.push((
-                if width >= 20 {
-                    "Esc Overview"
-                } else {
-                    "Esc Back"
-                },
-                Some(Action::Section(Section::Overview)),
-            ));
+            keys.push(("Esc", "Overview", Some(Action::Section(Section::Overview))));
         }
-        keys.push(("↑↓ Scroll", None));
+        if alive {
+            keys.push(("t", "Best text", Some(Action::Best)));
+        } else if self.section != Some(Section::Result)
+            || width.saturating_sub(1) < RESULT_RAIL_WIDTH
+        {
+            keys.extend([
+                ("u", "Reuse", Some(Action::Reuse)),
+                ("b", "Setup", Some(Action::Back)),
+            ]);
+        }
         if self.section == Some(Section::Log) {
-            keys.push((
-                if wide {
-                    "Home Latest events"
+            keys.push(("Home", "Latest", Some(Action::Section(Section::Log))));
+        } else if self.scrollbar_visible {
+            keys.push(("↑↓", "Scroll", None));
+        }
+        if width < 56 || frame.height < 8 {
+            keys.push(("F1", "Help", Some(Action::Guide)));
+        }
+        let padded = width >= if actions_in_footer { 56 } else { 40 };
+        let mut x = usize::from(padded);
+        for (key, label, action) in keys {
+            let label =
+                if width < 40 && !matches!(action, Some(Action::Sections | Action::Commands)) {
+                    ""
                 } else {
-                    "Home Latest"
-                },
-                Some(Action::Section(Section::Log)),
-            ));
-        }
-        if alive && !st.abort_requested {
-            keys.push(if st.stop_requested {
-                ("x Stop now", Some(Action::Abort))
-            } else {
-                ("s Stop after round", Some(Action::Stop))
-            });
-        }
-        if width >= 72 && alive {
-            keys.push(("t Read best text", Some(Action::Best)));
-        }
-        let mut x = 0;
-        for (label, action) in keys {
-            let len = super::terminal::width(label);
-            if x + len > width {
+                    label
+                };
+            let key_width = super::terminal::width(key);
+            let key_face_width = key_width + 2 * usize::from(padded);
+            let label_width = super::terminal::width(label);
+            let label_fits = label.is_empty() || x + key_face_width + 1 + label_width <= width;
+            if !label_fits && x > usize::from(padded) {
                 continue;
             }
-            if x > 0 {
-                frame.text(x - 2, foot, "  ", 2, footer);
-            }
-            frame.text(
-                x,
-                foot,
-                label,
-                len,
-                if action.is_some() {
-                    footer.underline()
+            let end = (x
+                + key_face_width
+                + if label_fits && !label.is_empty() {
+                    label_width + 1
                 } else {
-                    footer
-                },
-            );
-            if let Some(action) = action {
-                self.hits.push((foot, x..x + len, action));
+                    0
+                })
+            .min(width);
+            if x >= end {
+                continue;
             }
-            x += len + 2;
+            frame.fill(x, foot, key_face_width, 1, cap);
+            frame.text(x + usize::from(padded), foot, key, key_width, cap);
+            if label_fits {
+                frame.text(x + key_face_width + 1, foot, label, label_width, footer);
+            }
+            if let Some(action) = action {
+                self.hits.push((foot, x..end, action));
+            }
+            x = end + 2;
         }
     }
+}
+
+fn dashboard_actions_in_header(frame: &Frame) -> bool {
+    frame.width >= 76 && frame.height >= 8
 }
 
 type Panel = Vec<(Line, Option<RowActions>)>;
@@ -559,15 +757,29 @@ type Panel = Vec<(Line, Option<RowActions>)>;
 struct RowActions {
     row: Option<Action>,
     spans: Vec<(Range<usize>, Action)>,
+    passage_offset: Option<usize>,
 }
 
 impl RowActions {
+    fn focuses(&self, section: Section, column: usize) -> bool {
+        self.row
+            .is_some_and(|action| section_action(action, section))
+            || self
+                .spans
+                .iter()
+                .any(|(span, action)| span.contains(&column) && section_action(*action, section))
+    }
+
     fn entire_row(action: Action) -> Self {
         Self {
             row: Some(action),
-            spans: Vec::new(),
+            ..Self::default()
         }
     }
+}
+
+fn passage_offset((_, actions): &(Line, Option<RowActions>)) -> Option<usize> {
+    actions.as_ref()?.passage_offset
 }
 
 fn section_row(line: Line, section: Section) -> (Line, Option<RowActions>) {
@@ -600,9 +812,55 @@ impl DashboardGrid {
     }
 }
 
+fn section_action(action: Action, section: Section) -> bool {
+    matches!(action, Action::Section(value) if value == section)
+        || matches!(action, Action::Unit(_) if section == Section::Units)
+}
+
+fn focused_row(grids: &[DashboardGrid], section: Section) -> Option<usize> {
+    let mut top = 0;
+    for grid in grids {
+        let row = grid
+            .columns
+            .iter()
+            .filter_map(|(_, rows)| {
+                rows.iter().position(|(_, actions)| {
+                    actions.as_ref().is_some_and(|actions| {
+                        actions
+                            .row
+                            .is_some_and(|action| section_action(action, section))
+                            || actions
+                                .spans
+                                .iter()
+                                .any(|(_, action)| section_action(*action, section))
+                    })
+                })
+            })
+            .min();
+        if let Some(row) = row {
+            return Some(top + row);
+        }
+        top += grid.height();
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct RunText<'a> {
+    result: &'a str,
+    compare: bool,
+}
+
+const RESULT_RAIL_WIDTH: usize = 102;
+const OVERVIEW_PAPER_WIDTH: usize = 78;
+
+fn overview_is_compact(width: usize, height: usize) -> bool {
+    width < 102 || height < 10
+}
+
 fn dashboard_flow(
     st: &Snapshot,
-    result: &str,
+    run_text: RunText<'_>,
     width: usize,
     height: usize,
     section: Option<Section>,
@@ -620,36 +878,67 @@ fn dashboard_flow(
             unit_cards(st, width, None),
         ];
     }
+    if section == Some(Section::Result) && width >= RESULT_RAIL_WIDTH {
+        let sheet = 76;
+        let gap = 3;
+        let rail = width - sheet - gap;
+        let mut manuscript = Vec::new();
+        returned(&mut manuscript, st, run_text, sheet - 6, alive, true);
+        manuscript.insert(0, (Vec::new(), None));
+        manuscript.push((Vec::new(), None));
+        inset_reading_surface(&mut manuscript, sheet, 3);
+        let mut margin = vec![(Vec::new(), None)];
+        let mut notes = PanelWriter::new(&mut margin, rail);
+        notes.line(&vec![
+            ("Verdict  ".into(), BODY.bold()),
+            ("─".repeat(rail.saturating_sub(9)), Style::on_canvas(RULE)),
+        ]);
+        result_status(&mut notes, st);
+        push(notes.rows, "", NORMAL);
+        notes.line(&vec![
+            ("Next steps  ".into(), BODY.bold()),
+            ("─".repeat(rail.saturating_sub(12)), Style::on_canvas(RULE)),
+        ]);
+        notes.links(&[("u  Reuse as input", LINK, Some(Action::Reuse))]);
+        notes.links(&[("b  Back to setup", LINK, Some(Action::Back))]);
+        notes.links(&[(
+            "Run summary and reason ↗",
+            LINK,
+            Some(Action::Section(Section::Summary)),
+        )]);
+        return vec![DashboardGrid {
+            columns: vec![(sheet, manuscript), (rail, margin)],
+            gap,
+        }];
+    }
     if let Some(section) = section.filter(|s| *s != Section::Units) {
         let rows = panel(
             section,
             st,
-            result,
+            run_text,
             width,
             PanelMode::default(),
             alive,
             log_anchor,
         );
+        let width = if section == Section::Result && width >= 48 {
+            width.min(82)
+        } else {
+            width
+        };
         return vec![DashboardGrid::single(width, rows)];
     }
-    if width < 28 || height < 6 {
+    if overview_is_compact(width, height) {
         return vec![DashboardGrid::single(width, compact(st, width, height))];
     }
     let multipart = st.units.len() > 1;
-    let short = height < 36 || width < 110;
-    let mut top = if short {
-        compact(st, width, height)
-    } else {
-        let mut rows = Vec::new();
-        summary(&mut rows, st, width, true);
-        if let Some((_, action)) = rows.first_mut() {
-            *action = Some(RowActions::entire_row(Action::Section(Section::Summary)));
-        }
-        rows
-    };
+    let mut top = Vec::new();
+    summary(&mut top, st, width, true);
+    if let Some((_, action)) = top.first_mut() {
+        *action = Some(RowActions::entire_row(Action::Section(Section::Summary)));
+    }
     let roomy = width >= 200 && height >= 48;
-    let full_scorecard =
-        (200..335).contains(&width) && height >= 36 && !selected_scores(st).is_empty();
+    let full_scorecard = width >= 200 && height >= 36 && !selected_scores(st).is_empty();
     let only_exceptions = !roomy && !full_scorecard;
     let tracks = overview_tracks(width);
     let fit_available = height >= 36 && (width >= 190 || (multipart && width >= 160));
@@ -665,7 +954,12 @@ fn dashboard_flow(
                 };
                 let blocks = sections
                     .iter()
-                    .map(|&section| (section, panel(section, st, result, w, mode, alive, |_| {})))
+                    .map(|&section| {
+                        (
+                            section,
+                            panel(section, st, run_text, w, mode, alive, |_| {}),
+                        )
+                    })
                     .collect::<Vec<_>>();
                 (w, blocks)
             })
@@ -680,13 +974,7 @@ fn dashboard_flow(
         })
         .max()
         .unwrap_or(0);
-    let blank = |short| {
-        if short {
-            (Vec::new(), None)
-        } else {
-            (text("", NORMAL), None)
-        }
-    };
+    let blank = || (Vec::new(), None);
     let mut register = multipart.then(|| part_register(st, width));
     let space_for_cards = height.saturating_sub(top.len() + natural_height + 2);
     let mut cards = None;
@@ -732,7 +1020,7 @@ fn dashboard_flow(
             }
             top_height = grids.iter().map(DashboardGrid::height).sum();
         }
-        grids.push(DashboardGrid::single(width, vec![blank(false)]));
+        grids.push(DashboardGrid::single(width, vec![blank()]));
         let available = height.saturating_sub(top_height + 2).max(1);
         grids.push(dashboard_columns(
             blocks(false),
@@ -742,10 +1030,10 @@ fn dashboard_flow(
         ));
         return grids;
     }
-    top.push(blank(short));
+    top.push(blank());
     let summary = DashboardGrid::single(width, top);
     let details = dashboard_columns(natural_blocks, st, None, false);
-    let separator = || DashboardGrid::single(width, vec![blank(false)]);
+    let separator = || DashboardGrid::single(width, vec![blank()]);
     if let Some(cards) = cards {
         vec![summary, details, separator(), cards]
     } else if let Some(register) = register {
@@ -793,7 +1081,7 @@ fn overview_tracks(w: usize) -> Vec<(usize, &'static [Section])> {
     use Section::{Funnel, Lanes, Log, Parameters, Text, Writers};
     if w >= 335 {
         let usable = w - 6;
-        let read = 78;
+        let read = OVERVIEW_PAPER_WIDTH;
         let checks = 114.min((usable - read) / 3);
         let events = 100.min((usable - read - checks) / 2);
         vec![
@@ -804,7 +1092,7 @@ fn overview_tracks(w: usize) -> Vec<(usize, &'static [Section])> {
         ]
     } else if w >= 200 {
         let usable = w - 4;
-        let read = 78.min(usable / 3);
+        let read = OVERVIEW_PAPER_WIDTH;
         let checks = 108.min((usable - read) / 2);
         vec![
             (read, &[Text, Log]),
@@ -813,10 +1101,10 @@ fn overview_tracks(w: usize) -> Vec<(usize, &'static [Section])> {
         ]
     } else if w >= 102 {
         let usable = w - 2;
-        let read = 78.min(usable / 2);
+        let read = OVERVIEW_PAPER_WIDTH.min(usable * 3 / 5);
         vec![
-            (read, &[Text, Funnel, Log]),
-            (usable - read, &[Parameters, Lanes, Writers]),
+            (read, &[Text, Log]),
+            (usable - read, &[Parameters, Lanes, Funnel, Writers]),
         ]
     } else {
         vec![(w, &[Text, Parameters, Lanes, Funnel, Writers, Log])]
@@ -827,7 +1115,7 @@ fn fit_panels(panels: &mut [(Section, Panel)], st: &Snapshot, w: usize, room: us
     if panels.iter().map(|(_, rows)| rows.len()).sum::<usize>() > room {
         for (section, rows) in panels.iter_mut() {
             if *section == Section::Lanes && rows.len() > room / 2 {
-                *rows = activity_statuses(st, w);
+                *rows = activity_statuses(st, w, true);
             }
         }
     }
@@ -861,19 +1149,28 @@ fn fit_panels(panels: &mut [(Section, Panel)], st: &Snapshot, w: usize, room: us
     left
 }
 
-fn activity_statuses(st: &Snapshot, width: usize) -> Panel {
+fn activity_statuses(st: &Snapshot, width: usize, heading: bool) -> Panel {
     let mut groups = indexmap::IndexMap::<_, Vec<_>>::new();
     for cand in &st.cands {
         let status = try_status(cand);
         groups.entry(status).or_default().push(cand.k + 1);
     }
     let mut rows = Vec::new();
-    let title = format!(
-        "Writers at work · Round {} · {} tries",
-        st.iteration,
-        st.cands.len()
-    );
-    PanelWriter::new(&mut rows, width).text(title, BODY.bold());
+    let n = st.cands.len();
+    let mut writer = PanelWriter::new(&mut rows, width);
+    if heading {
+        writer.text(
+            format!(
+                "Writers at work · Round {} · {n} {}",
+                st.iteration,
+                try_noun(n)
+            ),
+            BODY.bold(),
+        );
+    }
+    if groups.is_empty() {
+        writer.text("Waiting for the first round", MUTED);
+    }
     for (status, mut ids) in groups {
         let color = match status {
             "Rejected" | "Error" => COLOR_BAD,
@@ -885,9 +1182,50 @@ fn activity_statuses(st: &Snapshot, width: usize) -> Panel {
                 format!("{:>2} {}", ids.len(), status.to_lowercase()),
                 Style::on_canvas(color).bold(),
             ),
-            (format!(" · tries {}", ranges(&mut ids)), MUTED.bold()),
+            (
+                format!(" · {} {}", try_noun(ids.len()), ranges(&mut ids)),
+                MUTED.bold(),
+            ),
         ];
-        PanelWriter::new(&mut rows, width).line(&line);
+        writer.line(&line);
+    }
+    if width >= 50
+        && let Some((candidate, partial)) = st
+            .cands
+            .iter()
+            .filter(|candidate| candidate.status == "generating" && candidate.ended.is_none())
+            .map(|candidate| (candidate, partial_text(&candidate.raw)))
+            .find(|(_, partial)| !partial.trim().is_empty())
+    {
+        let words = word_count(&partial);
+        let noun = if words == 1 { "word" } else { "words" };
+        writer.text(
+            format!("Try {} · {words} {noun} so far", candidate.k + 1),
+            MUTED,
+        );
+        let tail = ending_excerpt(&single_line(&partial), width - 1);
+        writer.line(&vec![
+            (tail, BODY.italic()),
+            (
+                writer_cursor(crate::wall_time()).into(),
+                Style::on_canvas(MINT).bold(),
+            ),
+        ]);
+    }
+    if let Some(error) = st
+        .cands
+        .iter()
+        .rev()
+        .find(|candidate| candidate.status == "error" && !candidate.reason.is_empty())
+    {
+        writer.wrapped_words(
+            &format!(
+                "Try {} · {}",
+                error.k + 1,
+                excerpt(&single_line(&error.reason), width.saturating_sub(4))
+            ),
+            Style::on_canvas(COLOR_BAD),
+        );
     }
     for line in wrap_styled_rows(&text("All tries and writer activity ↗", LINK), width) {
         rows.push(section_row(line, Section::Lanes));
@@ -958,7 +1296,7 @@ impl PanelMode {
 fn panel(
     section: Section,
     st: &Snapshot,
-    result: &str,
+    run_text: RunText<'_>,
     w: usize,
     mode: PanelMode,
     alive: bool,
@@ -966,8 +1304,10 @@ fn panel(
 ) -> Panel {
     let overview = mode.overview;
     let narrow = w < 28;
+    let reading_surface = matches!(section, Section::Text | Section::Result);
+    let inset = usize::from(overview && reading_surface) * 2;
     let inner = if overview || narrow {
-        w
+        w.saturating_sub(inset * 2)
     } else {
         w.saturating_sub(4)
     };
@@ -977,6 +1317,9 @@ fn panel(
         Section::Units | Section::Overview => {}
         Section::Text => draft(&mut rows, st, inner, mode),
         Section::Parameters => parameters(&mut rows, st, inner, mode, overview || narrow),
+        Section::Lanes if overview && mode.only_exceptions && inner < 66 => {
+            rows = activity_statuses(st, inner, false);
+        }
         Section::Lanes => lanes(&mut rows, st, inner, mode),
         Section::Funnel => funnel(&mut rows, st, inner, overview),
         Section::Writers => writers(&mut rows, st, inner, mode),
@@ -990,7 +1333,13 @@ fn panel(
                 log_anchor(None); // Bottom border.
             }
         }
-        Section::Result => returned(&mut rows, st, result, inner, alive),
+        Section::Result => returned(&mut rows, st, run_text, inner, alive, false),
+    }
+    if section == Section::Result && w >= 48 {
+        rows.insert(0, (Vec::new(), None));
+        rows.push((Vec::new(), None));
+        inset_reading_surface(&mut rows, w.min(82), 2);
+        return rows;
     }
     let label = panel_label(section, st);
     let (mut title, mut base) = panel_title(section, &label, !overview && !narrow);
@@ -1007,33 +1356,35 @@ fn panel(
         }
     }
     if overview || narrow {
+        if overview && line_width(&title) + 3 <= inner {
+            title.push(("  ↗".into(), Style::on_canvas(MUTED_INK)));
+        }
         if overview {
-            for (_, style) in &mut title {
-                style.underline = true;
-            }
-            let rule = w.saturating_sub(width(&label) + 2);
+            let rule = inner.saturating_sub(line_width(&title) + 2);
             if rule > 3 {
                 title.push(("  ".into(), base));
-                title.push(("─".repeat(rule), Style::on_canvas(rgb(65, 74, 81)).bold()));
+                let ink = if reading_surface { PAPER_RULE } else { RULE };
+                title.push(("─".repeat(rule), Style::on_canvas(ink)));
             }
         }
-        for line in wrap_styled_rows(&title, w).into_iter().rev() {
+        for line in wrap_styled_rows(&title, inner).into_iter().rev() {
             rows.insert(0, section_row(line, section));
+        }
+        if reading_surface {
+            if overview && w >= 48 {
+                rows.insert(0, (Vec::new(), None));
+                rows.push((Vec::new(), None));
+            }
+            inset_reading_surface(&mut rows, w, inset);
         }
         return rows;
     }
+    if reading_surface {
+        inset_reading_surface(&mut rows, inner, 0);
+    }
     let foreground = match section {
-        Section::Result => result_color(st),
-        Section::Lanes | Section::Funnel => ACCENT,
-        Section::Text => match st.spotlight.and_then(|index| st.cands.get(index)) {
-            Some(candidate) => writer_color(st, &candidate.model),
-            None if recent_draft(st) => COLOR_GOOD,
-            None => current_unit(st)
-                .and_then(|(_, unit)| unit["name"].as_str())
-                .map_or(COLOR_CYAN, |name| unit_ink(st, name)),
-        },
-        Section::Parameters | Section::Log => GREY_50,
-        _ => COLOR_CYAN,
+        Section::Result if st.success => MINT,
+        _ => RULE,
     };
     bordered_panel(
         rows,
@@ -1043,6 +1394,34 @@ fn panel(
         Action::Section(section),
         section == Section::Text && st.spotlight.is_none(),
     )
+}
+
+fn inset_reading_surface(rows: &mut Panel, width: usize, inset: usize) {
+    let surface = Style::new(INK, PAPER);
+    for (line, actions) in rows {
+        for (_, style) in &mut *line {
+            if style.bg == BACKGROUND || style.bg == SURFACE {
+                style.bg = PAPER;
+                style.fg = match style.fg {
+                    PAPER_RULE => PAPER_RULE,
+                    INSERTED | COLOR_GOOD | COLOR_LINK => PAPER_ADD,
+                    DELETED | COLOR_BAD => PAPER_CUT,
+                    COLOR_WARN => PAPER_NOTE,
+                    MUTED_INK | GREY_78 | GREY_82 => PAPER_MUTED,
+                    _ => INK,
+                };
+            }
+        }
+        if inset > 0 {
+            line.insert(0, (" ".repeat(inset), surface));
+            if let Some(actions) = actions {
+                for (span, _) in &mut actions.spans {
+                    *span = span.start + inset..span.end + inset;
+                }
+            }
+        }
+        pad_line(line, width, surface);
+    }
 }
 
 fn bordered_panel(
@@ -1107,12 +1486,15 @@ fn bordered_panel(
 
 const INSERTED: Color = rgb(178, 219, 190);
 const DELETED: Color = rgb(226, 168, 172);
-const SPOTLIGHT_BG: Color = rgb(38, 38, 48);
+const SPOTLIGHT_BG: Color = rgb(39, 58, 65);
 const LANES_LINK: Color = rgb(183, 187, 255);
-const RECENT: Color = rgb(21, 21, 21);
+const PAPER_ADD: Color = rgb(13, 82, 63);
+const PAPER_CUT: Color = rgb(138, 36, 43);
+const PAPER_NOTE: Color = rgb(121, 72, 12);
+const RECENT: Color = rgb(245, 205, 133);
 
 const RUN_HELP: &str = "Writers propose edits. The judge checks meaning before it scores an edit.";
-const SCORE_INK: Color = rgb(228, 228, 228);
+const SCORE_INK: Color = LIGHT;
 const GREY_78: Color = rgb(198, 198, 198);
 const GREY_70: Color = rgb(178, 178, 178);
 const GREY_74: Color = rgb(188, 188, 188);
@@ -1121,12 +1503,8 @@ const GREY_82: Color = rgb(208, 208, 208);
 const FACT_BLUE: Color = rgb(180, 214, 231);
 
 fn run_title(st: &Snapshot, linked: bool) -> Line {
-    let (status, color) = status(st);
-    let style = |color| {
-        let mut style = Style::on_canvas(color).bold();
-        style.underline = linked;
-        style
-    };
+    let (status, _, color) = status(st);
+    let style = |color| Style::on_canvas(color).bold();
     let mut title = text(status, style(color));
     if st.iteration > 0 {
         title.push((format!("  ·  Round {}", st.iteration), style(COLOR_WHITE)));
@@ -1137,7 +1515,30 @@ fn run_title(st: &Snapshot, linked: bool) -> Line {
             title.push((format!(" of {maximum}"), style(GREY_82)));
         }
     }
+    if linked {
+        title.push(("  ↗".into(), MUTED));
+    }
     title
+}
+
+fn compact_run_title(st: &Snapshot, columns: usize) -> Line {
+    let title = run_title(st, columns >= 27);
+    if line_width(&title) <= columns {
+        return title;
+    }
+    let (_, short, color) = status(st);
+    let style = Style::on_canvas(color).bold();
+    if st.iteration > 0 {
+        for round in [
+            format!(" · Round {}", st.iteration),
+            format!(" · R{}", st.iteration),
+        ] {
+            if width(short) + width(&round) <= columns {
+                return vec![(short.into(), style), (round, BODY.bold())];
+            }
+        }
+    }
+    text(cell_prefix(short, columns), style)
 }
 
 fn run_totals(st: &Snapshot) -> Vec<(&'static str, String)> {
@@ -1165,6 +1566,16 @@ fn line_width(line: &Line) -> usize {
 
 /// Wrap styled spans on word boundaries and retain each word's trailing spaces.
 fn wrap_styled_rows<T: Copy>(parts: &[(String, T)], columns: usize) -> Vec<Line<T>> {
+    let mut output = Vec::new();
+    wrap_styled_rows_at(parts, columns, |_, row| output.push(row));
+    output
+}
+
+fn wrap_styled_rows_at<T: Copy>(
+    parts: &[(String, T)],
+    columns: usize,
+    mut push: impl FnMut(usize, Line<T>),
+) {
     let sanitized = parts
         .iter()
         .any(|(value, _)| value.chars().any(needs_cell_sanitizing))
@@ -1172,7 +1583,7 @@ fn wrap_styled_rows<T: Copy>(parts: &[(String, T)], columns: usize) -> Vec<Line<
     let parts = sanitized.as_deref().unwrap_or(parts);
     let columns = columns.max(1);
     let plain: String = parts.iter().map(|(text, _)| text.as_str()).collect();
-    let (mut paragraph_start, mut output) = (0, Vec::new());
+    let mut paragraph_start = 0;
     for paragraph in plain.split('\n') {
         let cuts = super::text::LineBreaks::Graphemes.cuts(paragraph, columns);
         for slice in cuts.windows(2) {
@@ -1189,11 +1600,10 @@ fn wrap_styled_rows<T: Copy>(parts: &[(String, T)], columns: usize) -> Vec<Line<
                 }
                 position = next;
             }
-            output.push(row);
+            push(lo, row);
         }
         paragraph_start += paragraph.len() + 1;
     }
-    output
 }
 
 fn needs_cell_sanitizing(c: char) -> bool {
@@ -1282,6 +1692,16 @@ fn draft_edges(draft: &str) -> (String, String) {
     });
     let mut blocks = BREAK.split(draft.trim());
     let first = blocks.next().unwrap_or_default();
+    // A standalone Markdown heading should not consume the whole opening excerpt.
+    let first = if first.lines().all(|line| {
+        let line = line.trim_start();
+        let title = line.trim_start_matches('#');
+        (1..=6).contains(&(line.len() - title.len())) && title.starts_with(' ')
+    }) {
+        blocks.next().unwrap_or(first)
+    } else {
+        first
+    };
     let last = blocks.last().unwrap_or(first);
     let spans = |block| {
         let view = ABBR.replace_all(block, |m: &fancy_regex::Captures<str>| {
@@ -1409,10 +1829,33 @@ impl Fact {
     }
 }
 
+fn append_linked_row(
+    (line, actions): &mut (Line, Option<RowActions>),
+    (pieces, other_actions): (Line, Option<RowActions>),
+) {
+    let start = line_width(line);
+    let columns = line_width(&pieces);
+    if let Some(other_actions) = other_actions {
+        let actions = actions.get_or_insert_with(RowActions::default);
+        if let Some(action) = other_actions.row
+            && columns > 0
+        {
+            actions.spans.push((start..start + columns, action));
+        }
+        actions.spans.extend(
+            other_actions
+                .spans
+                .into_iter()
+                .map(|(span, action)| (start + span.start..start + span.end, action)),
+        );
+    }
+    line.extend(pieces);
+}
+
 fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
     use Excerpt::*;
     use Section::*;
-    let mut title = run_title(st, true);
+    let mut title = compact_run_title(st, w);
     let totals = run_totals(st);
     let totals_line = format_totals(&totals);
     let totals_fit = line_width(&title) + 5 + width(&totals_line) <= w;
@@ -1427,15 +1870,16 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
     } else if !activity.is_empty() && !st.phase.starts_with(&format!("round {}:", st.iteration)) {
         facts.push(Fact::new(Summary, "Now", activity));
     }
-    if st.iteration == 0 && outcome.is_empty() {
-        facts.push(Fact::new(Summary, "How it works", RUN_HELP).prose(Head, FACT_BLUE));
-    }
     let unit = current_unit(st).map(|(_, unit)| unit);
     let field = |key: &str| unit.and_then(|u| u[key].as_str());
-    let draft = field("text").unwrap_or(&st.text);
+    let best = field("text").unwrap_or(&st.text);
+    let (draft, kind) = if best.is_empty() {
+        (field("source").unwrap_or(&st.source_text), "Input text")
+    } else {
+        (best, "Best text")
+    };
     let (opening, ending) = draft_edges(draft);
-    let label =
-        field("name").map_or_else(|| "Best text".into(), |name| format!("Best text in {name}"));
+    let label = field("name").map_or_else(|| kind.into(), |name| format!("{kind} in {name}"));
     let all = single_line(draft);
     let show_ending = !ending.is_empty() && (opening != all || width(&opening) > w * 2);
     facts.push(
@@ -1448,10 +1892,10 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
                 opening
             },
         )
-        .prose(Head, FACT_BLUE),
+        .prose(Head, MINT),
     );
     if show_ending {
-        facts.push(Fact::new(Text, "Last words", ending).prose(Tail, FACT_BLUE));
+        facts.push(Fact::new(Text, "Last words", ending).prose(Tail, MINT));
     }
     let scores = selected_scores(st);
     let card = Scorecard::from_values(st, &scores);
@@ -1579,7 +2023,10 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
             ""
         }
     });
-    if !explanation.is_empty() && draft != field("source").unwrap_or(&st.source_text) {
+    if !explanation.is_empty()
+        && !best.is_empty()
+        && best != field("source").unwrap_or(&st.source_text)
+    {
         extra.insert(
             0,
             Fact::new(Text, "Why this edit", explanation).prose(Whole, ACCENT),
@@ -1616,19 +2063,26 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
             .collect::<Vec<_>>()
     };
     let mut needed = heights(&facts, w);
+    let mut title_actions = None;
     if needed.iter().sum::<usize>() > room {
         let link = facts[stage].line(&facts[stage].value, w);
         if line_width(&title) + 3 + line_width(&link) <= w {
-            title.push(("   ".into(), NORMAL));
-            title.extend(link);
+            let mut entry = section_row(title, Summary);
+            entry.0.push(("   ".into(), NORMAL));
+            append_linked_row(&mut entry, section_row(link, Funnel));
+            (title, title_actions) = entry;
             facts.remove(stage);
             needed.remove(stage);
         }
     }
-    let mut rows: Panel = wrap_styled_rows(&title, w)
-        .into_iter()
-        .map(|line| section_row(line, Summary))
-        .collect();
+    let mut rows: Panel = if let Some(actions) = title_actions {
+        vec![(title, Some(actions))]
+    } else {
+        wrap_styled_rows(&title, w)
+            .into_iter()
+            .map(|line| section_row(line, Summary))
+            .collect()
+    };
     let mut split = facts.len();
     let mut span = w;
     if w >= 124 && facts.len() > 1 {
@@ -1652,6 +2106,8 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
             .map(|i| {
                 if facts[i].excerpt == Whole {
                     needed[i]
+                } else if i == 0 && facts[i].section == Text && height >= 8 {
+                    needed[i].min(2)
                 } else {
                     1
                 }
@@ -1682,9 +2138,14 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
                 } else {
                     f.clipped(span, grant)
                 };
-                wrap_styled_rows(&line, span)
+                let mut rows = wrap_styled_rows(&line, span)
                     .into_iter()
                     .map(|l| section_row(l, f.section))
+                    .collect::<Panel>();
+                if f.section == Section::Text && w < 102 {
+                    inset_reading_surface(&mut rows, span, 0);
+                }
+                rows
             })
             .collect::<Panel>()
     };
@@ -1692,30 +2153,36 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
     if split < facts.len() {
         let right = fit(split, facts.len());
         left.resize_with(left.len().max(right.len()), || (Vec::new(), None));
-        for ((l, action), (r, alt)) in left.iter_mut().zip(right) {
-            l.push((" ".repeat((span + 3).saturating_sub(line_width(l))), NORMAL));
-            l.extend(r);
-            *action = action.take().or(alt);
+        for (entry, right) in left.iter_mut().zip(right) {
+            if let Some(actions) = entry.1.as_mut()
+                && let Some(action) = actions.row.take()
+            {
+                actions.spans.push((0..line_width(&entry.0), action));
+            }
+            entry.0.push((
+                " ".repeat((span + 3).saturating_sub(line_width(&entry.0))),
+                NORMAL,
+            ));
+            append_linked_row(entry, right);
         }
     }
     rows.extend(left);
-    let (mut line, mut action) = (Vec::new(), None);
+    let mut entry = (Vec::new(), None);
     for f in extra {
         let next = f.line(
             &excerpt(&f.value, w.saturating_sub(width(&f.label) + 2).max(1)),
             w,
         );
-        if !line.is_empty() && line_width(&line) + 3 + line_width(&next) > w {
-            rows.push((std::mem::take(&mut line), action.take()));
+        if !entry.0.is_empty() && line_width(&entry.0) + 3 + line_width(&next) > w {
+            rows.push(std::mem::take(&mut entry));
         }
-        if !line.is_empty() {
-            line.push(("   ".into(), NORMAL));
+        if !entry.0.is_empty() {
+            entry.0.push(("   ".into(), NORMAL));
         }
-        line.extend(next);
-        action.get_or_insert_with(|| RowActions::entire_row(Action::Section(f.section)));
+        append_linked_row(&mut entry, section_row(next, f.section));
     }
-    if !line.is_empty() {
-        rows.push((line, action));
+    if !entry.0.is_empty() {
+        rows.push(entry);
     }
     rows
 }
@@ -1736,18 +2203,19 @@ fn writer_team(st: &Snapshot) -> Vec<String> {
         )
 }
 
-fn status(st: &Snapshot) -> (&'static str, crossterm::style::Color) {
+fn status(st: &Snapshot) -> (&'static str, &'static str, Color) {
     match st.status.as_str() {
-        "error" => ("Run ended with an error", COLOR_BAD),
-        "stopped" => ("Run stopped", COLOR_WARN),
+        "error" => ("Run ended with an error", "Run error", COLOR_BAD),
+        "stopped" => ("Run stopped", "Stopped", COLOR_WARN),
         "done" => (
             "Run finished",
+            "Finished",
             if st.success { COLOR_GOOD } else { COLOR_WARN },
         ),
-        _ if st.abort_requested => ("Stopping now", COLOR_WARN),
-        _ if st.stop_requested => ("Stopping after this round", COLOR_WARN),
-        "starting" => ("Starting the run", COLOR_WHITE),
-        _ => ("Run in progress", COLOR_WHITE),
+        _ if st.abort_requested => ("Stopping now", "Stopping now", COLOR_WARN),
+        _ if st.stop_requested => ("Stopping after this round", "Stop pending", COLOR_WARN),
+        "starting" => ("Starting the run", "Starting", COLOR_WHITE),
+        _ => ("Run in progress", "Running", COLOR_WHITE),
     }
 }
 
@@ -1765,7 +2233,8 @@ fn activity(st: &Snapshot) -> String {
         }
         "running" | "starting" => String::new(),
         activity if activity.starts_with(&format!("round {}:", st.iteration)) => {
-            format!("{} tries this round", st.cands.len())
+            let count = st.cands.len();
+            format!("{count} {} this round", try_noun(count))
         }
         activity => capitalize(activity),
     }
@@ -1803,7 +2272,9 @@ fn summary(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         points.push(text(RUN_HELP, NORMAL));
     }
     let card = (!st.scores.is_empty()).then(|| Scorecard::document(st));
-    if let Some(card) = &card {
+    if let Some(card) = &card
+        && !overview
+    {
         let (passing, total) = card.pass_count();
         points.push(text(
             format!("{passing} of {total} document parameters pass"),
@@ -1817,13 +2288,8 @@ fn summary(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
             NORMAL,
         ));
     }
-    if st.win.as_object().is_some_and(|win| !win.is_empty())
-        && st
-            .changed_at
-            .is_some_and(|at| (0.0..8.0).contains(&(crate::wall_time() - at)))
-        && result.is_empty()
-    {
-        let mut best = String::from("New best text");
+    if st.win.as_object().is_some_and(|win| !win.is_empty()) && result.is_empty() {
+        let mut best = String::from("Latest winning edit");
         if let Some(unit) = st.win["unit"].as_str().filter(|unit| !unit.is_empty()) {
             best.push_str(&format!(" in {unit}"));
         }
@@ -1846,7 +2312,18 @@ fn summary(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         points.push(text(best, Style::on_canvas(COLOR_GOOD)));
     }
     if overview {
-        title.push((format!("  ·  {}", format_totals(&totals)), MUTED.bold()));
+        if let Some((label, style)) = title.first_mut() {
+            *label = format!(" {label} ");
+            style.bg = SURFACE;
+        }
+        let metrics = format_totals(&totals);
+        let gap = w.saturating_sub(line_width(&title) + width(&metrics));
+        if gap >= 4 {
+            title.push((" ".repeat(gap - 1), NORMAL));
+            title.push((metrics, MUTED.bold()));
+        } else {
+            title.push((format!("  ·  {metrics}"), MUTED.bold()));
+        }
         panel.line(&title);
         if !points.is_empty() {
             let mut line = Vec::new();
@@ -1974,6 +2451,18 @@ impl<'a> PanelWriter<'a> {
         );
     }
 
+    fn passage(&mut self, line: &[(String, Style)], start: usize) {
+        wrap_styled_rows_at(line, self.columns, |offset, row| {
+            self.rows.push((
+                row,
+                Some(RowActions {
+                    passage_offset: Some(start + offset),
+                    ..RowActions::default()
+                }),
+            ));
+        });
+    }
+
     fn wrapped_words(&mut self, value: &str, style: Style) {
         for line in wrap(value, self.columns) {
             push(self.rows, line, style);
@@ -2063,7 +2552,7 @@ fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize
     let unit = &st.units[i];
     let name = unit["name"].as_str().unwrap_or_default();
     let selected = current_unit(st).is_some_and(|(selected, _)| selected == i);
-    let fresh = unit_is_fresh(unit);
+    let fresh = !st.is_finished() && unit_is_fresh(unit);
     let (status, color) = unit_state(unit);
     let grey = Style::on_canvas(GREY_78);
     let good = Style::on_canvas(COLOR_GOOD);
@@ -2227,9 +2716,10 @@ fn live_for_unit(st: &Snapshot, name: &str) -> usize {
 }
 
 fn unit_is_fresh(unit: &Value) -> bool {
-    unit["changed_at"]
-        .as_f64()
-        .is_some_and(|at| (0.0..12.0).contains(&(crate::wall_time() - at)))
+    !super::reduced_motion()
+        && unit["changed_at"]
+            .as_f64()
+            .is_some_and(|at| (0.0..12.0).contains(&(crate::wall_time() - at)))
 }
 
 fn unit_grid(
@@ -2304,7 +2794,7 @@ fn part_register(st: &Snapshot, width: usize) -> DashboardGrid {
         line.push((format!(" · {words} words"), grey));
         let (status, ink) = unit_state(unit);
         line.push((format!(" · {status}"), Style::on_canvas(ink)));
-        if unit_is_fresh(unit) {
+        if !st.is_finished() && unit_is_fresh(unit) {
             line.push((" · Just improved".into(), Style::on_canvas(COLOR_GOOD)));
         }
         let active = live_for_unit(st, name);
@@ -2333,6 +2823,7 @@ fn current_unit(st: &Snapshot) -> Option<(usize, &Value)> {
 fn panel_label(section: Section, st: &Snapshot) -> String {
     match section {
         Section::Log => "Run log".into(),
+        Section::Result => "Delivered text".into(),
         Section::Text => {
             if let Some(c) = st.spotlight.and_then(|i| st.cands.get(i)) {
                 return format!(
@@ -2348,12 +2839,20 @@ fn panel_label(section: Section, st: &Snapshot) -> String {
                     st.iteration
                 );
             }
-            let mode = match st.diff_mode.as_str() {
-                "clean" => "Best text",
-                "latest" => "Latest edit",
-                _ => "Changes from your input",
+            let unit = current_unit(st).map(|(_, unit)| unit);
+            let best = unit
+                .and_then(|unit| unit["text"].as_str())
+                .unwrap_or(&st.text);
+            let mode = if best.is_empty() {
+                "Input text"
+            } else {
+                match st.diff_mode.as_str() {
+                    "clean" => "Best text",
+                    "latest" => "Latest edit",
+                    _ => "Changes from your input",
+                }
             };
-            match current_unit(st).and_then(|(_, unit)| unit["name"].as_str()) {
+            match unit.and_then(|unit| unit["name"].as_str()) {
                 Some(name) => format!("{name} · {mode}"),
                 None => mode.into(),
             }
@@ -2375,19 +2874,6 @@ fn panel_label(section: Section, st: &Snapshot) -> String {
         }
         _ => section.label().into(),
     }
-}
-
-fn recent_draft(st: &Snapshot) -> bool {
-    if st.diff_mode == "clean" || st.spotlight.is_some() {
-        return false;
-    }
-    let unit = current_unit(st).map(|(_, unit)| unit);
-    let previous = unit
-        .and_then(|u| u["prev_text"].as_str())
-        .unwrap_or(&st.prev_text);
-    let changed = unit.map_or(st.changed_at, |u| u["changed_at"].as_f64());
-    !previous.is_empty()
-        && changed.is_some_and(|at| (0.0..12.0).contains(&(crate::wall_time() - at)))
 }
 
 fn draft(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
@@ -2422,9 +2908,11 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
     let changed = selected
         .and_then(|u| u["changed_at"].as_f64())
         .or(st.changed_at);
-    let fresh = !previous.is_empty()
-        && !clean
-        && changed.is_some_and(|at| (0.0..12.0).contains(&(crate::wall_time() - at)));
+    let fresh = if done || clean || previous.is_empty() || super::reduced_motion() {
+        None
+    } else {
+        changed.and_then(|at| recent_edit_style(crate::wall_time() - at))
+    };
     let mut controls = vec![(
         if !clean || done {
             "v Change text view · "
@@ -2451,7 +2939,7 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
         panel.wrapped_words("There is no new best text yet.", MUTED);
     }
     if !base.is_empty() && !current.is_empty() && base != current {
-        comparison_legend(panel.rows, display, fresh);
+        comparison_legend(panel.rows, display, fresh, !done);
     }
     mode.pad_rows(&mut panel.rows[start..], display, MUTED);
     if !explanation.is_empty() && (current != source || !previous.is_empty() && current != previous)
@@ -2478,12 +2966,18 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
     draft_separator(panel.rows, display, mode.pad_content);
     if current.is_empty() {
         let start = panel.rows.len();
-        panel.wrapped_words("The best text will appear here.", MUTED);
-        mode.pad_rows(&mut panel.rows[start..], display, MUTED);
+        if source.is_empty() {
+            panel.wrapped_words("The best text will appear here.", MUTED);
+        } else {
+            panel.passage(&text(source, BODY), 0);
+        }
+        mode.pad_rows(&mut panel.rows[start..], display, BODY);
     } else {
-        let fresh_from = if fresh { previous } else { "" };
         let start = panel.rows.len();
-        panel.line(&diff(base, current, fresh_from));
+        panel.passage(
+            &diff(base, current, fresh.map(|style| (previous, style))),
+            0,
+        );
         mode.pad_rows(&mut panel.rows[start..], display, BODY);
         draft_separator(panel.rows, display, mode.pad_content);
         let foot = format!(
@@ -2519,30 +3013,53 @@ fn draft_separator(rows: &mut Panel, display: usize, in_grid: bool) {
     }
 }
 
-fn comparison_legend(rows: &mut Panel, max: usize, fresh: bool) {
-    let mut style = vec![
-        ("Added words are ".into(), MUTED),
+fn comparison_legend(rows: &mut Panel, max: usize, fresh: Option<Style>, show_recency: bool) {
+    let mut line = vec![
         (
-            "underlined".into(),
+            "Added".into(),
             Style::on_canvas(INSERTED).underline().bold(),
         ),
-        (". Removed words are ".into(), MUTED),
-        ("crossed out".into(), Style::on_canvas(DELETED).strike()),
-        (
-            (if fresh { ". Highlight shows the " } else { "." }).into(),
-            MUTED,
-        ),
+        ("  ".into(), MUTED),
+        ("Removed".into(), Style::on_canvas(DELETED).strike()),
     ];
-    if fresh {
-        style.extend([
-            (
-                "latest edit".into(),
-                Style::new(RECENT, COLOR_WARN).bold().underline(),
-            ),
-            (".".into(), MUTED),
-        ]);
+    if show_recency {
+        line.push(("  ".into(), MUTED));
+        line.push(("Latest edit".into(), fresh.unwrap_or(MUTED)));
     }
-    PanelWriter::new(rows, max).line(&style);
+    PanelWriter::new(rows, max).line(&line);
+}
+
+fn recent_edit_style(age: f64) -> Option<Style> {
+    if !(0.0..4.0).contains(&age) {
+        return None;
+    }
+    // Hold briefly to register the change, then ease out without shifting the text.
+    let mix = (1.0 - ((age - 0.8) / 3.2).max(0.0)).powi(3);
+    let blend = |end, start| match (end, start) {
+        (
+            Color::Rgb {
+                r: er,
+                g: eg,
+                b: eb,
+            },
+            Color::Rgb {
+                r: sr,
+                g: sg,
+                b: sb,
+            },
+        ) => {
+            let channel = |from: u8, to: u8| {
+                (f64::from(from) + (f64::from(to) - f64::from(from)) * mix).round() as u8
+            };
+            rgb(channel(er, sr), channel(eg, sg), channel(eb, sb))
+        }
+        _ => start,
+    };
+    Some(
+        Style::new(blend(PAPER_ADD, PAPER_NOTE), blend(PAPER, RECENT))
+            .bold()
+            .underline(),
+    )
 }
 
 fn unit_draft<'a>(st: &'a Snapshot, name: &str) -> &'a str {
@@ -2678,10 +3195,10 @@ fn candidate(rows: &mut Panel, c: &Candidate, st: &Snapshot, w: usize) {
         let base = try_base(st, c);
         if !base.is_empty() && base != c.text {
             panel.text("Changes from the text this try used", NORMAL.bold());
-            comparison_legend(panel.rows, display, false);
+            comparison_legend(panel.rows, display, None, false);
         }
         push(panel.rows, "", NORMAL);
-        panel.line(&diff(base, &c.text, ""));
+        panel.line(&diff(base, &c.text, None));
     } else if !partial.is_empty() {
         panel.text("Partial text", NORMAL.bold());
         panel.text(partial, NORMAL);
@@ -2691,9 +3208,7 @@ fn candidate(rows: &mut Panel, c: &Candidate, st: &Snapshot, w: usize) {
 }
 
 fn writer_cursor(now: f64) -> &'static str {
-    let animations = std::env::var("TEXTUAL_ANIMATIONS")
-        .map_or(true, |value| !value.trim().eq_ignore_ascii_case("none"));
-    if !animations || (now * 2.0) as u64 % 2 == 0 {
+    if super::reduced_motion() || (now * 2.0) as u64 % 2 == 0 {
         "▌"
     } else {
         " "
@@ -2745,43 +3260,70 @@ fn selected_scores(st: &Snapshot) -> HashMap<&str, f64> {
         })
 }
 
+fn score_strip(rows: &mut Panel, w: usize, card: &Scorecard<'_>) {
+    let mut panel = PanelWriter::new(rows, w);
+    let (passed, total) = card.pass_count();
+    let pending = card.rows.iter().filter(|row| row.value.is_none()).count();
+    let below = total - passed - pending;
+    panel.line(&vec![
+        (format!("■ {passed} pass"), Style::on_canvas(MINT).bold()),
+        (
+            format!("   ◆ {below} below floor"),
+            Style::on_canvas(if below > 0 { AMBER } else { MUTED_INK }).bold(),
+        ),
+        (format!("   · {pending} pending"), MUTED),
+    ]);
+    let glyphs = card
+        .rows
+        .iter()
+        .map(|row| {
+            let (glyph, color) = match row.value {
+                None => ("·", MUTED_INK),
+                Some(_) if row.passes() => ("■", MINT),
+                Some(_) => ("◆", AMBER),
+            };
+            (glyph.into(), Style::on_canvas(color))
+        })
+        .collect::<Line>();
+    panel.line(&glyphs);
+}
+
 fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, borderless: bool) {
     let mut panel = PanelWriter::new(rows, w);
     let only_exceptions = mode.only_exceptions;
     let values = selected_scores(st);
-    let mut params = Scorecard::from_values(st, &values).rows;
-    let total = params.len();
-    let ref_scores = (st.units.len() < 2 && !st.prev_scores.is_empty()).then_some(&st.prev_scores);
-    if only_exceptions && !values.values().any(valid_score) {
-        let state = if st.is_finished() {
-            "No scores are available"
-        } else {
-            "Scores are pending"
-        };
-        let start = panel.rows.len();
-        panel.wrapped_words(state, MUTED);
-        mode.pad_rows(&mut panel.rows[start..], w, MUTED);
+    let card = Scorecard::from_values(st, &values);
+    if only_exceptions {
+        score_strip(panel.rows, w, &card);
+        if let Some(lowest) = card
+            .rows
+            .iter()
+            .copied()
+            .filter(|row| row.value.is_some() && !row.passes())
+            .min_by(ParameterScore::by_margin)
+        {
+            let (score, floor) = formatted_score(lowest.value, lowest.parameter.floor);
+            let label = capitalize(parameter_name(lowest.parameter.id, lowest.parameter.label));
+            panel.text(label, BODY.bold());
+            panel.text(
+                format!("Score {score}   Minimum {floor}"),
+                Style::on_canvas(AMBER),
+            );
+        }
         panel.rows.push(section_row(
-            text(format!("View all {total} parameters ↗"), LINK),
+            text(
+                format!("View all {} parameter scores ↗", card.rows.len()),
+                LINK,
+            ),
             Section::Parameters,
         ));
         return;
     }
+    let mut params = card.rows;
+    let ref_scores = (st.units.len() < 2 && !st.prev_scores.is_empty()).then_some(&st.prev_scores);
     params.sort_by(ParameterScore::by_margin);
-    if only_exceptions {
-        params.retain(|row| {
-            !row.passes()
-                || ref_scores
-                    .and_then(|scores| scores.get(row.parameter.id))
-                    .is_some_and(|prev| valid_score(prev) && *prev < row.parameter.floor)
-        });
-    }
     let start = panel.rows.len();
-    let explanation = if only_exceptions {
-        "The floor is the lowest passing score."
-    } else {
-        "A parameter is a check on the text. The floor is the lowest passing score."
-    };
+    let explanation = "A parameter is a check on the text. The floor is the lowest passing score.";
     panel.text(explanation, MUTED);
     mode.pad_rows(&mut panel.rows[start..], w, MUTED);
     if ref_scores.is_some() {
@@ -2818,18 +3360,6 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, border
             }
         }
         panel.rows.push((content, None));
-    }
-    if params.len() < total {
-        panel.rows.push(section_row(
-            text(
-                format!(
-                    "{} more pass · View all {total} parameters ↗",
-                    total - params.len()
-                ),
-                LINK,
-            ),
-            Section::Parameters,
-        ));
     }
 }
 
@@ -3298,17 +3828,39 @@ fn try_status(candidate: &Candidate) -> &'static str {
     }
 }
 
+fn progress_meter(value: usize, total: usize, columns: usize) -> Line {
+    let fraction = value.min(total) as f64 / total.max(1) as f64;
+    let cells = fraction * columns as f64;
+    let whole = cells.floor() as usize;
+    let edge = cells.fract() >= 0.25;
+    let fill = Style::on_canvas(MINT);
+    let mut line = text("━".repeat(whole), fill);
+    if edge {
+        line.push(("╸".into(), fill));
+    }
+    if columns > whole + usize::from(edge) {
+        line.push((
+            "─".repeat(columns - whole - usize::from(edge)),
+            Style::on_canvas(RULE),
+        ));
+    }
+    line
+}
+
 fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
     let mut panel = PanelWriter::new(rows, w);
     let planned = st.funnel.get("planned").copied();
     let no_tries = planned == Some(0) || (st.funnel.is_empty() && st.cands.is_empty());
-    if no_tries && !overview {
+    if no_tries {
         let label = if st.is_finished() {
             "No tries in this run"
         } else {
             "No tries planned yet"
         };
         panel.text(label, MUTED);
+        if overview && st.cands.is_empty() && st.funnel.values().all(|&count| count == 0) {
+            return;
+        }
     }
     let counts = [
         ("Tries planned", "planned"),
@@ -3352,12 +3904,7 @@ fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
             let mut line = text(pad(label, label_w, false), BODY);
             line.push((" ".into(), BODY));
             if let (Some(n), Some(total)) = (n, planned.filter(|&total| total > 0)) {
-                let filled = ((n as f64 / total as f64 * bar_w as f64).round_ties_even() as usize)
-                    .min(bar_w);
-                line.push(("━".repeat(filled), Style::on_canvas(COLOR_GOOD)));
-                if filled < bar_w {
-                    line.push(("·".repeat(bar_w - filled), Style::on_canvas(GREY_70)));
-                }
+                line.extend(progress_meter(n, total, bar_w));
             } else {
                 line.push((" ".repeat(bar_w), NORMAL));
             }
@@ -3682,31 +4229,84 @@ fn result_color(st: &Snapshot) -> Color {
     }
 }
 
-fn returned(rows: &mut Panel, st: &Snapshot, result: &str, w: usize, alive: bool) {
+fn result_status(panel: &mut PanelWriter<'_>, st: &Snapshot) {
+    let line = vec![
+        (
+            st.outcome_code.clone(),
+            Style::on_canvas(result_color(st)).bold(),
+        ),
+        (format!("  {}", outcome(st)), BODY.bold()),
+    ];
+    panel.line(&line);
+    if st.status == "stopped" && st.stop_requested {
+        panel.wrapped_words("You stopped the run.", MUTED);
+    }
+}
+
+fn returned(
+    rows: &mut Panel,
+    st: &Snapshot,
+    run_text: RunText<'_>,
+    w: usize,
+    alive: bool,
+    has_margins: bool,
+) {
+    let RunText { result, compare } = run_text;
     if alive {
         return;
     }
     let display = w.min(78);
     let mut panel = PanelWriter::new(rows, display);
-    let color = result_color(st);
-    let line = vec![
-        (st.outcome_code.clone(), Style::on_canvas(color).bold()),
-        (format!("  {}", outcome(st)), BODY.bold()),
-    ];
-    panel.line(&line);
-    if st.status == "error" {
-        panel.wrapped_words("The run ended with an error.", Style::on_canvas(COLOR_BAD));
-    } else if st.status == "stopped" && st.stop_requested {
-        panel.wrapped_words("You stopped the run.", NORMAL);
+    if !has_margins {
+        result_status(&mut panel, st);
     }
-    let description = if result.is_empty() {
-        "The run has no result text."
-    } else if result == st.source_text {
-        "This is your original text."
+    if result.is_empty() && (!compare || st.source_text.is_empty()) {
+        panel.wrapped_words("The run has no result text.", MUTED);
     } else {
-        "This is the full edited document."
-    };
-    panel.wrapped_words(description, NORMAL);
+        let label = if compare {
+            "Comparison with your input"
+        } else if result == st.source_text {
+            "Original text"
+        } else {
+            "Full edited document"
+        };
+        let words = word_count(result);
+        let original_words = word_count(&st.source_text);
+        let meta = if original_words == words {
+            format!("{words} {}", if words == 1 { "word" } else { "words" })
+        } else {
+            format!("{original_words} → {words} words")
+        };
+        let remaining = display.saturating_sub(width(label) + width(&meta));
+        if display >= 40 && remaining > 1 {
+            panel.line(&vec![
+                (label.into(), Style::on_canvas(MINT).bold()),
+                (" ".repeat(remaining), NORMAL),
+                (meta, MUTED),
+            ]);
+            panel.text("─".repeat(display), Style::on_canvas(PAPER_RULE));
+            push(panel.rows, "", NORMAL);
+        } else {
+            panel.text(label, Style::on_canvas(MINT).bold());
+        }
+        if compare {
+            result_comparison(&mut panel, &st.source_text, result);
+        } else {
+            panel.passage(&result_document(result), 0);
+        }
+    }
+    if has_margins {
+        return;
+    }
+    push(panel.rows, "", NORMAL);
+    if w >= 44 {
+        panel.links(&[(
+            "Run summary and reason ↗",
+            LINK,
+            Some(Action::Section(Section::Summary)),
+        )]);
+        return;
+    }
     for ((left, left_action), (right, right_action)) in [
         (
             ("c Copy result", Action::Copy),
@@ -3717,7 +4317,14 @@ fn returned(rows: &mut Panel, st: &Snapshot, result: &str, w: usize, alive: bool
             ("b Back to setup", Action::Back),
         ),
         (
-            ("v Compare text", Action::Compare),
+            (
+                if compare {
+                    "v Read result"
+                } else {
+                    "v Compare text"
+                },
+                Action::Compare,
+            ),
             ("Run summary and reason", Action::Section(Section::Summary)),
         ),
     ] {
@@ -3728,8 +4335,111 @@ fn returned(rows: &mut Panel, st: &Snapshot, result: &str, w: usize, alive: bool
         ];
         panel.links(&actions);
     }
+}
+
+fn result_document(result: &str) -> Line {
+    let mut spans = Vec::new();
+    for row in result.split_inclusive('\n') {
+        let marker = row.trim_start_matches('#');
+        let hash_count = row.len() - marker.len();
+        if (1..=6).contains(&hash_count) && marker.starts_with(' ') {
+            spans.push((row[..hash_count].into(), MUTED));
+            spans.push((marker.into(), BODY.bold()));
+        } else {
+            spans.push((row.into(), BODY));
+        }
+    }
+    coalesce_style(spans, BODY)
+}
+
+fn result_comparison(panel: &mut PanelWriter<'_>, source: &str, result: &str) {
+    let added = Style::on_canvas(INSERTED).bold().underline();
+    let removed = Style::on_canvas(DELETED).strike();
+    let contents = if source == result {
+        panel.text("The result matches your input.", MUTED);
+        result_document(result)
+    } else if source.split_whitespace().eq(result.split_whitespace()) {
+        panel.line(&[
+            ("Spacing changed".into(), BODY.bold()),
+            ("  ·  ".into(), MUTED),
+            ("Added".into(), added),
+            ("  ".into(), MUTED),
+            ("Removed".into(), removed),
+        ]);
+        panel.text("· Space   ⇥ Tab   ↵ Line break   ␍ Return", MUTED);
+        spacing_comparison(source, result, added, removed)
+    } else {
+        let (add_count, remove_count, _) = word_changes(source, result);
+        panel.line(&[
+            (format!("{add_count} added"), added),
+            ("  ·  ".into(), MUTED),
+            (format!("{remove_count} removed"), removed),
+        ]);
+        if source.is_empty() {
+            text(result, added)
+        } else {
+            diff(source, result, None)
+        }
+    };
     push(panel.rows, "", NORMAL);
-    panel.text(result, BODY);
+    panel.passage(&contents, 0);
+}
+
+fn spacing_comparison(source: &str, result: &str, added: Style, removed: Style) -> Line {
+    crate::regexes! { WORDS = r"\S+"; }
+    let mut spans = Vec::new();
+    let (mut old_end, mut new_end) = (0, 0);
+    for (old, new) in WORDS.find_iter(source).zip(WORDS.find_iter(result)) {
+        spacing_span(
+            &mut spans,
+            &source[old_end..old.start()],
+            &result[new_end..new.start()],
+            added,
+            removed,
+        );
+        spans.push((new.as_str().into(), BODY));
+        (old_end, new_end) = (old.end(), new.end());
+    }
+    spacing_span(
+        &mut spans,
+        &source[old_end..],
+        &result[new_end..],
+        added,
+        removed,
+    );
+    coalesce_style(spans, BODY)
+}
+
+fn spacing_span(spans: &mut Line, source: &str, result: &str, added: Style, removed: Style) {
+    if source == result {
+        spans.push((result.into(), BODY));
+        return;
+    }
+    if !source.is_empty() {
+        spans.push((spacing_marks(source, false), removed));
+    }
+    if !result.is_empty() {
+        spans.push((spacing_marks(result, true), added));
+    }
+}
+
+fn spacing_marks(value: &str, retain_breaks: bool) -> String {
+    let mut marks = String::new();
+    for c in value.chars() {
+        match c {
+            ' ' => marks.push('·'),
+            '\t' => marks.push('⇥'),
+            '\n' => {
+                marks.push('↵');
+                if retain_breaks {
+                    marks.push('\n');
+                }
+            }
+            '\r' => marks.push('␍'),
+            other => marks.push_str(&format!("⟨U+{:04X}⟩", u32::from(other))),
+        }
+    }
+    marks
 }
 
 pub(super) fn mmss(seconds: f64) -> String {
@@ -3737,7 +4447,7 @@ pub(super) fn mmss(seconds: f64) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn diff(base: &str, draft: &str, fresh_from: &str) -> Line {
+fn diff(base: &str, draft: &str, fresh_edit: Option<(&str, Style)>) -> Line {
     if base.is_empty() || base == draft {
         return text(draft, BODY);
     }
@@ -3766,16 +4476,16 @@ fn diff(base: &str, draft: &str, fresh_from: &str) -> Line {
         }
     }
     let mut fresh = vec![false; tokens.len()];
-    if !fresh_from.is_empty() {
-        let before: Vec<_> = fresh_from.split_whitespace().collect();
+    if let Some((before, _)) = fresh_edit {
+        let before: Vec<_> = before.split_whitespace().collect();
         for (_, new) in crate::engine::changed_ranges(&before, &words) {
             for &(index, _) in &targets[new] {
                 fresh[index] = true;
             }
         }
     }
-    let fresh_style = Style::new(RECENT, COLOR_WARN).bold().underline();
     let insert = Style::on_canvas(INSERTED).bold().underline();
+    let fresh_style = fresh_edit.map_or(insert, |(_, style)| style);
     let remove = Style::on_canvas(DELETED).strike();
     let mut out: Line = Vec::new();
     for (i, token) in tokens
@@ -3833,6 +4543,7 @@ fn coalesce_style(parts: Line, chosen: Style) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn panel_text(rows: Panel) -> String {
         rows.into_iter()
@@ -3877,6 +4588,251 @@ mod tests {
         assert!(panel_label(Section::Parameters, &st).contains("Body   2 of 2 pass"));
         st.units[1]["scores"] = serde_json::json!({});
         assert_eq!(panel_label(Section::Parameters, &st), "Parameters · Body");
+    }
+
+    #[test]
+    fn score_strip_distinguishes_pass_low_and_missing_in_policy_order() {
+        let mut st = super::super::policy::custom_snapshot();
+        st.evaluation_metadata["parameters"] = serde_json::json!([
+            {"id":"low","label":"Low","q":"Low?","threshold":0.6},
+            {"id":"pass","label":"Pass","q":"Pass?","threshold":0.8},
+            {"id":"missing","label":"Missing","q":"Missing?","threshold":0.7}
+        ]);
+        st.scores = [("low".into(), 0.4), ("pass".into(), 0.8)].into();
+        let mut rows = Panel::new();
+        parameters(
+            &mut rows,
+            &st,
+            42,
+            PanelMode {
+                overview: true,
+                only_exceptions: true,
+                pad_content: false,
+            },
+            true,
+        );
+        let rendered = panel_text(rows);
+        assert!(
+            rendered.contains("■ 1 pass   ◆ 1 below floor   · 1 pending"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("◆■·"), "{rendered}");
+        assert!(rendered.contains("Score 0.40   Minimum 0.60"), "{rendered}");
+        assert!(
+            rendered.contains("View all 3 parameter scores"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn wider_overview_keeps_the_reading_measure_and_full_scorecard() {
+        let snapshot = super::super::policy::custom_snapshot();
+        for width in [199, 200, 334, 335, 336, 400] {
+            let track = &overview_tracks(width)[0];
+            assert_eq!(track.0, OVERVIEW_PAPER_WIDTH);
+            if width >= 200 {
+                let rows = dashboard_flow(
+                    &snapshot,
+                    RunText {
+                        result: "",
+                        compare: false,
+                    },
+                    width,
+                    45,
+                    None,
+                    true,
+                    |_| {},
+                );
+                let scores = rows.last().unwrap().columns[1]
+                    .1
+                    .iter()
+                    .flat_map(|(line, _)| line.iter().map(|(text, _)| text.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                assert!(
+                    scores
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .contains("lowest passing score"),
+                    "{width}: {scores}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_column_overview_shows_recent_events_below_a_short_manuscript() {
+        let state = RunState::new(json!({}), None, "A short manuscript.");
+        let mut snapshot = state.snapshot();
+        snapshot.status = "running".into();
+        snapshot
+            .logq
+            .push_back((12.0, "Latest writer event".into(), "cyan".into()));
+        let grids = dashboard_flow(
+            &snapshot,
+            RunText {
+                result: "",
+                compare: false,
+            },
+            149,
+            40,
+            None,
+            true,
+            |_| {},
+        );
+        let left = &grids.last().unwrap().columns[0].1;
+        let index = |needle: &str| {
+            left.iter()
+                .position(|(line, _)| line.iter().any(|(text, _)| text.contains(needle)))
+                .expect(needle)
+        };
+        let manuscript = index("A short manuscript.");
+        let event = index("Latest writer event");
+        let log = focused_row(&grids, Section::Log).unwrap();
+        assert!(manuscript < event);
+        assert!(left[event].0.iter().all(|(_, style)| style.bg != PAPER));
+        assert!(log < 40);
+
+        let mut dashboard = Dashboard::default();
+        dashboard.render(&mut Frame::new(150, 42), &snapshot, true, "", 1.0);
+        assert!(matches!(
+            dashboard.click(0, log + 1),
+            Action::Section(Section::Log)
+        ));
+    }
+
+    #[test]
+    fn result_resize_maps_the_active_passage_across_wrapping_modes() {
+        let document = (1..=18)
+            .map(|n| format!("Paragraph {n:02}. We walked past the orchard and followed the river to station {n:02}, then carried back the samples we collected."))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let state = RunState::new(json!({}), None, &document);
+        let mut snapshot = state.snapshot();
+        snapshot.status = "done".into();
+        snapshot.outcome_code = "PASS".into();
+        let mut dashboard = Dashboard::default();
+        dashboard.open(Section::Result);
+        let paint = |dashboard: &mut Dashboard, width| {
+            dashboard.render(&mut Frame::new(width, 14), &snapshot, false, &document, 1.0);
+        };
+        paint(&mut dashboard, 108);
+        dashboard.scroll(22);
+        paint(&mut dashboard, 108);
+        let original = dashboard.passage_anchor.unwrap();
+        let top = dashboard.scroll;
+        for width in [44, 34, 24, 108] {
+            paint(&mut dashboard, width);
+            assert_eq!(dashboard.passage_anchor, Some(original));
+        }
+        assert_eq!(dashboard.scroll, top);
+    }
+
+    #[test]
+    fn comparison_marks_spacing_only_changes_and_creation_from_empty_input() {
+        let mut rows = Vec::new();
+        result_comparison(
+            &mut PanelWriter::new(&mut rows, 75),
+            "Alpha Beta\r\n",
+            "Alpha\tBeta\n",
+        );
+        let changes: Vec<_> = rows
+            .iter()
+            .skip_while(|(_, actions)| actions.is_none())
+            .flat_map(|(line, _)| line)
+            .filter_map(|(value, style)| {
+                (style.strike || style.underline).then_some((value.as_str(), style.strike))
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [("·", true), ("⇥", false), ("␍↵", true), ("↵", false)]
+        );
+        assert!(panel_text(rows).contains("Spacing changed"));
+
+        let mut rows = Vec::new();
+        result_comparison(&mut PanelWriter::new(&mut rows, 75), "", "Entirely new.");
+        let (content, _) = rows.last().unwrap();
+        assert_eq!(content[0].0, "Entirely new.");
+        assert!(content[0].1.underline);
+        assert!(panel_text(rows).contains("2 added"));
+    }
+
+    #[test]
+    fn stop_after_round_is_idempotent_and_abort_requires_a_plain_press() {
+        let state = RunState::new(json!({}), None, "An original draft.");
+        let mut dashboard = Dashboard::default();
+        let key = |letter, modifiers, kind| {
+            KeyEvent::new_with_kind(KeyCode::Char(letter), modifiers, kind)
+        };
+        let press = |letter| key(letter, KeyModifiers::NONE, KeyEventKind::Press);
+        for unsupported in [
+            key('x', KeyModifiers::CONTROL, KeyEventKind::Press),
+            key('x', KeyModifiers::ALT, KeyEventKind::Press),
+            key('x', KeyModifiers::NONE, KeyEventKind::Repeat),
+            key('x', KeyModifiers::NONE, KeyEventKind::Release),
+            key('v', KeyModifiers::SUPER, KeyEventKind::Press),
+        ] {
+            assert!(matches!(
+                dashboard.key(unsupported, 15, &state, true),
+                Action::None
+            ));
+        }
+        let stop = dashboard.key(press('s'), 15, &state, true);
+        assert!(matches!(stop, Action::Stop));
+        dashboard.apply(stop, &state, true);
+        for next in [
+            press('s'),
+            press('q'),
+            key('s', KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            assert!(matches!(
+                dashboard.key(next, 15, &state, true),
+                Action::None
+            ));
+        }
+        assert!(state.snapshot().stop_requested);
+        assert!(!state.snapshot().abort_requested);
+        assert!(matches!(
+            dashboard.key(press('x'), 15, &state, true),
+            Action::Abort
+        ));
+    }
+
+    #[test]
+    fn compact_footer_keeps_both_action_and_section_labels_clickable() {
+        let state = RunState::new(json!({}), None, "An original draft.");
+        let mut dashboard = Dashboard::default();
+        dashboard.render(&mut Frame::new(27, 7), &state.snapshot(), true, "", 1.0);
+        for x in 0..10 {
+            assert!(matches!(dashboard.click(x, 6), Action::Commands));
+        }
+        for x in 12..18 {
+            assert!(matches!(dashboard.click(x, 6), Action::Sections));
+        }
+        dashboard.render(&mut Frame::new(108, 31), &state.snapshot(), true, "", 1.0);
+        assert!(dashboard.hits.iter().any(|(row, span, action)| {
+            *row == 0 && span.len() == 10 && matches!(action, Action::Commands)
+        }));
+    }
+
+    #[test]
+    fn compact_overview_keeps_the_round_and_status_on_one_row() {
+        let state = RunState::new(json!({}), None, "An original draft.");
+        let mut snapshot = state.snapshot();
+        snapshot.status = "running".into();
+        snapshot.iteration = 1;
+        let title = compact_run_title(&snapshot, 26);
+        assert_eq!(wrap_styled_rows(&title, 26).len(), 1);
+        assert_eq!(title.last().unwrap().0, " · Round 1");
+
+        let overview = panel_text({
+            let mut rows = Vec::new();
+            funnel(&mut rows, &snapshot, 50, true);
+            rows
+        });
+        assert_eq!(overview, "No tries planned yet");
     }
 
     #[test]
@@ -4089,16 +5045,178 @@ mod dashboard_fixture {
     }
 
     #[test]
+    fn input_paragraph_is_visible_behind_pending_scores_in_compact_view() {
+        let raw = "## Field notes\n\nRain made the north path impassable.\n\nWe crossed at the footbridge.";
+        let state = RunState::new(json!({}), None, raw);
+        let snapshot = state.snapshot();
+        assert!(snapshot.text.is_empty());
+        let rows = compact(&snapshot, 43, 10);
+        let plain = rows
+            .iter()
+            .take(10)
+            .map(|(line, _)| {
+                line.iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(plain.contains("Input text Rain made"), "{plain}");
+        assert!(plain.contains("north path impassable."), "{plain}");
+    }
+
+    #[test]
+    fn keyboard_focus_keeps_its_pane_in_view_after_resize() {
+        use crossterm::event::KeyModifiers;
+        let state = RunState::new(json!({}), None, SOURCE);
+        *state.lock() = busy(crate::wall_time());
+        let mut dashboard = Dashboard::default();
+        dashboard.render(&mut Frame::new(144, 36), &state.snapshot(), true, "", 1.0);
+        for key in [KeyCode::Tab, KeyCode::Tab] {
+            dashboard.key(KeyEvent::new(key, KeyModifiers::NONE), 36, &state, true);
+        }
+        assert_eq!(dashboard.focus, Some(Section::Parameters));
+        for (width, height) in [(144, 36), (44, 12), (16, 4), (209, 45)] {
+            dashboard.render(
+                &mut Frame::new(width, height),
+                &state.snapshot(),
+                true,
+                "",
+                1.0,
+            );
+            let focused = dashboard.focus_screen_row.expect("focus must be visible");
+            assert!(focused < height - 1);
+            assert!(dashboard.hits.iter().any(|(row, _, action)| {
+                *row == focused && matches!(action, Action::Section(Section::Parameters))
+            }));
+        }
+        let action = dashboard.key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            45,
+            &state,
+            true,
+        );
+        dashboard.apply(action, &state, true);
+        assert_eq!(dashboard.section, Some(Section::Parameters));
+    }
+
+    #[test]
+    fn compact_summary_links_have_independent_hit_targets() {
+        let st = busy(crate::wall_time());
+        let rows = compact(&st, 145, 16);
+        let (line, actions) = rows.into_iter().find(|(_, actions)| {
+            actions.as_ref().is_some_and(|actions| {
+                actions.spans.iter().any(|(_, action)| matches!(action, Action::Section(Section::Text)))
+                    && actions.spans.iter().any(|(_, action)| {
+                        matches!(action, Action::Section(section) if *section != Section::Text)
+                    })
+            })
+        }).expect("expected a row joining two sections");
+        let mut dashboard = Dashboard::default();
+        let actions = actions.unwrap();
+        let positions = actions.spans.clone();
+        dashboard.draw_line(&mut Frame::new(146, 1), 0, 0, 145, &(line, Some(actions)));
+        for (span, action) in positions {
+            match (dashboard.click(span.start, 0), action) {
+                (Action::Section(actual), Action::Section(expected)) => {
+                    assert_eq!(actual, expected)
+                }
+                _ => panic!("click did not open the linked section"),
+            }
+        }
+    }
+
+    #[test]
+    fn result_comparison_uses_the_full_delivered_text_and_keeps_actions_visible() {
+        let state = RunState::new(json!({}), None, "Old intro. Old ending.");
+        let mut saved = multipart(busy(crate::wall_time()));
+        saved.status = "done".into();
+        saved.outcome_code = "PASS".into();
+        saved.success = true;
+        saved.source_text = "Old intro. Old ending.".into();
+        *state.lock() = saved;
+        let result = "New intro. New ending.";
+        let mut dashboard = Dashboard::default();
+        dashboard.open(Section::Result);
+        dashboard.apply(Action::Compare, &state, false);
+        assert_eq!(dashboard.section, Some(Section::Result));
+        assert!(dashboard.compare_result);
+        let rows = panel(
+            Section::Result,
+            &state.snapshot(),
+            RunText {
+                result,
+                compare: true,
+            },
+            107,
+            PanelMode::default(),
+            false,
+            |_| {},
+        );
+        let marked: Vec<_> = rows
+            .iter()
+            .flat_map(|(line, _)| line)
+            .filter(|(piece, style)| style.strike && piece == "Old")
+            .map(|(piece, _)| piece.as_str())
+            .collect();
+        assert_eq!(marked, ["Old", "Old"]);
+        for (width, height) in [(108, 31), (44, 12), (32, 8)] {
+            dashboard.render(
+                &mut Frame::new(width, height),
+                &state.snapshot(),
+                false,
+                result,
+                1.0,
+            );
+            assert!(
+                dashboard
+                    .hits
+                    .iter()
+                    .any(|(row, _, action)| *row == height - 1 && matches!(action, Action::Save))
+            );
+            assert!(dashboard.hits.iter().any(|(row, _, action)| *row == height - 1 && matches!(action, Action::Compare)));
+            if width >= 48 {
+                assert!(dashboard.hits.iter().any(|(row, span, action)| {
+                    *row < height - 1 && span.start >= 79 && matches!(action, Action::Reuse)
+                }));
+                assert!(
+                    !dashboard
+                        .hits
+                        .iter()
+                        .any(|(row, _, action)| *row < height - 1
+                            && matches!(action, Action::Save | Action::Compare))
+                );
+            }
+        }
+        dashboard.apply(Action::Compare, &state, false);
+        assert!(!dashboard.compare_result);
+        assert_eq!(dashboard.section, Some(Section::Result));
+    }
+
+    #[test]
+    fn recent_edit_highlights_ease_out_without_changing_word_marks() {
+        let start = recent_edit_style(0.0).unwrap();
+        assert_eq!(start, recent_edit_style(0.8).unwrap());
+        assert_eq!((start.bg, start.fg), (RECENT, PAPER_NOTE));
+        let later = recent_edit_style(2.0).unwrap();
+        assert!(later.underline);
+        assert_ne!(later.bg, start.bg);
+        assert_eq!(recent_edit_style(3.9).unwrap().bg, PAPER);
+        assert!(recent_edit_style(4.0).is_none());
+    }
+
+    #[test]
     fn wide_overview_keeps_focus_when_cycling_text_and_narrow_overview_opens_text() {
         let state = RunState::new(json!({}), None, SOURCE);
         *state.lock() = busy(crate::wall_time());
         let mut dashboard = Dashboard::default();
-        dashboard.render(&mut Frame::new(190, 60), &state.snapshot(), true, "");
+        dashboard.render(&mut Frame::new(190, 60), &state.snapshot(), true, "", 1.0);
         dashboard.apply(Action::Compare, &state, true);
         assert_eq!(state.snapshot().diff_mode, "latest");
         assert_eq!(dashboard.section, None);
 
-        dashboard.render(&mut Frame::new(48, 18), &state.snapshot(), true, "");
+        dashboard.render(&mut Frame::new(48, 18), &state.snapshot(), true, "", 1.0);
         dashboard.apply(Action::Compare, &state, true);
         assert_eq!(state.snapshot().diff_mode, "clean");
         assert_eq!(dashboard.section, Some(Section::Text));
@@ -4126,7 +5244,7 @@ mod dashboard_fixture {
         let mut dashboard = Dashboard::default();
         dashboard.open(Section::Log);
         let render = |dashboard: &mut Dashboard, state: &Snapshot, width| {
-            dashboard.render(&mut Frame::new(width, 8), state, true, "");
+            dashboard.render(&mut Frame::new(width, 8), state, true, "", 1.0);
         };
         render(&mut dashboard, &state, 80);
         dashboard.scroll = dashboard
@@ -4162,12 +5280,14 @@ mod dashboard_fixture {
         finished.success = true;
         let mut dashboard = Dashboard::default();
         dashboard.open(Section::Result);
-        dashboard.render(&mut Frame::new(16, 30), &finished, false, BEST);
+        dashboard.render(&mut Frame::new(16, 30), &finished, false, BEST, 1.0);
 
         let fragments: Vec<_> = dashboard
             .hits
             .iter()
-            .filter_map(|(y, span, action)| matches!(action, Action::Save).then_some((*y, span)))
+            .filter_map(|(y, span, action)| {
+                (*y < 29 && matches!(action, Action::Save)).then_some((*y, span))
+            })
             .collect();
         let [(first_row, first), (second_row, second)] = fragments.as_slice() else {
             panic!("expected two clickable Save fragments, got {fragments:?}");
@@ -4181,7 +5301,7 @@ mod dashboard_fixture {
         assert!(matches!(dashboard.click(10, *first_row), Action::None));
         assert!(matches!(dashboard.click(6, *second_row), Action::None));
 
-        dashboard.render(&mut Frame::new(36, 30), &finished, false, BEST);
+        dashboard.render(&mut Frame::new(36, 30), &finished, false, BEST, 1.0);
         let (row, _, _) = dashboard
             .hits
             .iter()
@@ -4203,12 +5323,12 @@ mod dashboard_fixture {
         for spotlight in [None, Some(0)] {
             state.spotlight = spotlight;
             dashboard.open(Section::Text);
-            dashboard.render(&mut Frame::new(12, 24), &state, true, "");
+            dashboard.render(&mut Frame::new(12, 24), &state, true, "", 1.0);
 
             let fragments: Vec<_> = dashboard
                 .hits
                 .iter()
-                .filter(|(_, _, action)| matches!(action, Action::Best))
+                .filter(|(y, _, action)| *y < 23 && matches!(action, Action::Best))
                 .collect();
             assert_eq!(fragments.len(), 2, "spotlight: {spotlight:?}");
             for (y, span, _) in fragments {
@@ -4228,6 +5348,7 @@ mod dashboard_fixture {
             Some(RowActions {
                 row: Some(Action::Section(Section::Summary)),
                 spans: vec![(3..9, Action::Best)],
+                passage_offset: None,
             }),
         );
         dashboard.draw_line(&mut frame, 0, 1, 6, &entry);
@@ -4246,7 +5367,7 @@ mod dashboard_fixture {
         *state.lock() = multipart(busy(crate::wall_time()));
         let mut dashboard = Dashboard::default();
         dashboard.open(Section::Units);
-        dashboard.render(&mut Frame::new(190, 60), &state.snapshot(), true, "");
+        dashboard.render(&mut Frame::new(190, 60), &state.snapshot(), true, "", 1.0);
         assert!(matches!(dashboard.click(5, 2), Action::Unit(0)));
         let close = dashboard.click(100, 2);
         assert!(matches!(close, Action::Unit(1)));
@@ -4259,7 +5380,12 @@ mod dashboard_fixture {
         finished.outcome_code = "PASS".into();
         finished.success = true;
         dashboard.open(Section::Result);
-        dashboard.render(&mut Frame::new(24, 15), &finished, false, BEST);
-        assert!(matches!(dashboard.click(0, 8), Action::Save));
+        dashboard.render(&mut Frame::new(24, 15), &finished, false, BEST, 1.0);
+        let (row, span, _) = dashboard
+            .hits
+            .iter()
+            .find(|(row, _, action)| *row == 14 && matches!(action, Action::Save))
+            .expect("the Save shortcut remains clickable in the narrow footer");
+        assert!(matches!(dashboard.click(span.start, *row), Action::Save));
     }
 }

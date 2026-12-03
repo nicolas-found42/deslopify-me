@@ -5,7 +5,8 @@ pub(super) mod setup_layout;
 
 use super::edit::{Editor, layout, locate};
 use super::terminal::{
-    BACKGROUND, FOCUS, Frame, LIGHT, NORMAL, SURFACE, SetupGeometry, Style, rgb, width, wrap,
+    AMBER, BACKGROUND, FOCUS, Frame, INK, LIGHT, MINT, MUTED, NORMAL, PAPER, PAPER_MUTED,
+    PAPER_RULE, RULE, SURFACE, ScrollRow, ScrollThumb, SetupGeometry, Style, rgb, width, wrap,
 };
 use crate::{
     providers::{self, Member, ModelInfo},
@@ -17,6 +18,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use std::{collections::HashMap, ops::Range};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Control {
@@ -65,25 +67,40 @@ impl Fragment {
 
 type Rows = Vec<Vec<Fragment>>;
 
-struct WriterRefresh {
-    team: Range<usize>,
-    fallback: Range<usize>,
-    end: usize,
+#[derive(Clone, Copy)]
+struct Area {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
 }
 
-const FOCUSED_WRITER_SURFACE: crossterm::style::Color = rgb(39, 39, 39);
+const PAPER_STYLE: Style = Style::new(INK, PAPER);
+const PAPER_NOTE: Style = Style::new(PAPER_MUTED, PAPER);
+
+fn control_row(rows: &Rows, control: Control) -> Option<usize> {
+    rows.iter()
+        .position(|row| row.iter().any(|item| item.control == Some(control)))
+}
 
 const PROBLEM_INK: Style = Style::on_canvas(rgb(209, 126, 146));
 
-// Provisional rendering starts from the current viewport and restores it afterward.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Viewport {
     offset: usize,
     team_offset: usize,
     draft_offset: usize,
     draft_top: usize,
+    draft_left: usize,
+    draft_outer_offset: usize,
+    draft_visible: usize,
+    body_height: usize,
+    desk: bool,
     draft_columns: usize,
     scroll_to: Option<Control>,
+    reveal_expansion: Option<Control>,
+    size: (usize, usize),
+    manually_scrolled: bool,
 }
 
 #[derive(Default)]
@@ -99,8 +116,8 @@ pub struct Setup {
     providers_open: bool,
     pub problems_open: bool,
     pub reveal_problems: bool,
-    pub refresh_validation: bool,
     pub start_problem: Option<String>,
+    writing_return_focus: Option<Control>,
     draft_scrolled: bool,
     hits: Vec<(Control, usize, Range<usize>)>,
     controls: Vec<Control>,
@@ -148,12 +165,13 @@ impl Setup {
     pub fn scroll(&mut self, amount: isize) {
         self.viewport.offset = self.viewport.offset.saturating_add_signed(amount);
         self.viewport.scroll_to = None;
+        self.viewport.manually_scrolled = true;
     }
 
-    pub fn scroll_at(&mut self, amount: isize, x: usize, y: usize, height: usize) {
-        if self.hit(x, y) == Some(Control::Draft) {
+    pub fn scroll_at(&mut self, amount: isize, x: usize, y: usize, _height: usize) {
+        if self.writing_mode() || self.hit(x, y) == Some(Control::Draft) {
             let rows = layout(&self.draft.text, self.viewport.draft_columns).len();
-            let viewport = setup_layout::editor_height(height).saturating_sub(2);
+            let viewport = self.viewport.draft_visible;
             let offset = self
                 .viewport
                 .draft_offset
@@ -164,16 +182,19 @@ impl Setup {
                 self.draft_scrolled = true;
                 return;
             }
+            if self.viewport.desk {
+                return;
+            }
         }
         self.scroll(amount);
     }
 
-    pub fn page(&mut self, direction: isize, height: usize) {
+    pub fn page(&mut self, direction: isize, _height: usize) {
         if self.focus != Control::Draft {
-            self.scroll(direction * height.saturating_sub(usize::from(height >= 14)) as isize);
+            self.scroll(direction * self.viewport.body_height as isize);
             return;
         }
-        let viewport = setup_layout::editor_height(height).saturating_sub(2);
+        let viewport = self.viewport.draft_visible;
         let lines = layout(&self.draft.text, self.viewport.draft_columns);
         let distance = direction * viewport as isize;
         self.viewport.draft_offset = self
@@ -183,14 +204,22 @@ impl Setup {
             .min(lines.len().saturating_sub(viewport));
         self.draft.move_page(&lines, distance);
         self.draft_scrolled = false;
+        self.select(Control::Draft);
     }
 
     pub fn select(&mut self, control: Control) {
         self.focus = control;
         self.viewport.scroll_to = Some(control);
+        self.viewport.manually_scrolled = false;
+        if self.viewport.reveal_expansion != Some(control) {
+            self.viewport.reveal_expansion = None;
+        }
     }
 
     pub fn tab(&mut self, back: bool) {
+        if self.writing_return_focus.take().is_some() {
+            self.select(Control::Draft);
+        }
         let len = self.controls.len();
         if len == 0 {
             return;
@@ -208,6 +237,26 @@ impl Setup {
         self.select(self.controls[next]);
     }
 
+    pub fn toggle_writing_mode(&mut self) {
+        if !self.exit_writing_mode() {
+            self.writing_return_focus = Some(self.focus);
+            self.draft_scrolled = false;
+            self.select(Control::Draft);
+        }
+    }
+
+    pub fn writing_mode(&self) -> bool {
+        self.writing_return_focus.is_some()
+    }
+
+    pub fn exit_writing_mode(&mut self) -> bool {
+        let Some(focus) = self.writing_return_focus.take() else {
+            return false;
+        };
+        self.select(focus);
+        true
+    }
+
     fn hit(&self, x: usize, y: usize) -> Option<Control> {
         self.hits
             .iter()
@@ -215,7 +264,7 @@ impl Setup {
             .find_map(|(control, row, span)| (*row == y && span.contains(&x)).then_some(*control))
     }
 
-    pub fn pointer(&mut self, kind: MouseEventKind, x: usize, y: usize, width: usize) -> bool {
+    pub fn pointer(&mut self, kind: MouseEventKind, x: usize, y: usize, _width: usize) -> bool {
         let down = kind == MouseEventKind::Down(MouseButton::Left);
         let control = if down {
             let Some(control) = self.hit(x, y) else {
@@ -227,18 +276,21 @@ impl Setup {
         };
         let target = match control {
             Control::Draft => {
-                let left = setup_layout::sheet_left(width) + 2;
-                let first_row = self.viewport.draft_top + 1;
-                let row = (y + self.viewport.offset).saturating_sub(first_row)
+                let row = (y + self.viewport.draft_outer_offset)
+                    .saturating_sub(self.viewport.draft_top)
                     + self.viewport.draft_offset;
-                self.draft
-                    .visual_target(self.viewport.draft_columns, row, x.saturating_sub(left))
+                self.draft.visual_target(
+                    self.viewport.draft_columns,
+                    row,
+                    x.saturating_sub(self.viewport.draft_left),
+                )
             }
             _ => return false,
         };
         if down {
             self.focus = control;
             self.viewport.scroll_to = None;
+            self.viewport.manually_scrolled = false;
         }
         match control {
             Control::Draft => {
@@ -274,10 +326,14 @@ impl Setup {
     }
 
     pub fn toggle(&mut self, control: Control) {
-        match control {
-            Control::Writers => self.writers_open = !self.writers_open,
-            Control::Providers => self.providers_open = !self.providers_open,
-            _ => {}
+        let open = match control {
+            Control::Writers => &mut self.writers_open,
+            Control::Providers => &mut self.providers_open,
+            _ => return,
+        };
+        *open = !*open;
+        if *open {
+            self.viewport.reveal_expansion = Some(control);
         }
     }
 
@@ -285,12 +341,13 @@ impl Setup {
         match self.focus {
             Control::Draft => {
                 let before = self.draft.cursor;
-                if self.draft.handle(event, true, self.viewport.draft_columns) {
+                let handled = self.draft.handle(event, true, self.viewport.draft_columns);
+                if handled {
                     self.start_problem = None;
-                    self.draft_scrolled = false;
                 }
-                if before != self.draft.cursor {
+                if handled || before != self.draft.cursor {
                     self.draft_scrolled = false;
+                    self.select(Control::Draft);
                 }
             }
             Control::Team if !matches!(event.code, KeyCode::PageDown | KeyCode::PageUp) => {
@@ -300,6 +357,12 @@ impl Setup {
                     0,
                     self.team.len().saturating_sub(1),
                 );
+                if matches!(
+                    event.code,
+                    KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+                ) {
+                    self.select(Control::Team);
+                }
             }
             _ => match event.code {
                 KeyCode::Up => self.scroll(-1),
@@ -388,122 +451,347 @@ impl Setup {
         }
     }
 
-    pub(super) fn render_fallback_press(&mut self, frame: &mut Frame) {
-        self.render(frame);
-        if let Some((_, row, columns)) = self
-            .hits
-            .iter()
-            .find(|(control, _, _)| *control == Control::PickFallback)
-        {
-            frame.press_fallback_button(*row, columns.clone());
+    pub fn render(&mut self, frame: &mut Frame, focus_progress: f32) {
+        self.hits.clear();
+        self.writer_hits.clear();
+        let writing = self.writing_mode();
+        self.viewport.desk = writing || (frame.width >= 94 && frame.height >= 18);
+        if writing {
+            self.render_writing_desk(frame);
+        } else {
+            let problems = self.problems(&self.settings());
+            if self.viewport.desk {
+                self.render_desk(frame, focus_progress, &problems);
+            } else {
+                self.render_stack(frame, focus_progress, &problems);
+            }
+        }
+        frame.setup_geometry = Some(SetupGeometry {
+            caret_underlay: if self.draft.text.is_empty() {
+                setup_layout::EDITOR_PLACEHOLDER
+            } else {
+                setup_layout::EDITOR_CURRENT_LINE
+            },
+        });
+    }
+
+    fn render_writing_desk(&mut self, frame: &mut Frame) {
+        let width = setup_layout::manuscript_width(frame.width);
+        let header = usize::from(frame.height >= 4);
+        let footer = usize::from(frame.height >= 2);
+        let margin = usize::from(frame.height >= 9);
+        let page = Area {
+            x: (frame.width - width) / 2,
+            y: header + margin,
+            width,
+            height: frame.height.saturating_sub(header + footer + margin * 2),
+        };
+        if header > 0 {
+            setup_layout::header(frame, "Writing desk");
+        }
+        let mut rows = Vec::new();
+        self.editor_rows(&mut rows, page.width, page.height);
+        self.position_draft(page.x, page.y, 0);
+        self.paint_rows(frame, &rows, page, 0, PAPER);
+        if footer > 0 {
+            let (line, column) = self.draft.cursor_position();
+            setup_layout::writing_status(
+                frame,
+                page.x,
+                page.y + page.height,
+                page.width,
+                word_count(&self.draft.text),
+                line,
+                column,
+            );
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame) {
-        self.render_layout(
+    fn render_desk(&mut self, frame: &mut Frame, focus_progress: f32, problems: &[String]) {
+        let width = frame.width.saturating_sub(6).min(138);
+        let height = (frame.height - 4).min(30);
+        let x = (frame.width - width) / 2;
+        let rail_width = (width / 3).clamp(29, 40);
+        let page = Area {
+            x,
+            y: 3,
+            width: width - rail_width - 3,
+            height,
+        };
+        let panel_x = x + page.width + 3;
+        let rail = Area {
+            x: panel_x + 2,
+            y: 6,
+            width: rail_width - 4,
+            height: height - 8,
+        };
+        setup_layout::masthead(frame, x, x + width);
+        frame.fill(panel_x, 3, rail_width, height, Style::new(LIGHT, SURFACE));
+        frame.text(
+            rail.x,
+            4,
+            "Prepare the run",
+            rail.width,
+            Style::new(LIGHT, SURFACE).bold(),
+        );
+
+        let mut page_rows = self.page_rows(page.width, page.height - 3, true);
+        let ready = problems.is_empty() && self.start_problem.is_none();
+        let mut rail_rows = self.run_rows(rail.width, false, true, problems);
+        let mut action = Vec::new();
+        setup_layout::start_button(
+            &mut action,
+            rail.width,
+            self.focus == Control::Start,
+            true,
+            ready,
+        );
+        if self.reconcile_focus(page_rows.iter().chain(&rail_rows).chain(&action)) {
+            page_rows = self.page_rows(page.width, page.height - 3, true);
+            rail_rows = self.run_rows(rail.width, false, true, problems);
+            action.clear();
+            setup_layout::start_button(
+                &mut action,
+                rail.width,
+                self.focus == Control::Start,
+                true,
+                ready,
+            );
+        }
+        self.position_viewport(&rail_rows, rail.height, (frame.width, frame.height));
+        self.position_draft(page.x, page.y + 2, 0);
+        self.paint_rows(frame, &page_rows, page, 0, PAPER);
+        self.paint_rows(frame, &rail_rows, rail, self.viewport.offset, SURFACE);
+        setup_layout::scrollbar_at(
             frame,
-            frame.height,
-            setup_layout::editor_height(frame.height),
-            false,
+            panel_x + rail_width - 1,
+            rail.y,
+            rail.height,
+            rail_rows.len(),
+            self.viewport.offset,
+            SURFACE,
+        );
+
+        let dock = Area {
+            y: page.y + page.height - 2,
+            height: 1,
+            ..rail
+        };
+        let (readiness, ink) = if ready {
+            ("Ready to run", MINT)
+        } else if self.draft.text.trim().is_empty() {
+            ("Draft needed", AMBER)
+        } else if self.team.is_empty() {
+            ("Writer team needed", AMBER)
+        } else {
+            ("Setup needs attention", AMBER)
+        };
+        frame.text(
+            dock.x,
+            dock.y - 1,
+            readiness,
+            dock.width,
+            Style::new(ink, SURFACE),
+        );
+        self.paint_rows(frame, &action, dock, 0, SURFACE);
+        if self.focus == Control::Start {
+            super::focus_rule(
+                frame,
+                dock.x,
+                dock.y + 1,
+                dock.width,
+                focus_progress,
+                SURFACE,
+                MINT,
+            );
+        } else if self.focus == Control::Draft {
+            super::focus_rule(
+                frame,
+                page.x + 2,
+                page.y + 1,
+                page.width - 4,
+                focus_progress,
+                PAPER,
+                PAPER_MUTED,
+            );
+        } else {
+            super::focus_rule(
+                frame,
+                rail.x,
+                rail.y - 1,
+                rail.width,
+                focus_progress,
+                SURFACE,
+                MINT,
+            );
+        }
+        let hints = "Tab Next  ·  Shift+Tab Back";
+        frame.text(
+            page.x,
+            page.y + page.height,
+            hints,
+            super::terminal::width(hints),
+            Style::on_canvas(MUTED),
         );
     }
 
-    pub fn initial_layout(&mut self, width: usize, height: usize) -> super::terminal::SetupMount {
-        let tiny = height < 14;
-        let editor_height = setup_layout::DEFAULT_EDITOR_HEIGHT;
-        let initial = self.layout_snapshot(width, height, height.max(14), editor_height, true);
-        let without_header =
-            tiny.then(|| self.layout_snapshot(width, height, height, editor_height, true));
-        super::terminal::SetupMount {
-            #[cfg(target_os = "linux")]
-            fallback: self.layout_snapshot(80, 25, 25, editor_height, false),
-            initial,
-            without_header,
-        }
-    }
-
-    pub fn render_with_style_height(
-        &mut self,
-        width: usize,
-        height: usize,
-        old_height: usize,
-    ) -> Frame {
-        self.layout_snapshot(
-            width,
-            height,
-            old_height,
-            setup_layout::editor_height(old_height),
-            false,
-        )
-    }
-
-    fn layout_snapshot(
-        &mut self,
-        width: usize,
-        height: usize,
-        style_height: usize,
-        editor_height: usize,
-        provisional: bool,
-    ) -> Frame {
-        let state = (self.viewport, self.reveal_problems, self.refresh_validation);
-        let controls = std::mem::take(&mut self.controls);
-        let hits = std::mem::take(&mut self.hits);
-        let writer_hits = std::mem::take(&mut self.writer_hits);
-        let mut frame = Frame::new(width, height);
-        self.render_layout(&mut frame, style_height, editor_height, provisional);
-        (self.viewport, self.reveal_problems, self.refresh_validation) = state;
-        (self.controls, self.hits, self.writer_hits) = (controls, hits, writer_hits);
-        frame
-    }
-
-    fn render_layout(
-        &mut self,
-        frame: &mut Frame,
-        style_height: usize,
-        editor_height: usize,
-        provisional: bool,
-    ) {
-        let heading = usize::from(style_height >= 14);
-        frame.fill(0, 0, frame.width, frame.height, setup_layout::CANVAS);
-        if heading == 1 {
+    fn render_stack(&mut self, frame: &mut Frame, focus_progress: f32, problems: &[String]) {
+        let heading = usize::from(frame.height >= 14);
+        let roomy = heading == 1;
+        if roomy {
             setup_layout::header(frame, "Set up a run");
         }
-        let sheet = setup_layout::sheet_width(frame.width);
-        let left = setup_layout::sheet_left(frame.width);
-        let body_height = frame.height.saturating_sub(heading);
-        let (rows, writer_refresh) =
-            self.rows(sheet, frame.width, style_height, editor_height, provisional);
-        let focused_writer_scope = matches!(
-            self.focus,
-            Control::PickFallback | Control::PriceFallback | Control::ClearFallback
-        )
-        .then(|| {
-            let first = rows.iter().position(|row| {
-                row.first()
-                    .is_some_and(|fragment| fragment.control == Some(Control::Writers))
-            })?;
-            Some(first..writer_refresh.as_ref()?.end)
-        })
-        .flatten();
+        let width = setup_layout::sheet_width(frame.width);
+        let area = Area {
+            x: setup_layout::sheet_left(frame.width),
+            y: heading,
+            width,
+            height: frame.height.saturating_sub(heading),
+        };
+        let mut rows = self.stacked_rows(width, frame.width, frame.height, problems);
+        if self.reconcile_focus(&rows) {
+            rows = self.stacked_rows(width, frame.width, frame.height, problems);
+        }
+        self.position_viewport(&rows, area.height, (frame.width, frame.height));
+        self.position_draft(
+            area.x,
+            area.y + 1 + usize::from(roomy) * 2,
+            self.viewport.offset,
+        );
+        self.paint_rows(frame, &rows, area, self.viewport.offset, BACKGROUND);
+        setup_layout::scrollbar(frame, area.y, area.height, rows.len(), self.viewport.offset);
+
+        if roomy && self.focus == Control::Draft && self.viewport.offset <= 2 && width >= 5 {
+            super::focus_rule(
+                frame,
+                area.x + 2,
+                area.y + 2 - self.viewport.offset,
+                width - 4,
+                focus_progress,
+                PAPER,
+                PAPER_MUTED,
+            );
+        }
+    }
+
+    fn reconcile_focus<'a>(&mut self, rows: impl IntoIterator<Item = &'a Vec<Fragment>>) -> bool {
         self.controls.clear();
-        for control in rows.iter().flatten().filter_map(|item| item.control) {
+        for control in rows.into_iter().flatten().filter_map(|item| item.control) {
             if !self.controls.contains(&control) {
                 self.controls.push(control);
             }
         }
-        if let Some(control) = self.viewport.scroll_to.take()
-            && let Some(start) = rows
-                .iter()
-                .position(|row| row.iter().any(|item| item.control == Some(control)))
+        if self.controls.contains(&self.focus) {
+            return false;
+        }
+        let replacement = match self.focus {
+            Control::Remove | Control::Price | Control::Test => Control::Add,
+            Control::ClearFallback | Control::PriceFallback => Control::PickFallback,
+            _ => Control::Draft,
+        };
+        let replacement = if self.controls.contains(&replacement) {
+            replacement
+        } else {
+            Control::Draft
+        };
+        self.select(replacement);
+        true
+    }
+
+    fn position_draft(&mut self, x: usize, y: usize, outer_offset: usize) {
+        self.viewport.draft_left += x;
+        self.viewport.draft_top = y;
+        self.viewport.draft_outer_offset = outer_offset;
+    }
+
+    fn paint_rows(
+        &mut self,
+        frame: &mut Frame,
+        rows: &Rows,
+        area: Area,
+        offset: usize,
+        backdrop: Color,
+    ) {
+        for (index, row) in rows.iter().skip(offset).take(area.height).enumerate() {
+            let y = area.y + index;
+            for item in row {
+                let x = area.x + item.x;
+                let focused_button = item.control == Some(self.focus)
+                    && matches!(
+                        self.focus,
+                        Control::Add
+                            | Control::Price
+                            | Control::Remove
+                            | Control::Test
+                            | Control::PickFallback
+                            | Control::PriceFallback
+                            | Control::ClearFallback
+                            | Control::Providers
+                    );
+                let style = if focused_button {
+                    Style::new(BACKGROUND, MINT).bold()
+                } else if item.style.bg == BACKGROUND && backdrop == SURFACE {
+                    Style {
+                        bg: backdrop,
+                        ..item.style
+                    }
+                } else {
+                    item.style
+                };
+                if style.bg != BACKGROUND {
+                    frame.fill(x, y, item.max, 1, style);
+                }
+                frame.text(x, y, &item.text, item.max, style);
+                if style == setup_layout::EDITOR_CARET {
+                    frame.cursor_to(x, y);
+                }
+                if let Some(control) = item.control {
+                    self.hits.push((control, y, x..x + item.max));
+                }
+                if let Some(index) = item.writer_row {
+                    self.writer_hits.push((y, index));
+                }
+            }
+        }
+    }
+
+    fn position_viewport(&mut self, rows: &Rows, body_height: usize, size: (usize, usize)) {
+        self.viewport.body_height = body_height;
+        let resized = self.viewport.size != size;
+        self.viewport.size = size;
+        let focus = self
+            .viewport
+            .scroll_to
+            .take()
+            .or_else(|| (resized && !self.viewport.manually_scrolled).then_some(self.focus));
+        if let Some(control) = focus {
+            let active_row = match control {
+                Control::Draft => rows.iter().position(|row| {
+                    row.iter()
+                        .any(|item| item.style == setup_layout::EDITOR_CARET)
+                }),
+                Control::Team => rows.iter().position(|row| {
+                    row.iter()
+                        .any(|item| item.writer_row == Some(self.team_row))
+                }),
+                _ => None,
+            };
+            if let Some(row) = active_row.or_else(|| control_row(rows, control)) {
+                self.viewport.offset =
+                    super::reveal(self.viewport.offset, row..row + 1, body_height);
+            }
+        }
+        if let Some(control) = self.viewport.reveal_expansion.take()
+            && let Some(start) = control_row(rows, control)
         {
-            self.viewport.offset =
-                super::reveal(self.viewport.offset, start..start + 1, body_height);
+            let end = (start + 6.min(body_height)).min(rows.len());
+            self.viewport.offset = super::reveal(self.viewport.offset, start..end, body_height);
         }
         if std::mem::take(&mut self.reveal_problems) {
-            let problem_row =
+            let is_problem =
                 |row: &Vec<Fragment>| row.iter().any(|item| item.style == PROBLEM_INK.bold());
-            if let Some(start) = rows.iter().position(problem_row) {
-                let end = rows.iter().rposition(problem_row).unwrap_or(start) + 1;
+            if let Some(start) = rows.iter().position(is_problem) {
+                let end = rows.iter().rposition(is_problem).unwrap_or(start) + 1;
                 let visible_end = end.min(start + body_height);
                 self.viewport.offset =
                     super::reveal(self.viewport.offset, start..visible_end, body_height);
@@ -513,216 +801,89 @@ impl Setup {
             .viewport
             .offset
             .min(rows.len().saturating_sub(body_height));
-        self.hits.clear();
-        self.writer_hits.clear();
-        for (index, row) in rows
-            .iter()
-            .skip(self.viewport.offset)
-            .take(body_height)
-            .enumerate()
-        {
-            let y = index + heading;
-            let writer_focus = focused_writer_scope
-                .as_ref()
-                .filter(|scope| scope.contains(&(index + self.viewport.offset)));
-            if writer_focus.is_some() {
-                frame.fill(
-                    left,
-                    y,
-                    sheet,
-                    1,
-                    Style::new(crossterm::style::Color::Reset, FOCUSED_WRITER_SURFACE),
-                );
-            }
-            self.mark_setup_widgets(frame, row, left, sheet, y);
-            for item in row {
-                let column = left + item.x;
-                if item.max == 0 && item.text.is_empty() && item.style == PROBLEM_INK {
-                    frame.empty_segment(column, y, item.style);
-                    continue;
-                }
-                let focused = item.control == Some(self.focus)
-                    && matches!(
-                        self.focus,
-                        Control::Add
-                            | Control::Price
-                            | Control::Remove
-                            | Control::Test
-                            | Control::Providers
-                    );
-                let style = if focused {
-                    Style {
-                        bg: FOCUS,
-                        ..item.style
-                    }
-                } else if writer_focus.is_some()
-                    && (item.style.bg == BACKGROUND
-                        || row
-                            .first()
-                            .is_some_and(|f| f.control == Some(Control::Writers)))
-                {
-                    Style {
-                        bg: FOCUSED_WRITER_SURFACE,
-                        ..item.style
-                    }
-                } else {
-                    item.style
-                };
-                if item.style.bg != BACKGROUND || focused {
-                    frame.fill(column, y, item.max, 1, style);
-                }
-                frame.text(column, y, &item.text, item.max, style);
-                if style == setup_layout::EDITOR_CARET {
-                    frame.cursor_to(column, y);
-                }
-                if let Some(control) = item.control {
-                    self.hits.push((control, y, column..column + item.max));
-                }
-                if let Some(index) = item.writer_row {
-                    self.writer_hits.push((y, index));
-                }
-            }
-            if let Some(scope) = writer_focus {
-                frame.segments(y, [left + 1, left + sheet.saturating_sub(1)]);
-                if index + self.viewport.offset > scope.start + 1 {
-                    let content = left + 4.min(sheet.saturating_sub(1) / 2);
-                    frame.segment(content, y);
-                    frame.widget_edges(y, content, left + sheet.saturating_sub(1));
-                }
-            }
-            frame.segments(y, [left.saturating_sub(1), left + sheet + 1]);
-            if self.viewport.offset + index + 1 < rows.len() {
-                frame.segments(y, [left, left + sheet]);
-            }
-            for item in row.iter().filter(|fragment| fragment.max > 0) {
-                frame.segments(y, [left + item.x, left + item.x + item.max]);
-                if writer_focus.is_some() && item.style.bg == BACKGROUND && !item.text.is_empty() {
-                    frame.segment(left + item.x + width(&item.text).min(item.max), y);
-                }
-                if item.control == Some(Control::Draft) && item.style == setup_layout::EDITOR_MARGIN
-                {
-                    frame.segment(left + sheet.saturating_sub(2), y);
-                }
-            }
-        }
-        setup_layout::scrollbar(
-            frame,
-            heading,
-            body_height,
-            rows.len(),
-            self.viewport.offset,
-        );
-        let has_scrollbar = rows.len() > body_height;
-        if has_scrollbar {
-            for y in heading..frame.height {
-                frame.widget_boundary(frame.width.saturating_sub(1), y);
-            }
-        }
-        let editor_top = heading
-            + rows
-                .iter()
-                .position(|row| row.iter().any(|item| item.control == Some(Control::Draft)))
-                .unwrap_or(1);
-        self.viewport.draft_top = editor_top;
-        let editor_end = editor_top + editor_height;
-        let visible_row = |row: usize| row.saturating_sub(self.viewport.offset).max(heading);
-        let relabeled_regions =
-            if frame.width >= 32 && editor_height == setup_layout::DEFAULT_EDITOR_HEIGHT {
-                setup_layout::startup_relabels(&rows, left, sheet, frame.width, frame.height)
-            } else {
-                Vec::new()
-            };
-        frame.setup_geometry = Some(SetupGeometry {
-            top: heading,
-            occupied_rows: rows.len(),
-            default_editor_rows: rows.len() - editor_height + setup_layout::DEFAULT_EDITOR_HEIGHT,
-            relabeled_regions,
-            sheet: left.min(frame.width)..(left + sheet).min(frame.width),
-            editor: visible_row(editor_top)..visible_row(editor_end),
-            outer_scrollbar: has_scrollbar,
-            editor_border: (setup_layout::ACCENT, setup_layout::INACTIVE),
-            caret_underlay: if self.draft.text.is_empty() {
-                setup_layout::EDITOR_PLACEHOLDER
-            } else {
-                setup_layout::EDITOR_CURRENT_LINE
-            },
-            validation_update: std::mem::take(&mut self.refresh_validation),
-            caret_at_line_end: !self.draft.text.is_empty()
-                && self
-                    .draft
-                    .text
-                    .as_bytes()
-                    .get(self.draft.cursor)
-                    .is_none_or(|&byte| byte == b'\n'),
-            draft: self.draft.text.clone(),
-            count: visible_row(editor_end),
-            price_refresh: writer_refresh
-                .map(|rows| {
-                    let region = |range: Range<usize>, indent: usize| {
-                        super::terminal::DamageRegion::new(
-                            left + indent
-                                ..(left + sheet - usize::from(indent > 0)).min(frame.width),
-                            visible_row(heading + range.start)
-                                ..visible_row(heading + range.end).min(frame.height),
-                        )
-                    };
-                    vec![
-                        region(rows.team, 4.min(sheet.saturating_sub(1) / 2)),
-                        region(rows.fallback, 4.min(sheet.saturating_sub(1) / 2)),
-                    ]
-                })
-                .unwrap_or_default(),
-        });
     }
 
-    fn mark_setup_widgets(
-        &self,
-        frame: &mut Frame,
-        row: &[Fragment],
-        left: usize,
-        sheet: usize,
-        y: usize,
-    ) {
-        frame.widget_edges(y, left.saturating_sub(1), left + sheet + 1);
-        if row.is_empty() {
-            return;
-        }
-        frame.widget_edges(y, left, left + sheet);
-        if row
-            .first()
-            .is_some_and(|fragment| matches!(fragment.control, Some(Control::Writers)))
-        {
-            frame.widget_boundary(left + 1, y);
-            if let Some(label) = row.iter().find(|item| item.x == 2 && !item.text.is_empty()) {
-                frame.widget_boundary(left + (3 + label.max).min(sheet.saturating_sub(1)), y);
-            }
-        }
-    }
-
-    fn rows(
+    fn stacked_rows(
         &mut self,
         sheet: usize,
         screen_width: usize,
         screen_height: usize,
-        editor_height: usize,
-        provisional: bool,
-    ) -> (Rows, Option<WriterRefresh>) {
+        problems: &[String],
+    ) -> Rows {
+        let roomy = screen_height >= 14;
+        let visible = screen_height
+            .saturating_sub(if roomy { 9 } else { 6 })
+            .clamp(1, 18);
         let mut rows = Vec::new();
-        line(&mut rows, "Text to edit", sheet, NORMAL.bold(), None);
-        self.editor_rows(&mut rows, sheet, editor_height);
+        if roomy {
+            rows.push(Vec::new());
+        }
+        rows.extend(self.page_rows(sheet, visible, roomy));
+        let header_has_help = roomy && setup_layout::header_help_fits(screen_width);
+        let navigation = if header_has_help {
+            [
+                "Tab Next  ·  Shift+Tab Back  ·  F2 Actions  ·  F8 Writing desk",
+                "Tab Next  ·  F2 Actions  ·  F8 Writing desk",
+                "Tab Next  F2 Actions  F8 Write",
+                "F2 Menu  F8 Write",
+                "F2  F8",
+            ]
+        } else {
+            [
+                "Tab Next  ·  F1 Help  ·  F2 Actions  ·  F8 Writing desk",
+                "Tab Next  ·  F1 Help  ·  F2 Actions  ·  F8 Write",
+                "Tab Next  F1 Help  F2 Menu  F8 Write",
+                "Tab Next  F2 Menu  F8 Write",
+                "F2  F8",
+            ]
+        };
+        let navigation = navigation
+            .into_iter()
+            .find(|hint| width(hint) <= sheet)
+            .unwrap_or("F2");
+        line(&mut rows, navigation, sheet, Style::on_canvas(MUTED), None);
+        if roomy {
+            rows.push(Vec::new());
+        }
+        rows.extend(self.run_rows(sheet, true, false, problems));
+        rows
+    }
+
+    fn page_rows(&mut self, sheet: usize, visible: usize, rule: bool) -> Rows {
+        let label = Style::new(INK, PAPER).bold();
+        let mut rows = vec![paper_row(sheet, "Text to edit", label, "Ctrl+O Open file")];
+        if rule {
+            let columns = sheet.saturating_sub(4);
+            rows.push(vec![
+                Fragment::new("", 0, sheet, PAPER_STYLE, None),
+                Fragment::new(
+                    "─".repeat(columns),
+                    2,
+                    columns,
+                    Style::new(PAPER_RULE, PAPER),
+                    None,
+                ),
+            ]);
+        }
+        self.editor_rows(&mut rows, sheet, visible);
         let words = word_count(&self.draft.text);
-        line(
-            &mut rows,
-            format!(
-                "{} {}",
-                crate::math::thousands(words),
-                if words == 1 { "word" } else { "words" }
-            ),
-            sheet,
-            NORMAL,
-            None,
+        let count = format!(
+            "{} {}",
+            crate::math::thousands(words),
+            if words == 1 { "word" } else { "words" }
         );
-        rows.push(Vec::new());
+        rows.push(paper_row(sheet, &count, PAPER_NOTE, ""));
+        rows
+    }
+
+    fn run_rows(
+        &mut self,
+        sheet: usize,
+        include_start: bool,
+        desk: bool,
+        problems: &[String],
+    ) -> Rows {
+        let mut rows = Vec::new();
         let team_label = match self.team.len() {
             0 => "Create writer team".to_owned(),
             1 => "Writer team (1 writer)".to_owned(),
@@ -733,134 +894,204 @@ impl Setup {
             sheet,
             self.writers_open,
             &team_label,
+            if self.team.is_empty() { "Required" } else { "" },
             Control::Writers,
             self.focus == Control::Writers,
         );
-        let writer_refresh = self
-            .writers_open
-            .then(|| self.writer_rows(&mut rows, sheet));
-        rows.push(Vec::new());
-        let button_height = if provisional {
-            screen_height.max(14)
-        } else {
-            screen_height
-        };
-        setup_layout::start_button(
-            &mut rows,
-            sheet,
-            screen_width,
-            button_height,
-            self.focus == Control::Start,
-        );
-
-        let mut problems = self.start_problem.iter().cloned().collect::<Vec<_>>();
-        if self.problems_open {
-            problems.extend(self.problems(&self.settings()));
+        if self.writers_open {
+            self.writer_rows(&mut rows, sheet);
+        } else if desk {
+            rows.push(Vec::new());
+            if self.team.is_empty() {
+                wrapped(
+                    &mut rows,
+                    "Add at least one writer.",
+                    sheet,
+                    Style::on_canvas(AMBER),
+                    None,
+                );
+                wrapped(
+                    &mut rows,
+                    "Ctrl+N Add writer",
+                    sheet,
+                    Style::on_canvas(MUTED),
+                    None,
+                );
+            } else {
+                let names = providers::writer_names(self.team.iter().map(Member::spec));
+                for member in self.team.iter().take(3) {
+                    let spec = member.spec();
+                    let name = super::picker::ellipsis(&names[&spec], sheet.saturating_sub(2));
+                    line(
+                        &mut rows,
+                        format!("· {name}"),
+                        sheet,
+                        Style::on_canvas(MUTED),
+                        None,
+                    );
+                }
+            }
+            line(
+                &mut rows,
+                "─".repeat(sheet),
+                sheet,
+                Style::on_canvas(RULE),
+                None,
+            );
+            line(&mut rows, "Judge · OpenRouter", sheet, NORMAL.bold(), None);
+            let judge_key = providers::provider(providers::OPENROUTER)
+                .and_then(|provider| provider.key())
+                .is_some();
+            let (label, ink) = if judge_key {
+                ("API key found", MUTED)
+            } else {
+                ("API key needed", AMBER)
+            };
+            line(&mut rows, label, sheet, Style::on_canvas(ink), None);
         }
-        if !problems.is_empty() {
+        if include_start {
+            let ready = problems.is_empty() && self.start_problem.is_none();
+            setup_layout::start_button(
+                &mut rows,
+                sheet,
+                self.focus == Control::Start,
+                false,
+                ready,
+            );
+        }
+
+        let visible_problems = if self.problems_open { problems } else { &[] };
+        if self.start_problem.is_some() || !visible_problems.is_empty() {
             let warning = PROBLEM_INK.bold();
-            let padding = || vec![Fragment::new("", 0, sheet, setup_layout::CANVAS, None)];
-            rows.push(padding());
+            rows.push(Vec::new());
             wrapped(&mut rows, "Run did not start", sheet, warning, None);
-            line(&mut rows, "", 0, PROBLEM_INK, None);
-            for problem in problems {
+            for problem in self.start_problem.iter().chain(visible_problems) {
                 wrapped(&mut rows, &format!("• {problem}"), sheet, warning, None);
             }
-            rows.push(padding());
+            rows.push(Vec::new());
         }
 
-        (rows, writer_refresh)
+        rows
     }
 
-    fn editor_rows(&mut self, rows: &mut Rows, sheet: usize, editor_height: usize) {
-        if sheet < 2 {
-            rows.extend(std::iter::repeat_with(Vec::new).take(editor_height));
+    fn editor_rows(&mut self, rows: &mut Rows, sheet: usize, visible: usize) {
+        if visible == 0 {
+            self.viewport.draft_visible = 0;
             return;
         }
-        let viewport = editor_height.saturating_sub(2);
-        let mut inner = sheet.saturating_sub(4);
-        self.viewport.draft_columns = inner.saturating_sub(1).max(1);
-        let mut content_rows = layout(&self.draft.text, self.viewport.draft_columns);
-        let has_scrollbar = inner >= 3 && content_rows.len() > viewport;
-        if has_scrollbar {
-            inner -= 2;
-            self.viewport.draft_columns = inner.saturating_sub(1).max(1);
-            content_rows = layout(&self.draft.text, self.viewport.draft_columns);
-        }
-        let focused = self.focus == Control::Draft;
-        let border = setup_layout::editor_border(focused, SURFACE);
-        let side = setup_layout::editor_border(focused, BACKGROUND);
-        let control = Some(Control::Draft);
-        let edge = |glyph: &str| {
-            vec![
-                Fragment::new("▊", 0, 1, side.reverse(), control),
-                Fragment::new(glyph.repeat(sheet - 2), 1, sheet - 2, border, control),
-                Fragment::new("▎", sheet - 1, 1, side, control),
-            ]
+        let logical_lines = 1 + self
+            .draft
+            .text
+            .bytes()
+            .filter(|&byte| byte == b'\n')
+            .count();
+        let folio_width = if sheet >= 24 {
+            (logical_lines.ilog10() as usize + 2).max(4)
+        } else {
+            0
         };
-        rows.push(edge("▔"));
-
+        let inset = (folio_width + 2).min(sheet.saturating_sub(1));
+        self.viewport.draft_left = inset;
+        self.viewport.draft_visible = visible;
+        let inner = sheet.saturating_sub(inset + 2).max(1);
+        let columns = inner.saturating_sub(1).max(1);
+        let content_rows = layout(&self.draft.text, columns);
+        if self.draft_scrolled && self.viewport.draft_columns != columns {
+            let previous = layout(&self.draft.text, self.viewport.draft_columns);
+            if let Some(anchor) = previous.get(self.viewport.draft_offset) {
+                self.viewport.draft_offset =
+                    locate(&self.draft.text, &content_rows, anchor.start).0;
+            }
+        }
+        self.viewport.draft_columns = columns;
+        let focused = self.focus == Control::Draft;
         let placeholder = self.draft.text.is_empty();
-        let placeholder_rows =
-            placeholder.then(|| setup_layout::text_lines("Type or paste your text here.", inner));
+        let placeholder_rows = placeholder.then(|| {
+            let full = "Type or paste your text here.";
+            let text = if inner >= width(full) {
+                full
+            } else {
+                "Type or paste text"
+            };
+            wrap(text, inner)
+        });
         let (cursor_row, cursor_column) = if placeholder {
             (0, 0)
         } else {
             locate(&self.draft.text, &content_rows, self.draft.cursor)
         };
-        let visible = viewport;
+        let last_offset = content_rows.len().saturating_sub(visible);
         self.viewport.draft_offset = if placeholder {
             0
         } else if self.draft_scrolled {
-            self.viewport
-                .draft_offset
-                .min(content_rows.len().saturating_sub(visible))
+            self.viewport.draft_offset.min(last_offset)
         } else {
             super::reveal(
                 self.viewport.draft_offset,
                 cursor_row..cursor_row + 1,
                 visible,
             )
+            .min(last_offset)
         };
-        let Range {
-            start: line_start,
-            end: line_end,
-        } = self.draft.logical_line();
         let selection = self.draft.selection();
-        let mut scrollbar = has_scrollbar.then(|| {
-            setup_layout::scrollbar_cells(
-                visible,
-                content_rows.len(),
-                self.viewport.draft_offset,
-                SURFACE,
-            )
-        });
-        for number in self.viewport.draft_offset..self.viewport.draft_offset + visible {
-            let mut row = vec![
-                Fragment::new("▊", 0, 1, side.reverse(), control),
-                Fragment::new("", 1, sheet - 2, setup_layout::EDITOR_MARGIN, control),
-                Fragment::new("▎", sheet - 1, 1, side, control),
-            ];
+        let offset = self.viewport.draft_offset;
+        let scrollbar = (sheet >= 8 && content_rows.len() > visible)
+            .then(|| ScrollThumb::new(visible, content_rows.len(), offset));
+        let text = &self.draft.text;
+        let mut line_number = 1 + text[..content_rows[offset].start]
+            .bytes()
+            .filter(|&byte| byte == b'\n')
+            .count();
+        for number in offset..offset + visible {
+            let mut row = vec![Fragment::new(
+                "",
+                0,
+                sheet,
+                PAPER_STYLE,
+                Some(Control::Draft),
+            )];
+            if folio_width > 0
+                && let Some(range) = content_rows.get(number)
+            {
+                let starts_line = range.start == 0 || text.as_bytes()[range.start - 1] == b'\n';
+                if starts_line {
+                    let label = format!("{line_number:>folio_width$}");
+                    row.push(Fragment::new(label, 0, folio_width, PAPER_NOTE, None));
+                }
+                if text.as_bytes().get(range.end) == Some(&b'\n') {
+                    line_number += 1;
+                }
+            }
             if let Some(placeholder_rows) = &placeholder_rows {
-                if let Some(&text) = placeholder_rows.get(number) {
+                if let Some(text) = placeholder_rows.get(number) {
                     row.push(Fragment::new(
                         text,
-                        2,
+                        inset,
                         width(text).min(inner),
                         setup_layout::EDITOR_PLACEHOLDER,
                         None,
                     ));
                     if focused && number == 0 && inner > 0 {
-                        row.push(Fragment::new("T", 2, 1, setup_layout::EDITOR_CARET, None));
+                        row.push(Fragment::new(
+                            "T",
+                            inset,
+                            1,
+                            setup_layout::EDITOR_CARET,
+                            None,
+                        ));
                     }
                 } else {
-                    row.push(Fragment::new("", 2, inner, setup_layout::EDITOR_TEXT, None));
+                    row.push(Fragment::new(
+                        "",
+                        inset,
+                        inner,
+                        setup_layout::EDITOR_TEXT,
+                        None,
+                    ));
                 }
             } else {
                 let content = content_rows.get(number);
-                let cursor_line =
-                    content.is_some_and(|range| (line_start..=line_end).contains(&range.start));
-                let style = if cursor_line {
+                let style = if focused && number == cursor_row {
                     setup_layout::EDITOR_CURRENT_LINE
                 } else {
                     setup_layout::EDITOR_TEXT
@@ -875,11 +1106,11 @@ impl Setup {
                         .is_none_or(|&byte| byte == b'\n');
                     (width(text) + usize::from(logical_end)).min(inner)
                 });
-                row.push(Fragment::new(text, 2, text_width, style, None));
+                row.push(Fragment::new(text, inset, text_width, style, None));
                 if text_width < inner {
                     row.push(Fragment::new(
                         "",
-                        2 + text_width,
+                        inset + text_width,
                         inner - text_width,
                         style,
                         None,
@@ -893,7 +1124,7 @@ impl Setup {
                         let selected = &self.draft.text[start..end];
                         row.push(Fragment::new(
                             selected,
-                            2 + column,
+                            inset + column,
                             width(selected).min(inner.saturating_sub(column)),
                             setup_layout::EDITOR_SELECTION,
                             None,
@@ -902,56 +1133,151 @@ impl Setup {
                 }
                 if focused && number == cursor_row && cursor_column < inner {
                     let glyph = self.draft.text[self.draft.cursor..]
-                        .chars()
+                        .graphemes(true)
                         .next()
-                        .filter(|&c| c != '\n')
-                        .unwrap_or(' ');
-                    let glyph = glyph.to_string();
+                        .filter(|&g| !g.ends_with('\n'))
+                        .unwrap_or(" ");
                     row.push(Fragment::new(
-                        &glyph,
-                        2 + cursor_column,
-                        width(&glyph).max(1).min(inner - cursor_column),
+                        glyph,
+                        inset + cursor_column,
+                        width(glyph).max(1).min(inner - cursor_column),
                         setup_layout::EDITOR_CARET,
                         None,
                     ));
                 }
             }
-            if let Some((glyph, style)) = scrollbar.as_mut().and_then(Iterator::next) {
-                row.push(Fragment::new(
-                    glyph.to_string().repeat(2),
-                    2 + inner,
-                    2,
-                    style,
-                    None,
-                ));
+            if let Some(scrollbar) = &scrollbar {
+                let (glyph, style) = match scrollbar.row(number - offset) {
+                    ScrollRow::Track => ("│", Style::new(PAPER_RULE, PAPER)),
+                    _ => ("┃", PAPER_NOTE),
+                };
+                row.push(Fragment::new(glyph, sheet - 2, 1, style, None));
             }
             rows.push(row);
         }
-        rows.push(edge("▁"));
     }
 
-    fn writer_rows(&mut self, rows: &mut Rows, w: usize) -> WriterRefresh {
+    fn writer_rows(&mut self, rows: &mut Rows, width: usize) {
         let first = rows.len();
-        let indent = 4.min(w.saturating_sub(1) / 2);
-        let w = w - indent;
+        let indent = 2.min(width.saturating_sub(1) / 2);
+        let w = width - indent;
         let mut sheet = SheetRows { rows, width: w };
         sheet.rows.push(Vec::new());
-        sheet.wrapped(
-            "Writers propose edits. The judge checks the edits.",
-            Style::on_canvas(rgb(226, 226, 226)),
-        );
-        let team_start = sheet.rows.len();
-        let n = self.team.len();
-        if n > 0 {
-            sheet.line(
-                format!(
-                    "{n} {} on the team.",
-                    if n == 1 { "writer" } else { "writers" }
-                ),
-                NORMAL,
-            );
-        }
 
+        let n = self.team.len();
+        if n == 0 {
+            let style = if self.focus == Control::Team {
+                Style::new(MINT, FOCUS)
+            } else {
+                Style::on_canvas(MUTED)
+            };
+            wrapped(
+                sheet.rows,
+                "Add at least one writer before starting a run.",
+                w,
+                style,
+                Some(Control::Team),
+            );
+        } else {
+            self.writer_table(&mut sheet);
+        }
+        sheet.rows.push(Vec::new());
+        writer_buttons(
+            sheet.rows,
+            &[
+                ("Add writer", Control::Add, true),
+                ("Set price", Control::Price, n > 0),
+                ("Remove", Control::Remove, n > 0),
+                ("Test team", Control::Test, n > 0 || self.fallback.is_some()),
+            ],
+            w,
+            if w >= 56 {
+                4
+            } else if w >= 26 {
+                2
+            } else {
+                1
+            },
+        );
+        sheet.rows.push(Vec::new());
+        if n > 0 || self.fallback.is_some() {
+            sheet.wrapped(
+                "Test team sends a sample to each writer. Providers may charge for the calls.",
+                Style::on_canvas(MUTED),
+            );
+            sheet.rows.push(Vec::new());
+        }
+        sheet.line("Fallback writer (optional)", NORMAL.bold());
+        sheet.wrapped(
+            "After two rounds without improvement, this writer can try a single sentence.",
+            Style::on_canvas(MUTED),
+        );
+        if let Some(member) = &self.fallback {
+            self.member_details(&mut sheet, member);
+        } else {
+            sheet.line("Off", NORMAL);
+        }
+        buttons(
+            sheet.rows,
+            &[
+                ("Choose writer", Control::PickFallback),
+                ("Set price", Control::PriceFallback),
+                ("Clear", Control::ClearFallback),
+            ],
+            w,
+            29,
+            self.fallback.is_some(),
+        );
+        sheet.rows.push(Vec::new());
+        sheet.line("─".repeat(w), Style::on_canvas(RULE));
+        sheet.control(
+            collapse(self.providers_open, "Providers and API keys"),
+            NORMAL,
+            Control::Providers,
+        );
+        if self.providers_open {
+            sheet.wrapped("Set each API key in your terminal. Start the app again from that terminal. Press F1 and choose Connect a provider for the steps.", NORMAL);
+            for (provider, has_key) in providers::provider_status() {
+                sheet.rows.push(Vec::new());
+                sheet.wrapped(
+                    &format!(
+                        "{} · {}",
+                        provider.label,
+                        if has_key {
+                            "API key found"
+                        } else {
+                            "API key missing"
+                        }
+                    ),
+                    NORMAL.bold(),
+                );
+                if provider.id == providers::OPENROUTER {
+                    sheet.wrapped("The judge needs an OpenRouter API key.", NORMAL);
+                }
+                if !has_key {
+                    let mut instruction = format!("Set {}.", provider.env_hint());
+                    if provider.env.len() > 1 {
+                        instruction +=
+                            &format!(" You can also set {}.", provider.env[1..].join(" or "));
+                    }
+                    sheet.wrapped(&instruction, NORMAL);
+                }
+                let billing = match provider.billing {
+                    "reported" => "The provider reports the cost of each call.",
+                    "metered" => "The provider charges for input and output tokens.",
+                    _ => "The provider uses a subscription plan.",
+                };
+                sheet.wrapped(billing, NORMAL);
+            }
+        }
+        for fragment in sheet.rows[first..].iter_mut().flatten() {
+            fragment.x += indent;
+        }
+    }
+
+    fn writer_table(&mut self, sheet: &mut SheetRows<'_>) {
+        let n = self.team.len();
+        let w = sheet.width;
         let focused = self.focus == Control::Team;
         let status_width = (w / 2).clamp(6, 12);
         let max_name = w.saturating_sub(status_width + 5).max(6);
@@ -999,6 +1325,7 @@ impl Setup {
             table_width,
             style,
             None,
+            false,
         ));
         const VISIBLE_ROWS: usize = 11;
         self.viewport.team_offset = super::reveal(
@@ -1018,7 +1345,7 @@ impl Setup {
             let selected = i == self.team_row;
             let style = super::terminal::table_row(i, self.team_row, focused);
             let state_style = if warn && !(selected && focused) {
-                Style::new(rgb(255, 215, 95), style.bg)
+                Style::new(AMBER, style.bg)
             } else {
                 style
             };
@@ -1032,119 +1359,12 @@ impl Setup {
                 table_width,
                 style,
                 Some(i),
+                selected && focused,
             ));
         }
-        for _ in n..2 {
-            line(
-                sheet.rows,
-                "",
-                table_width,
-                Style::new(LIGHT, SURFACE),
-                Some(Control::Team),
-            );
-        }
-        sheet.rows.push(Vec::new());
         if let Some(member) = self.team.get(self.team_row) {
-            self.member_details(&mut sheet, member);
-        } else {
-            sheet.line("Choose Add writer to build your team.", NORMAL);
-        }
-        sheet.rows.push(Vec::new());
-        let team_end = sheet.rows.len();
-        writer_buttons(
-            sheet.rows,
-            &[
-                ("Add writer", Control::Add, true),
-                ("Set price", Control::Price, n > 0),
-                ("Remove", Control::Remove, n > 0),
-                ("Test team", Control::Test, n > 0 || self.fallback.is_some()),
-            ],
-            w,
-            if w >= 56 {
-                4
-            } else if w >= 26 {
-                2
-            } else {
-                1
-            },
-        );
-        sheet.rows.push(Vec::new());
-        sheet.wrapped("A team test sends sample text to each writer model, including the optional fallback writer. Your provider can charge for each call.", Style::on_canvas(rgb(226, 226, 226)));
-        sheet.rows.push(Vec::new());
-        sheet.line(
-            "Fallback writer (optional)",
-            Style::on_canvas(rgb(254, 166, 43)).bold(),
-        );
-        sheet.wrapped("The app can use this writer for one-sentence edits after a unit goes two rounds without a better text.", Style::on_canvas(rgb(226, 226, 226)));
-        let fallback_start = sheet.rows.len();
-        if let Some(member) = &self.fallback {
-            self.member_details(&mut sheet, member);
-        } else {
-            sheet.line("Off", NORMAL);
-        }
-        let fallback_end = sheet.rows.len();
-        buttons(
-            sheet.rows,
-            &[
-                ("Choose writer", Control::PickFallback),
-                ("Set price", Control::PriceFallback),
-                ("Clear", Control::ClearFallback),
-            ],
-            w,
-            29,
-            self.fallback.is_some(),
-            self.focus,
-        );
-        let provider_border = Style::new(BACKGROUND, SURFACE);
-        sheet.line("▔".repeat(w), provider_border);
-        sheet.control(
-            collapse(self.providers_open, "Providers and API keys"),
-            NORMAL,
-            Control::Providers,
-        );
-        if self.providers_open {
-            sheet.wrapped("Set each API key in your terminal. Start the app again from that terminal. Press F1 and choose Connect a provider for the steps.", NORMAL);
-            for (provider, has_key) in providers::provider_status() {
-                sheet.rows.push(Vec::new());
-                sheet.wrapped(
-                    &format!(
-                        "{} · {}",
-                        provider.label,
-                        if has_key {
-                            "API key found"
-                        } else {
-                            "API key missing"
-                        }
-                    ),
-                    NORMAL.bold(),
-                );
-                if provider.id == providers::OPENROUTER {
-                    sheet.wrapped("The judge needs an OpenRouter API key.", NORMAL);
-                }
-                if !has_key {
-                    let mut instruction = format!("Set {}.", provider.env_hint());
-                    if provider.env.len() > 1 {
-                        instruction +=
-                            &format!(" You can also set {}.", provider.env[1..].join(" or "));
-                    }
-                    sheet.wrapped(&instruction, NORMAL);
-                }
-                let billing = match provider.billing {
-                    "reported" => "The provider reports the cost of each call.",
-                    "metered" => "The provider charges for input and output tokens.",
-                    _ => "The provider uses a subscription plan.",
-                };
-                sheet.wrapped(billing, NORMAL);
-            }
-        }
-        sheet.line("", Style::new(crossterm::style::Color::Reset, SURFACE));
-        for fragment in sheet.rows[first..].iter_mut().flatten() {
-            fragment.x += indent;
-        }
-        WriterRefresh {
-            team: team_start..team_end,
-            fallback: fallback_start..fallback_end,
-            end: sheet.rows.len(),
+            sheet.rows.push(Vec::new());
+            self.member_details(sheet, member);
         }
     }
 
@@ -1162,7 +1382,7 @@ impl Setup {
         }
         let (first, rest) = detail.split_once('\n').unwrap();
         sheet.wrapped(first, NORMAL.bold());
-        sheet.wrapped(rest, Style::on_canvas(rgb(196, 197, 181)));
+        sheet.wrapped(rest, Style::on_canvas(MUTED));
     }
 }
 
@@ -1202,6 +1422,26 @@ fn no_key(member: &Member) -> bool {
         .is_none()
 }
 
+fn paper_row(sheet: usize, label: &str, style: Style, hint: &str) -> Vec<Fragment> {
+    let margin = usize::from(sheet >= 7) * 2;
+    let len = width(label).min(sheet.saturating_sub(margin));
+    let mut row = vec![
+        Fragment::new("", 0, sheet, PAPER_STYLE, None),
+        Fragment::new(label, margin, len, style, None),
+    ];
+    let hint_width = width(hint);
+    if !hint.is_empty() && sheet >= margin * 2 + len + hint_width + 2 {
+        row.push(Fragment::new(
+            hint,
+            sheet - margin - hint_width,
+            hint_width,
+            PAPER_NOTE,
+            None,
+        ));
+    }
+    row
+}
+
 fn line(
     rows: &mut Rows,
     text: impl Into<String>,
@@ -1238,7 +1478,7 @@ impl SheetRows<'_> {
 }
 
 fn collapse(expanded: bool, title: &str) -> String {
-    format!("    {} {title}", if expanded { "▼" } else { "▶" })
+    format!(" {} {title}", if expanded { "▾" } else { "▸" })
 }
 
 fn writer_cells(
@@ -1246,6 +1486,7 @@ fn writer_cells(
     width_limit: usize,
     style: Style,
     index: Option<usize>,
+    selected: bool,
 ) -> Vec<Fragment> {
     let control = Some(Control::Team);
     let mut spans = Vec::new();
@@ -1255,7 +1496,9 @@ fn writer_cells(
         let text = super::picker::ellipsis(label, cell_width);
         let spaces = " ".repeat(cell_width.saturating_sub(width(&text)) + 1);
         let length = (cell_width + 2).min(width_limit.saturating_sub(x));
-        let mut fragment = Fragment::new(format!(" {text}{spaces}"), x, length, ink, control);
+        let marker = if x == 0 && selected { "›" } else { " " };
+        let mut fragment =
+            Fragment::new(format!("{marker}{text}{spaces}"), x, length, ink, control);
         fragment.writer_row = index;
         spans.push(fragment);
         x += length;
@@ -1277,14 +1520,8 @@ fn writer_buttons(rows: &mut Rows, items: &[(&str, Control, bool)], width: usize
             let x = column * available / columns + column;
             let button_width = (column + 1) * available / columns - x + column;
             let primary = control == Control::Add;
-            let fg = if !enabled {
-                rgb(113, 113, 113)
-            } else if primary {
-                rgb(255, 255, 255)
-            } else {
-                LIGHT
-            };
-            let bg = if primary { rgb(0, 83, 170) } else { SURFACE };
+            let fg = if !enabled { MUTED } else { LIGHT };
+            let bg = if primary && enabled { FOCUS } else { SURFACE };
             let label = super::picker::ellipsis(&format!(" {label} "), button_width);
             let label_width = super::terminal::width(&label);
             row.push(Fragment::new(
@@ -1313,25 +1550,14 @@ fn buttons(
     width: usize,
     horizontal_at: usize,
     has_fallback: bool,
-    focus: Control,
 ) {
     let vertical = width < horizontal_at;
     let mut x = 0;
     let mut row = Vec::new();
     for &(label, control) in items {
         let enabled = control == Control::PickFallback || has_fallback;
-        let bg = if focus == control {
-            rgb(39, 39, 39)
-        } else {
-            SURFACE
-        };
-        let fg = if enabled { LIGHT } else { rgb(121, 121, 121) };
-        let style = Style::new(fg, bg).bold();
-        let style = if focus == control {
-            style.reverse()
-        } else {
-            style
-        };
+        let fg = if enabled { LIGHT } else { MUTED };
+        let style = Style::new(fg, SURFACE);
         let label = format!(" {label} ");
         let columns = super::terminal::width(&label);
         row.push(Fragment::new(
@@ -1355,6 +1581,7 @@ fn buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyModifiers;
 
     fn writer(in_price: f64, out_price: f64) -> Member {
         Member::from_spec("groq:fixture/test-only").with_price(
@@ -1369,7 +1596,7 @@ mod tests {
         for (width, height) in [(120, 40), (80, 24), (30, 16), (24, 12)] {
             let mut setup = Setup::new(json!({"team": []}), "");
             let mut frame = Frame::new(width, height);
-            setup.render(&mut frame);
+            setup.render(&mut frame, 1.0);
             assert_eq!(
                 setup.controls,
                 [Control::Draft, Control::Writers, Control::Start]
@@ -1380,19 +1607,17 @@ mod tests {
             setup.tab(false);
             assert_eq!(setup.focus, Control::Writers);
             setup.toggle(Control::Writers);
-            setup.render(&mut frame);
+            setup.render(&mut frame, 1.0);
             assert!(setup.controls.contains(&Control::Add));
             setup.toggle(Control::Writers);
-            setup.render(&mut frame);
+            setup.render(&mut frame, 1.0);
             setup.tab(false);
             assert_eq!(setup.focus, Control::Start);
         }
     }
 
     #[test]
-    fn provisional_layout_restores_scrolled_writer_team() {
-        use crossterm::event::KeyModifiers;
-
+    fn selected_writer_stays_visible_when_moving_and_resizing() {
         let team: Vec<_> = (0..16)
             .map(|index| Member::from_spec(&format!("groq:fixture/writer-{index}")))
             .collect();
@@ -1401,16 +1626,164 @@ mod tests {
         setup.select(Control::Team);
         setup.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
         let mut frame = Frame::new(80, 60);
-        setup.render(&mut frame);
+        setup.render(&mut frame, 1.0);
         assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(5));
+        assert!(setup.writer_hits.iter().any(|&(_, index)| index == 15));
+
+        let mut narrow = Frame::new(24, 8);
+        setup.render(&mut narrow, 1.0);
+        assert!(setup.writer_hits.iter().any(|&(_, index)| index == 15));
 
         setup.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
-        setup.initial_layout(frame.width, frame.height);
-        assert_eq!(setup.viewport.team_offset, 5);
-
-        setup.render(&mut frame);
+        setup.render(&mut narrow, 1.0);
         assert_eq!(setup.viewport.team_offset, 0);
         assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(0));
+    }
+
+    #[test]
+    fn resizing_preserves_the_draft_caret_and_start_button_focus() {
+        let mut setup = Setup::new(json!({"team": []}), "");
+        setup.paste_draft(&"界 café 👩🏽‍💻\n".repeat(20));
+        setup.render(&mut Frame::new(100, 40), 1.0);
+
+        let mut compact = Frame::new(24, 8);
+        setup.render(&mut compact, 1.0);
+        let rows = setup.stacked_rows(setup_layout::sheet_width(24), 24, 8, &[]);
+        let caret_row = rows
+            .iter()
+            .position(|row| {
+                row.iter()
+                    .any(|item| item.style == setup_layout::EDITOR_CARET)
+            })
+            .unwrap();
+        let top = setup.viewport.offset;
+        assert!((top..top + 8).contains(&caret_row));
+        setup.select(Control::Start);
+        let mut compact = Frame::new(24, 8);
+        setup.render(&mut compact, 1.0);
+        assert!(
+            setup
+                .hits
+                .iter()
+                .any(|&(control, _, _)| control == Control::Start)
+        );
+    }
+
+    #[test]
+    fn writing_desk_preserves_the_logical_caret_and_resumes_setup_navigation() {
+        let mut setup = Setup::new(json!({"team": []}), "");
+        setup.paste_draft("Draft\n\n");
+        setup.paste_draft(&"wide 界 and 👩🏽‍💻 ".repeat(30));
+        setup.render(&mut Frame::new(108, 31), 1.0);
+        setup.select(Control::Writers);
+        setup.toggle_writing_mode();
+        assert_eq!(setup.focus, Control::Draft);
+        let position = setup.draft.cursor_position();
+        assert_eq!(position, (3, 391));
+        let text = setup.draft.text.clone();
+        for (width, height) in [(150, 32), (44, 12), (16, 3), (140, 32)] {
+            setup.render(&mut Frame::new(width, height), 1.0);
+            let columns = setup.viewport.draft_columns;
+            assert_eq!(setup.draft.cursor_position(), position);
+            assert!(columns <= 78);
+            assert!(
+                setup
+                    .hits
+                    .iter()
+                    .all(|&(control, _, _)| control == Control::Draft)
+            );
+            let lines = layout(&setup.draft.text, columns);
+            let caret_row = locate(&setup.draft.text, &lines, setup.draft.cursor).0;
+            let top = setup.viewport.draft_offset;
+            assert!((top..top + setup.viewport.draft_visible).contains(&caret_row));
+        }
+        assert_eq!(setup.draft.text, text);
+        assert!(setup.exit_writing_mode());
+        assert!(!setup.exit_writing_mode());
+        assert_eq!(setup.focus, Control::Writers);
+
+        setup.toggle_writing_mode();
+        setup.tab(true);
+        assert_eq!(setup.focus, Control::Start);
+        setup.toggle_writing_mode();
+        setup.tab(false);
+        assert_eq!(setup.focus, Control::Writers);
+    }
+
+    #[test]
+    fn enlarging_setup_recovers_the_entire_draft_when_it_fits() {
+        let mut setup = Setup::new(json!({"team": []}), "");
+        setup.paste_draft(&"One example paragraph fits in a wider editor. ".repeat(12));
+        setup.render(&mut Frame::new(24, 8), 1.0);
+        assert!(setup.viewport.draft_offset > 0);
+        setup.render(&mut Frame::new(100, 40), 1.0);
+        assert_eq!(setup.viewport.draft_offset, 0);
+    }
+
+    #[test]
+    fn clicking_and_dragging_selects_the_whole_visible_emoji() {
+        let emoji = "👩🏽‍💻";
+        let mut setup = Setup::new(json!({"team": []}), &format!("a{emoji}b"));
+        let width = 40;
+        setup.render(&mut Frame::new(width, 18), 1.0);
+        let x = setup.viewport.draft_left;
+        let y = setup.viewport.draft_top;
+        assert!(setup.pointer(MouseEventKind::Down(MouseButton::Left), x + 2, y, width));
+        assert_eq!(setup.draft.cursor, 1);
+        assert!(setup.pointer(MouseEventKind::Drag(MouseButton::Left), x + 3, y, width));
+        assert_eq!(setup.draft.selected_text(), Some(emoji));
+    }
+
+    #[test]
+    fn desk_pins_start_in_a_separate_rail_while_the_writer_panel_scrolls() {
+        let team: Vec<_> = (0..16)
+            .map(|index| Member::from_spec(&format!("groq:fixture/writer-{index}")))
+            .collect();
+        let mut setup = Setup::new(json!({"team": team}), "");
+        let render = |setup: &mut Setup| {
+            setup.render(&mut Frame::new(108, 24), 1.0);
+            setup
+                .hits
+                .iter()
+                .find(|hit| hit.0 == Control::Start)
+                .cloned()
+                .unwrap()
+        };
+        let start = render(&mut setup);
+        assert!(
+            setup
+                .hits
+                .iter()
+                .filter(|hit| hit.0 == Control::Draft)
+                .all(|hit| hit.2.end < start.2.start)
+        );
+        setup.paste_draft(&"A line in a long draft.\n".repeat(80));
+        setup.toggle(Control::Writers);
+        setup.select(Control::Team);
+        setup.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(render(&mut setup), start);
+        assert!(setup.writer_hits.iter().any(|&(_, index)| index == 15));
+    }
+
+    #[test]
+    fn removing_an_action_restores_focus_to_its_replacement() {
+        let member = writer(0.004, 0.044);
+        let mut setup = Setup::new(
+            json!({"team": [member.clone()], "escalate": member}),
+            "Draft",
+        );
+        setup.toggle(Control::Writers);
+        setup.select(Control::Remove);
+        setup.team.clear();
+        setup.render(&mut Frame::new(108, 24), 1.0);
+        assert_eq!(setup.focus, Control::Add);
+        assert!(setup.hits.iter().any(|hit| hit.0 == Control::Add));
+
+        setup.select(Control::ClearFallback);
+        setup.set_fallback(None);
+        setup.render(&mut Frame::new(44, 12), 1.0);
+        assert_eq!(setup.focus, Control::PickFallback);
+        assert!(setup.hits.iter().any(|hit| hit.0 == Control::PickFallback));
     }
 
     #[test]

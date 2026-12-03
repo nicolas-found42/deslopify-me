@@ -3,7 +3,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use std::ops::Range;
 use std::time::{Duration, Instant};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
+use unicode_width::UnicodeWidthStr;
 
 struct Change {
     start: usize,
@@ -54,6 +55,18 @@ impl Editor {
         self.anchor
             .filter(|&a| a != self.cursor)
             .map(|a| a.min(self.cursor)..a.max(self.cursor))
+    }
+
+    pub(super) fn cursor_position(&self) -> (usize, usize) {
+        let before = &self.text[..self.cursor];
+        let line = before.bytes().filter(|&byte| byte == b'\n').count() + 1;
+        let column = before
+            .rsplit_once('\n')
+            .map_or(before, |(_, tail)| tail)
+            .graphemes(true)
+            .count()
+            + 1;
+        (line, column)
     }
 
     pub fn pointer(&mut self, kind: MouseEventKind, target: usize) -> bool {
@@ -116,7 +129,7 @@ impl Editor {
         let mut restore_column = None;
         let range = selection.unwrap_or_else(|| {
             let line = self.logical_line();
-            restore_column = Some(self.text[line.start..self.cursor].chars().count());
+            restore_column = Some(self.text[line.start..self.cursor].graphemes(true).count());
             line.start..line.end + usize::from(line.end < self.text.len())
         });
         let cut = self.text[range.clone()].to_owned();
@@ -124,7 +137,7 @@ impl Editor {
         if let Some(column) = restore_column {
             let line = self.logical_line();
             self.cursor = self.text[line.clone()]
-                .char_indices()
+                .grapheme_indices(true)
                 .nth(column)
                 .map_or(line.end, |(offset, _)| line.start + offset);
         }
@@ -137,7 +150,6 @@ impl Editor {
         }
         let before = self.cursor;
         self.vertical_column = None;
-        self.cursor = range.start + value.len();
         let removed = self.text[range.clone()].to_owned();
         let added = value.chars().count();
         let isolated = added > 1 || value.contains('\n') || removed.contains('\n');
@@ -155,9 +167,12 @@ impl Editor {
             history.undo.push(Vec::new());
             history.inserted = 0;
         }
+        let start = range.start;
+        self.text.replace_range(range, value);
+        self.cursor = grapheme_end_at(&self.text, start + value.len());
         if let Some(group) = history.undo.last_mut() {
             group.push(Change {
-                start: range.start,
+                start,
                 old: removed,
                 new: value.to_owned(),
                 before,
@@ -172,7 +187,6 @@ impl Editor {
         history.inserted += added;
         history.last_edit = Some(now);
         history.checkpoint = isolated;
-        self.text.replace_range(range, value);
         self.anchor = None;
     }
 
@@ -218,16 +232,16 @@ impl Editor {
     }
     fn previous(&self) -> usize {
         self.text[..self.cursor]
-            .char_indices()
+            .grapheme_indices(true)
             .next_back()
             .map_or(0, |(i, _)| i)
     }
 
     fn next(&self) -> usize {
         self.text[self.cursor..]
-            .chars()
+            .graphemes(true)
             .next()
-            .map_or(self.cursor, |c| self.cursor + c.len_utf8())
+            .map_or(self.cursor, |grapheme| self.cursor + grapheme.len())
     }
 
     fn word_search_range(&self, multiline: bool) -> Range<usize> {
@@ -469,7 +483,7 @@ impl Editor {
             .is_some_and(|next| next.start == range.end)
         {
             self.text[range.clone()]
-                .char_indices()
+                .grapheme_indices(true)
                 .next_back()
                 .map_or(range.start, |(offset, _)| range.start + offset)
         } else {
@@ -482,8 +496,8 @@ impl Editor {
             return range.start;
         }
         let indent = self.text[range.clone()]
-            .char_indices()
-            .find(|(_, character)| !crate::preservation::is_space(*character))
+            .grapheme_indices(true)
+            .find(|(_, grapheme)| !grapheme.chars().all(crate::preservation::is_space))
             .map_or(range.start, |(offset, _)| range.start + offset);
         if self.cursor == range.start || self.cursor > indent {
             indent
@@ -494,8 +508,8 @@ impl Editor {
 
     fn column(&self, range: &Range<usize>, goal: usize) -> usize {
         let mut column = 0;
-        for (offset, character) in self.text[range.clone()].char_indices() {
-            let cells = UnicodeWidthChar::width(character).unwrap_or(0);
+        for (offset, grapheme) in self.text[range.clone()].grapheme_indices(true) {
+            let cells = grapheme.width();
             if column + cells > goal {
                 return range.start + offset;
             }
@@ -505,21 +519,38 @@ impl Editor {
     }
 }
 
+fn grapheme_end_at(text: &str, offset: usize) -> usize {
+    let mut cursor = GraphemeCursor::new(offset, text.len(), true);
+    if cursor
+        .is_boundary(text, 0)
+        .expect("complete grapheme context")
+    {
+        offset
+    } else {
+        cursor
+            .next_boundary(text, 0)
+            .expect("complete grapheme context")
+            .unwrap_or(text.len())
+    }
+}
+
 fn word_boundaries(text: &str, starts_only: bool) -> impl Iterator<Item = usize> + '_ {
     let mut previous = None;
-    text.char_indices().filter_map(move |(offset, character)| {
-        // Treat letters, numbers, and underscores as word characters.
-        // Rust's Alphabetic property also includes combining marks.
-        crate::regexes! { WORD = r"^[\p{L}\p{N}_]$"; }
-        let next = if character.is_ascii() {
-            character.is_ascii_alphanumeric() || character == '_'
-        } else {
-            WORD.is_match(character.encode_utf8(&mut [0; 4]))
-        };
-        let matched = previous.is_some_and(|prior| prior != next && (!starts_only || next));
-        previous = Some(next);
-        matched.then_some(offset)
-    })
+    text.grapheme_indices(true)
+        .filter_map(move |(offset, grapheme)| {
+            // Treat letters, numbers, and underscores as word characters.
+            // Rust's Alphabetic property also includes combining marks.
+            crate::regexes! { WORD = r"^[\p{L}\p{N}_]$"; }
+            let character = grapheme.chars().next()?;
+            let next = if character.is_ascii() {
+                character.is_ascii_alphanumeric() || character == '_'
+            } else {
+                WORD.is_match(character.encode_utf8(&mut [0; 4]))
+            };
+            let matched = previous.is_some_and(|prior| prior != next && (!starts_only || next));
+            previous = Some(next);
+            matched.then_some(offset)
+        })
 }
 
 pub fn first_line(text: &str) -> &str {
@@ -532,12 +563,14 @@ pub fn first_line(text: &str) -> &str {
 }
 
 pub fn input_start(editor: &Editor, width: usize) -> usize {
-    let mut start = 0;
-    for (offset, character) in editor.text[..editor.cursor].char_indices() {
-        if UnicodeWidthStr::width(&editor.text[start..editor.cursor]) < width {
+    let mut start = editor.cursor;
+    let mut cells = 0;
+    for (offset, grapheme) in editor.text[..editor.cursor].grapheme_indices(true).rev() {
+        cells += grapheme.width();
+        if cells >= width {
             break;
         }
-        start = offset + character.len_utf8();
+        start = offset;
     }
     start
 }
@@ -556,15 +589,15 @@ pub fn layout(text: &str, width: usize) -> Vec<Range<usize>> {
     let mut start = 0;
     let mut columns = 0;
     let mut word_boundary = None;
-    for (i, c) in text.char_indices() {
-        if c == '\n' {
+    for (i, grapheme) in text.grapheme_indices(true) {
+        if grapheme.ends_with('\n') {
             lines.push(start..i);
-            start = i + 1;
+            start = i + grapheme.len();
             columns = 0;
             word_boundary = None;
             continue;
         }
-        let cells = UnicodeWidthChar::width(c).unwrap_or(0);
+        let cells = grapheme.width();
         if columns + cells > width && i > start {
             let end = word_boundary.filter(|&space| space > start).unwrap_or(i);
             lines.push(start..end);
@@ -573,10 +606,63 @@ pub fn layout(text: &str, width: usize) -> Vec<Range<usize>> {
             word_boundary = None;
         }
         columns += cells;
-        if c.is_whitespace() {
-            word_boundary = Some(i + c.len_utf8());
+        if grapheme.chars().all(char::is_whitespace) {
+            word_boundary = Some(i + grapheme.len());
         }
     }
     lines.push(start..text.len());
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_and_hit_testing_share_grapheme_cells() {
+        let emoji = "👩🏽‍💻";
+        let draft = format!("a{emoji}b");
+        let word = Editor::new(draft.clone());
+        assert_eq!(layout(&draft, 4), vec![0..draft.len()]);
+        assert_eq!(
+            layout(&draft, 3),
+            vec![0..1 + emoji.len(), 1 + emoji.len()..draft.len()]
+        );
+        for column in [1, 2] {
+            assert_eq!(word.visual_target(4, 0, column), 1);
+        }
+        assert_eq!(word.visual_target(4, 0, 3), 1 + emoji.len());
+    }
+
+    #[test]
+    fn cursor_and_backspace_walk_whole_graphemes() {
+        let accent = "e\u{301}";
+        let emoji = "👩🏽‍💻";
+        let mut editor = Editor::at_end(format!("{accent}{emoji}"));
+        editor.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), true, 20);
+        assert_eq!(editor.cursor, accent.len());
+        editor.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), true, 20);
+        assert_eq!(editor.cursor, 0);
+        editor.handle(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), true, 20);
+        assert_eq!(editor.cursor, accent.len());
+        editor.handle(
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+            true,
+            20,
+        );
+        assert_eq!(editor.text, emoji);
+        assert_eq!(editor.cursor, 0);
+    }
+
+    #[test]
+    fn insertion_may_join_the_grapheme_after_the_cursor() {
+        let mut editor = Editor::new("\u{301}".to_owned());
+        editor.insert("e");
+        assert_eq!(editor.cursor, editor.text.len());
+        assert!(editor.undo(false));
+        assert_eq!(editor.text, "\u{301}");
+        assert_eq!(editor.cursor, 0);
+        assert!(editor.undo(true));
+        assert_eq!(editor.cursor, editor.text.len());
+    }
 }

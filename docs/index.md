@@ -2,7 +2,7 @@
 
 deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Writer models propose edits. TypeSafe Jev judges each one with typed questions. Code decides which edit replaces the text.
 
-![The run screen: the best text as a word diff, its 31 parameters, and the writers at work](assets/tui-run.svg)
+![The run overview with the best text, parameter checks, and live writer activity](assets/tui-run.svg)
 
 ## Start here
 

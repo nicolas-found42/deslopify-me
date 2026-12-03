@@ -16,6 +16,7 @@ static ACTION_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"'([a-z]|\[|\]
 
 pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     let read = |relative| fs::read_to_string(site.root.join(relative));
+    let app = read("rust/ui.rs")?;
     let runner = read("rust/runner.rs")?;
     let dashboard = read("rust/ui/dashboard.rs")?;
     let entry = read("rust/deslop.rs")?;
@@ -28,9 +29,14 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     for scope in [
         source_function(&entry, "pub fn run("),
         source_function(&runner, "fn preferences_path("),
-        source_function(&dashboard, "fn writer_cursor("),
+        source_function(&app, "fn reduced_motion("),
     ] {
-        environment.extend(ENV_READ.captures_iter(scope).map(|m| m[1].to_owned()));
+        environment.extend(
+            ENV_READ
+                .captures_iter(scope)
+                .map(|m| m[1].to_owned())
+                .filter(|name| name != "TERM"),
+        );
     }
     references(site, "reference/environment.md", environment, problems);
 
@@ -71,7 +77,6 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     );
     references(site, "reference/run-folder.md", artifacts, problems);
 
-    let app = read("rust/ui.rs")?;
     let picker = read("rust/ui/picker.rs")?;
     let watch = read("rust/observe/watch.rs")?;
     check_keys(site, &app, &dashboard, &picker, &watch, problems);
@@ -168,7 +173,15 @@ fn check_keys(
         for name in &heading.names {
             let implemented = match name.as_str() {
                 "0–9" => handler.contains("is_ascii_digit()"),
-                "f1" => handler.contains("KeyCode::F(1)"),
+                key if key
+                    .strip_prefix('f')
+                    .is_some_and(|number| number.parse::<u8>().is_ok()) =>
+                {
+                    handler.contains(&format!("KeyCode::F({})", &key[1..]))
+                }
+                "tab" => handler.contains("KeyCode::Tab"),
+                "shift+tab" => handler.contains("KeyCode::BackTab"),
+                "enter" => handler.contains("KeyCode::Enter"),
                 "escape" => handler.contains("KeyCode::Esc"),
                 "left" => handler.contains("KeyCode::Left"),
                 "right" => handler.contains("KeyCode::Right"),

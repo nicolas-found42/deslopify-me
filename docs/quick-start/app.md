@@ -29,9 +29,9 @@ Use the same terminal for the next command. If you open another terminal later, 
 deslop
 ```
 
-Setup opens in color, even when your shell sets `NO_COLOR`. For grayscale, launch with `TEXTUAL_COLOR_SYSTEM=monochrome deslop`. Press [**F1**](../reference/keys.md#app-help) for help.
+Setup opens in color, even when your shell sets `NO_COLOR`. For grayscale, launch with `TEXTUAL_COLOR_SYSTEM=monochrome deslop`. Press [**F1**](../reference/keys.md#app-help) for help. Press [**F8**](../reference/keys.md#setup-writing-desk) to write with the team controls out of view. Press [**F2**](../reference/keys.md#app-actions) to find an action by name.
 
-![The setup screen with a text box, a collapsed writer team creator, and the Start run button](../assets/tui-setup.svg)
+![The setup screen with the draft editor, Create writer team, and Start run](../assets/tui-setup.svg)
 
 ## Paste the text and start
 
@@ -49,7 +49,7 @@ Press [**t**](../reference/keys.md#run-read) to read the best text. Press [**v**
 
 Press [**g**](../reference/keys.md#run-sections) to see the sections and keys. Open **Parameters** to see which scores need to improve. Open **Writers at work** to see a [try](../learn/tries.md), which is one writer's attempt to edit part of your text. Press [**Esc**](../reference/keys.md#run-overview) to go back to the overview while the run continues.
 
-![The run screen during round 4](../assets/tui-run.svg)
+![The run overview with the draft on the left and parameter checks and writer activity on the right](../assets/tui-run.svg)
 
 ## Take the result
 

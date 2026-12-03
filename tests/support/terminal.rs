@@ -1,11 +1,9 @@
-use regex::bytes::Regex;
 use std::{
     fs::File,
     io::{self, Read, Write},
     mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd},
     process::{Child, Command},
-    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -15,6 +13,7 @@ pub struct Terminal {
     master: File,
     pub slave: File,
     child: Child,
+    screen: vt100::Parser,
 }
 
 impl Terminal {
@@ -59,6 +58,7 @@ impl Terminal {
                 master,
                 slave,
                 child,
+                screen: vt100::Parser::new(size.ws_row, size.ws_col, 0),
             },
             original,
         ))
@@ -68,8 +68,46 @@ impl Terminal {
         self.master.write_all(keys).unwrap();
     }
 
-    pub fn read_until(&mut self, marker: &str, strip_ansi: bool) -> Vec<u8> {
-        static ANSI: OnceLock<Regex> = OnceLock::new();
+    pub fn set_size(&mut self, columns: u16, rows: u16) {
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: columns,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // The slave is the terminal whose dimensions the child reads.
+        let result = unsafe { libc::ioctl(self.slave.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+        assert_eq!(
+            result,
+            0,
+            "resizing test PTY: {}",
+            io::Error::last_os_error()
+        );
+        self.screen.screen_mut().set_size(rows, columns);
+    }
+
+    pub fn resize(&mut self, columns: u16, rows: u16) {
+        self.set_size(columns, rows);
+        // A headless child can have a slave descriptor without a controlling tty.
+        let result = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGWINCH) };
+        assert_eq!(
+            result,
+            0,
+            "signaling test child: {}",
+            io::Error::last_os_error()
+        );
+    }
+
+    pub fn read_until(&mut self, marker: &str, on_screen: bool) -> Vec<u8> {
+        self.wait_for(marker, on_screen.then_some(true))
+    }
+
+    #[allow(dead_code)] // This helper is compiled independently by each PTY test binary.
+    pub fn read_until_absent(&mut self, marker: &str) -> Vec<u8> {
+        self.wait_for(marker, Some(false))
+    }
+
+    fn wait_for(&mut self, marker: &str, visible: Option<bool>) -> Vec<u8> {
         let deadline = Instant::now() + TIMEOUT;
         let mut captured = Vec::new();
         let mut chunk = [0; 8192];
@@ -99,16 +137,17 @@ impl Terminal {
                 break;
             }
             captured.extend_from_slice(&chunk[..count]);
-            let visible = if strip_ansi {
-                ANSI.get_or_init(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap())
-                    .replace_all(&captured, &b""[..])
+            self.screen.process(&chunk[..count]);
+            let matched = if let Some(visible) = visible {
+                // A screen assertion concerns the committed frame, including its modal layers.
+                captured.ends_with(b"\x1b[?2026l")
+                    && self.screen.screen().contents().contains(marker) == visible
             } else {
-                std::borrow::Cow::Borrowed(captured.as_slice())
+                captured
+                    .windows(marker.len())
+                    .any(|bytes| bytes == marker.as_bytes())
             };
-            if visible
-                .windows(marker.len())
-                .any(|bytes| bytes == marker.as_bytes())
-            {
+            if matched {
                 return captured;
             }
         }

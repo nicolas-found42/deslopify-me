@@ -1,19 +1,21 @@
 //! Model discovery, filter, sort, and marking across providers.
 
-use super::dialog::{Menu, render_reading};
+use super::dialog::{
+    Menu, ModalSurface, modal_border, modal_heading, reading_close_hit, render_reading,
+};
 use super::edit::{Editor, input_start};
 use super::terminal::CARET_INTERVAL;
 use super::terminal::{
-    BACKGROUND, DamageRegion, Frame, LIGHT, SURFACE, Style, centered_box, rgb, width as cells,
+    AMBER, BACKGROUND, FOCUS, Frame, INK, LIGHT, MINT, MUTED, PAPER, PAPER_MUTED, PAPER_RULE, RULE,
+    SURFACE, Style, centered_box, width as cells,
 };
 use crate::math::thousands;
 use crate::providers::{self, ModelInfo, PROVIDERS, ProviderError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
-use crossterm::style::Color;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::Instant,
 };
@@ -37,6 +39,7 @@ enum Command {
     Sort,
     UseSort(Sort),
     Filter,
+    Results,
     Mark,
     Confirm,
     Help,
@@ -85,15 +88,19 @@ pub struct Picker {
     pending: Option<Receiver<Listing>>,
     status: String,
     layer: Option<Layer>,
-    menu_revision: usize,
-    mounting: bool,
-    first_catalog: bool,
-    pointer_mount: bool,
     cursor_visible: bool,
     blink_at: Instant,
 }
 
 impl Picker {
+    pub(super) fn modal_surface(&self) -> ModalSurface {
+        match &self.layer {
+            None => ModalSurface::Picker,
+            Some(Layer::Menu(menu)) => ModalSurface::PickerMenu(menu.title()),
+            Some(Layer::Reading { title, .. }) => ModalSurface::PickerReading(title),
+        }
+    }
+
     pub fn focused_editor(&mut self) -> Option<&mut Editor> {
         (self.layer.is_none() && matches!(self.focus, Focus::Filter)).then_some(&mut self.filter)
     }
@@ -108,9 +115,15 @@ impl Picker {
             .iter()
             .position(|p| p.key().is_some())
             .unwrap_or(0);
-        let mut picker = Self {
+        let mut picker = Self::with_provider(single, on_team, first);
+        picker.select_provider(first);
+        picker
+    }
+
+    fn with_provider(single: bool, on_team: HashSet<String>, provider: usize) -> Self {
+        Self {
             single,
-            provider: first,
+            provider,
             focus: Focus::Filter,
             filter: Editor::default(),
             row: 0,
@@ -126,27 +139,18 @@ impl Picker {
             pending: None,
             status: String::new(),
             layer: None,
-            menu_revision: 0,
-            mounting: true,
-            first_catalog: true,
-            pointer_mount: false,
             cursor_visible: true,
             blink_at: Instant::now() + CARET_INTERVAL,
-        };
-        picker.select_provider(first);
-        picker
+        }
     }
 
-    pub(super) fn opened_by_pointer(&mut self) {
-        self.pointer_mount = true;
+    pub(super) fn loading(&self) -> bool {
+        self.pending.is_some()
     }
 
     fn select_provider(&mut self, index: usize) {
         if self.provider == index && !self.status.is_empty() {
             return;
-        }
-        if !self.status.is_empty() {
-            self.first_catalog = false;
         }
         self.provider = index;
         self.row = 0;
@@ -174,8 +178,8 @@ impl Picker {
     pub fn tick(&mut self) -> bool {
         let mut blinked = false;
         let now = Instant::now();
-        while self.blink_at <= now {
-            self.blink_at += CARET_INTERVAL;
+        if !super::reduced_motion() && self.blink_at <= now {
+            self.blink_at = now + CARET_INTERVAL;
             if self.focus == Focus::Filter && self.layer.is_none() {
                 self.cursor_visible = !self.cursor_visible;
                 blinked = true;
@@ -184,22 +188,27 @@ impl Picker {
                 blinked = true;
             }
         }
-        let Some(result) = self
-            .pending
-            .as_ref()
-            .and_then(|receiver| receiver.try_recv().ok())
-        else {
+        let Some(result) = self.pending.as_ref().map(Receiver::try_recv) else {
             return blinked;
         };
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return blinked;
+        }
         self.pending = None;
         match result {
-            Ok(models) => {
+            Ok(Ok(models)) => {
                 self.cache.insert(self.provider, models);
                 self.refresh();
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 self.status = format!(
                     "Cannot load models from {}. {error}",
+                    PROVIDERS[self.provider].label
+                );
+            }
+            Err(_) => {
+                self.status = format!(
+                    "Cannot load models from {}.",
                     PROVIDERS[self.provider].label
                 );
             }
@@ -251,7 +260,7 @@ impl Picker {
         } else {
             String::new()
         };
-        let marks = if self.single {
+        let marks = if self.single || self.marked.is_empty() {
             String::new()
         } else {
             format!(" · {} marked", self.marked.len())
@@ -275,7 +284,7 @@ impl Picker {
         }
         let layout = Layout::new(width, height);
         if kind == MouseEventKind::Down(MouseButton::Left)
-            && (!(layout.models_x()..layout.right()).contains(&x)
+            && (!(layout.models_x()..layout.catalog_right()).contains(&x)
                 || !(layout.filter_start()..layout.header().min(layout.footer())).contains(&y))
         {
             return false;
@@ -310,12 +319,8 @@ impl Picker {
             }
             return PickerAction::None;
         }
-        if self.layer.is_some() {
-            let panel_w = width.min(78);
-            let panel_h = height.min(30);
-            if y + 1 == (height + panel_h) / 2
-                && ((width - panel_w) / 2..(width - panel_w) / 2 + panel_w.min(9)).contains(&x)
-            {
+        if let Some(Layer::Reading { details, .. }) = &self.layer {
+            if reading_close_hit(x, y, width, height, details) {
                 self.layer = None;
             }
             return PickerAction::None;
@@ -330,24 +335,24 @@ impl Picker {
         }
         if layout.wide
             && x >= layout.content_x()
-            && x < layout.models_x()
+            && x < layout.models_x() - 3
             && y > layout.body_start()
-            && y < layout.footer().saturating_sub(1)
+            && y < layout.footer()
         {
-            let selected = self.provider_offset + (y - layout.body_start() - 1) / 2;
+            let selected = self.provider_offset + y - layout.body_start() - 1;
             if selected < PROVIDERS.len() {
                 self.focus = Focus::Providers;
                 self.select_provider(selected);
             }
         } else if y == layout.footer() {
             let mut start = layout.content_x();
-            for (label, action) in self.shortcuts(layout.screen_width) {
-                if (start..start + label.len()).contains(&x) {
+            for (label, action) in self.shortcuts(layout.content_width()) {
+                if (start..start + cells(label)).contains(&x) {
                     return self.perform(action);
                 }
-                start += label.len() + 2;
+                start += cells(label) + 2;
             }
-        } else if x >= layout.models_x() && x < layout.right() {
+        } else if x >= layout.models_x() && x < layout.catalog_right() {
             if layout.has_header() && y == layout.header() {
                 let columns = self.columns(layout);
                 let mut start = layout.models_x();
@@ -394,8 +399,12 @@ impl Picker {
                     }
                 }
                 Layer::Reading { scroll, .. } => {
-                    *scroll =
-                        super::navigate(*scroll, key.code, height.saturating_sub(2), usize::MAX);
+                    *scroll = super::navigate(
+                        *scroll,
+                        key.code,
+                        height.min(26).saturating_sub(2),
+                        usize::MAX,
+                    );
                 }
             }
             return PickerAction::None;
@@ -403,9 +412,12 @@ impl Picker {
         if key.code == KeyCode::Esc {
             return PickerAction::Close;
         }
-        if key.code == KeyCode::F(1) {
-            self.menu();
-            return PickerAction::None;
+        match key.code {
+            KeyCode::F(1) => return self.perform(Command::Menu),
+            KeyCode::F(2) => return self.perform(Command::Providers),
+            KeyCode::F(3) => return self.perform(Command::Details),
+            KeyCode::F(4) => return self.perform(Command::Sort),
+            _ => {}
         }
         if key.modifiers.contains(KeyModifiers::CONTROL)
             && key.code == KeyCode::Char('s')
@@ -416,6 +428,7 @@ impl Picker {
         let previous_row = self.row;
         let previous_provider = self.provider;
         let previous_focus = self.focus;
+        let results_visible = self.viewport.is_none_or(|layout| layout.row_count() > 0);
         if previous_focus == Focus::Filter {
             self.reset_cursor_blink();
         }
@@ -423,7 +436,8 @@ impl Picker {
             KeyCode::Tab => {
                 self.focus = match self.focus {
                     Focus::Providers => Focus::Filter,
-                    Focus::Filter => Focus::Results,
+                    Focus::Filter if results_visible => Focus::Results,
+                    Focus::Filter => Focus::Filter,
                     Focus::Results if self.viewport.is_some_and(|layout| layout.wide) => {
                         Focus::Providers
                     }
@@ -437,7 +451,8 @@ impl Picker {
                     Focus::Filter if self.viewport.is_some_and(|layout| layout.wide) => {
                         Focus::Providers
                     }
-                    Focus::Filter => Focus::Results,
+                    Focus::Filter if results_visible => Focus::Results,
+                    Focus::Filter => Focus::Filter,
                 }
             }
             _ => match self.focus {
@@ -451,7 +466,7 @@ impl Picker {
                     _ => {}
                 },
                 Focus::Filter => {
-                    if key.code == KeyCode::Enter {
+                    if key.code == KeyCode::Enter && results_visible {
                         self.focus = Focus::Results;
                     } else if self.filter.handle(key, false, usize::MAX) {
                         self.refresh();
@@ -474,10 +489,13 @@ impl Picker {
         if previous_focus != self.focus && self.focus == Focus::Filter {
             self.reset_cursor_blink();
         }
-        if previous_row != self.row {
+        if previous_row != self.row
+            || (previous_focus != self.focus && self.focus == Focus::Results)
+        {
             self.reveal_cursor();
         }
-        if previous_provider != self.provider
+        if (previous_provider != self.provider
+            || (previous_focus != self.focus && self.focus == Focus::Providers))
             && let Some(layout) = self.viewport
         {
             self.provider_offset = super::reveal(
@@ -505,11 +523,20 @@ impl Picker {
                             .provider_offset
                             .saturating_add_signed(delta)
                             .min(PROVIDERS.len().saturating_sub(layout.provider_rows()));
-                    } else if x >= layout.models_x() && y >= layout.header() {
+                    } else if (layout.models_x()..layout.catalog_right()).contains(&x)
+                        && y >= layout.header()
+                    {
+                        let rows = layout.row_count();
                         self.offset = self
                             .offset
                             .saturating_add_signed(delta)
-                            .min(self.visible.len().saturating_sub(layout.row_count()));
+                            .min(self.visible.len().saturating_sub(rows));
+                        if self.focus == Focus::Results && rows > 0 && !self.visible.is_empty() {
+                            self.row = self.row.clamp(
+                                self.offset,
+                                (self.offset + rows - 1).min(self.visible.len() - 1),
+                            );
+                        }
                     }
                 }
             }
@@ -566,7 +593,6 @@ impl Picker {
             ("Read picker help", Command::Help),
             ("Cancel", Command::Cancel),
         ]);
-        self.menu_revision += 1;
         self.layer = Some(Layer::Menu(Menu::new(
             "Model picker",
             choices
@@ -587,7 +613,7 @@ impl Picker {
                     .enumerate()
                     .map(|(i, p)| {
                         let known = p.key().is_some();
-                        colors.push(if known { GOOD } else { WARN });
+                        colors.push(if known { MINT } else { AMBER });
                         (
                             format!(
                                 "{}\n{}",
@@ -602,7 +628,6 @@ impl Picker {
                         )
                     })
                     .collect();
-                self.menu_revision += 1;
                 self.layer = Some(Layer::Menu(
                     Menu::new("Providers", options, self.provider).with_detail_colors(colors),
                 ));
@@ -637,7 +662,6 @@ impl Picker {
                         (label, Some(Command::UseSort(sort)))
                     })
                     .collect();
-                self.menu_revision += 1;
                 self.layer = Some(Layer::Menu(Menu::new("Sort models", options, selected)));
             }
             Command::UseSort(sort) => {
@@ -648,6 +672,10 @@ impl Picker {
             Command::Filter => {
                 self.focus = Focus::Filter;
                 self.reset_cursor_blink();
+            }
+            Command::Results => {
+                self.focus = Focus::Results;
+                self.reveal_cursor();
             }
             Command::Mark => {
                 if let Some(model) = self.visible.get(self.row) {
@@ -682,7 +710,7 @@ impl Picker {
                 self.layer = Some(Layer::Reading {
                     title: "Choose a writer",
                     details: format!(
-                        "Choose a provider. Enter part of a name in Find a model. Press Enter in the search field to move to the models. Use ↑ and ↓ to highlight a model. Choose Details to read its complete ID, context limit, and prices. Press Enter on the model to use it or to add the marked models.\n\n{guidance}"
+                        "Choose a provider with F2. Enter part of a name in Find a model. Tab moves between sections, and Enter in search moves to the model list. Use ↑ and ↓ to highlight a model. F3 opens its complete ID, context limit, and prices. F4 changes the sort order. Press Enter on the model to use it or to add the marked models.\n\n{guidance}"
                     ),
                     scroll: 0,
                 });
@@ -752,34 +780,44 @@ impl Picker {
     }
 
     fn shortcuts(&self, width: usize) -> Vec<(&'static str, Command)> {
-        let mut options = vec![("F1 Menu", Command::Menu), ("Details", Command::Details)];
-        if width < 35 {
-            options.push(("Esc", Command::Cancel));
+        let mut options = vec![
+            ("Esc", Command::Cancel),
+            ("F2 Providers", Command::Providers),
+        ];
+        match self.focus {
+            Focus::Results if self.visible.get(self.row).is_some() || !self.marked.is_empty() => {
+                options.push((
+                    if self.single {
+                        "Enter Use"
+                    } else {
+                        "Enter Add"
+                    },
+                    Command::Confirm,
+                ));
+                if !self.single && self.visible.get(self.row).is_some() {
+                    options.push(("Space Mark", Command::Mark));
+                }
+            }
+            Focus::Filter if self.viewport.is_some_and(|layout| layout.row_count() > 0) => {
+                options.push(("Enter Results", Command::Results));
+            }
+            _ => {}
         }
-        options.push(("Providers", Command::Providers));
-        if self.visible.get(self.row).is_some() || !self.marked.is_empty() {
-            options.push((
-                if self.single {
-                    "Enter Use"
-                } else {
-                    "Enter Add"
-                },
-                Command::Confirm,
-            ));
+        if !self.single && !self.marked.is_empty() {
+            options.push(("Ctrl+S Add marked", Command::Confirm));
         }
-        if width >= 35 {
-            options.push((
-                if width >= 56 { "Esc Cancel" } else { "Esc" },
-                Command::Cancel,
-            ));
-        }
-        options.push(("Sort", Command::Sort));
+        options.extend([
+            ("F3 Details", Command::Details),
+            ("F1 Menu", Command::Menu),
+            ("F4 Sort", Command::Sort),
+        ]);
         let mut used = 0;
         options.retain(|(label, _)| {
-            if used + label.len() > width {
+            let span = cells(label);
+            if used + span > width {
                 false
             } else {
-                used += label.len() + 2;
+                used += span + 2;
                 true
             }
         });
@@ -787,10 +825,8 @@ impl Picker {
     }
 
     fn columns(&self, layout: Layout) -> Vec<Column> {
-        let model_width = layout
-            .screen_width
-            .saturating_sub(if layout.wide { 75 } else { 9 })
-            .clamp(5, 62);
+        // Reserve the last two cells for the scrollbar, even when a list fits.
+        let available = layout.models_width().saturating_sub(2);
         let mut columns = vec![
             Column {
                 caption: "",
@@ -798,40 +834,38 @@ impl Picker {
             },
             Column {
                 caption: "Model ID",
-                width: model_width,
+                width: available.saturating_sub(5),
             },
         ];
         if layout.wide {
-            let mut extra = [
+            let extra = [
                 Column {
-                    caption: "Context tokens",
-                    width: 14,
+                    caption: "Context",
+                    width: 10,
                 },
                 Column {
-                    caption: "Input price",
+                    caption: "Input/1M",
                     width: 11,
                 },
                 Column {
-                    caption: "Output price",
-                    width: 12,
+                    caption: "Output/1M",
+                    width: 11,
                 },
             ];
-            for model in &self.visible {
-                let (input, output) = model_prices(model);
-                for (column, value) in
-                    extra
-                        .iter_mut()
-                        .zip([formatted_context(model.context), input, output])
-                {
-                    column.width = column.width.max(cells(&value));
-                }
-            }
-            columns.extend(extra);
+            let compare = if layout.side_inspector() {
+                &extra[..1]
+            } else {
+                &extra[..]
+            };
+            columns[1].width = columns[1]
+                .width
+                .saturating_sub(compare.iter().map(|c| c.width + 2).sum::<usize>());
+            columns.extend(compare.iter().cloned());
         }
         columns
     }
 
-    pub fn render(&mut self, frame: &mut Frame) {
+    pub fn render(&mut self, frame: &mut Frame, progress: f32) {
         let layout = Layout::new(frame.width, frame.height);
         if layout.width == 0 || layout.height == 0 {
             return;
@@ -839,17 +873,32 @@ impl Picker {
         if self.viewport != Some(layout) {
             self.viewport = Some(layout);
             self.reveal_cursor();
+            self.provider_offset = super::reveal(
+                self.provider_offset,
+                self.provider..self.provider + 1,
+                layout.provider_rows(),
+            )
+            .min(PROVIDERS.len().saturating_sub(layout.provider_rows()));
         }
-        if !layout.wide && matches!(self.focus, Focus::Providers) {
+        if (!layout.wide && self.focus == Focus::Providers)
+            || (layout.row_count() == 0 && self.focus == Focus::Results)
+        {
             self.focus = Focus::Filter;
+            self.reset_cursor_blink();
         }
-        frame.modal_box(&DamageRegion::rect(
-            layout.left,
-            layout.top,
-            layout.width,
-            layout.height,
-        ));
-        let surface = Style::new(Color::Reset, SURFACE);
+        if let Some(layer) = &mut self.layer {
+            match layer {
+                Layer::Menu(menu) => menu.render(frame, progress),
+                Layer::Reading {
+                    title,
+                    details,
+                    scroll,
+                } => render_reading(frame, title, details, scroll, progress),
+            }
+            return;
+        }
+        frame.hide_cursor();
+        let surface = Style::new(LIGHT, SURFACE);
         frame.fill(
             layout.left,
             layout.top,
@@ -858,192 +907,106 @@ impl Picker {
             surface,
         );
         if layout.border {
-            round_border(frame, layout);
+            modal_border(frame, layout.left, layout.top, layout.width, layout.height);
         }
-        for y in layout.content_y()..=layout.footer() {
-            frame.segment(layout.right(), y);
-            frame.widget_edges(y, layout.content_x(), layout.right());
-            if layout.wide && (layout.body_start()..layout.footer()).contains(&y) {
-                frame.widget_edges(y, layout.models_x() - 1, layout.models_x());
-            }
-        }
-        if layout.has_header() {
+        if layout.has_title() {
+            let heading = if self.single {
+                "Choose a fallback writer"
+            } else {
+                "Add writers"
+            };
             frame.text(
                 layout.content_x(),
                 layout.content_y(),
-                if self.single {
-                    "Choose a fallback writer"
-                } else {
-                    "Add writers"
-                },
+                heading,
                 layout.content_width(),
-                Style::new(ACCENT, SURFACE).bold(),
+                modal_heading(LIGHT, SURFACE, progress),
             );
-            let status = if layout.wide
-                && self.cache.contains_key(&self.provider)
-                && PROVIDERS[self.provider].billing != "flat"
-            {
-                format!("{} · Prices per million tokens", self.status)
-            } else {
-                self.status.clone()
-            };
-            let visible = crate::observe::wrap_terminal(&status, layout.models_width());
-            if let Some(status) = visible.first() {
-                frame.text(
-                    layout.models_x(),
-                    layout.body_start(),
-                    status,
-                    layout.models_width(),
-                    Style::new(rgb(225, 225, 225), SURFACE),
-                );
-            }
+        }
+        if layout.has_status() {
+            let status_style = Style::new(
+                if self.status.starts_with("Cannot") {
+                    AMBER
+                } else {
+                    MUTED
+                },
+                SURFACE,
+            );
+            let status = ellipsis(&self.status, layout.models_width());
+            frame.text(
+                layout.models_x(),
+                layout.body_start(),
+                &status,
+                layout.models_width(),
+                status_style,
+            );
         }
         if layout.wide {
             self.render_providers(frame, layout, self.focus == Focus::Providers);
         }
-        self.render_filter(frame, layout, self.focus == Focus::Filter);
-        self.render_results(frame, layout, true);
-        self.render_shortcuts(frame, layout, true);
-        let mount = self
-            .mounting
-            .then(|| Box::new(self.render_mount(frame, layout)));
-        self.mounting = false;
-        let selected = self
-            .visible
-            .get(self.row)
-            .map(|_| layout.rows_start() + self.row.saturating_sub(self.offset));
-        frame.picker_geometry = Some(Paint {
-            mount,
-            pointer_mount: self.pointer_mount,
-            selected: selected
-                .filter(|&y| y < layout.footer())
-                .map(|y| DamageRegion::new(layout.models_x()..layout.right(), y..y + 1)),
-            cursor_visible: self.cursor_visible,
-            blink_at: (self.focus == Focus::Filter && self.layer.is_none())
-                .then_some(self.blink_at),
-            first_catalog: self.first_catalog,
-            title: DamageRegion::new(
-                layout.content_x()..layout.right(),
-                layout.content_y()..layout.body_start(),
-            ),
-            providers: DamageRegion {
-                rows: layout.body_start()..layout.footer(),
-                columns: layout.content_x()..if layout.wide {
-                    layout.models_x() - 1
-                } else {
-                    layout.content_x()
-                },
-            },
-            filter: self.filter.text.clone(),
-            input: DamageRegion::new(
-                layout.models_x()..layout.right(),
-                layout.filter_start()..layout.header().min(layout.footer()),
-            ),
-            status: DamageRegion::new(
-                layout.models_x()..layout.right(),
-                layout.body_start()
-                    ..(layout.body_start() + usize::from(layout.has_header())).min(layout.footer()),
-            ),
-            table: DamageRegion::new(
-                layout.models_x()..layout.right(),
-                layout.header().min(layout.footer())..layout.footer(),
-            ),
-            shortcuts: DamageRegion::new(
-                layout.content_x()..layout.right(),
-                layout.footer()..layout.footer() + 1,
-            ),
-            results_focus: self.focus == Focus::Results,
-            menu: matches!(self.layer, Some(Layer::Menu(_))).then_some(self.menu_revision),
-            provider: self.provider,
-            loading: self.pending.is_some(),
-        });
-        if let Some(layer) = &mut self.layer {
-            frame.dim_for_modal();
-            match layer {
-                Layer::Menu(menu) => menu.render(frame),
-                Layer::Reading {
-                    title,
-                    details,
-                    scroll,
-                } => render_reading(frame, title, details, scroll),
-            }
+        let filter = self.focus == Focus::Filter;
+        self.render_filter(frame, layout, filter);
+        if filter && !super::reduced_motion() {
+            frame.caret_deadline = Some(self.blink_at);
         }
-    }
-
-    fn render_mount(&self, frame: &Frame, layout: Layout) -> Mount {
-        let mut loading = frame.clone();
-        if layout.wide {
-            self.render_providers(&mut loading, layout, true);
+        self.render_results(frame, layout);
+        if let Some(inspector) = layout.inspector(self.visible.len()) {
+            self.render_inspector(frame, inspector);
         }
-        self.render_filter(&mut loading, layout, false);
-        self.render_results(&mut loading, layout, false);
-        self.render_shortcuts(&mut loading, layout, false);
-        let mut unfetched = loading.clone();
-        if layout.has_header() {
-            let x = layout.models_x();
-            let y = layout.body_start();
-            let w = layout.models_width();
-            let status_style = Style::new(rgb(225, 225, 225), SURFACE);
-            unfetched.fill(x, y, w, 1, Style::new(Color::Reset, SURFACE));
-            unfetched.empty_segment(x, y, status_style);
-            loading.fill(x, y, w, 1, Style::new(Color::Reset, SURFACE));
-            loading.text(
-                x,
-                y,
-                &format!("Loading models from {}…", PROVIDERS[self.provider].label),
-                w,
-                status_style,
-            );
-        }
-        Mount { unfetched, loading }
+        self.render_shortcuts(frame, layout);
     }
 
     fn render_providers(&self, frame: &mut Frame, layout: Layout, focused: bool) {
         let x = layout.content_x();
         let y = layout.body_start();
-        let h = layout.footer().saturating_sub(y);
-        if h < 2 {
-            return;
+        let divider = layout.models_x() - 2;
+        for row in y..layout.footer() {
+            frame.text(divider, row, "│", 1, Style::new(RULE, SURFACE));
         }
-        let bg = if focused { FIELD_ACTIVE } else { SURFACE };
-        let outline = if focused { ACTIVE } else { INACTIVE };
-        let edge = Style::new(outline, SURFACE);
-        let rail = Style::new(outline, bg);
-        frame.text(x + 1, y, "▔ Providers ▔▔▔▔▔▔▔▔▔▔▔▔", 24, rail);
-        frame.text(x + 1, y + h - 1, &"▁".repeat(24), 24, rail);
-        frame.text(x + 25, y, "▎", 1, edge);
-        frame.text(x + 25, y + h - 1, "▎", 1, edge);
-        frame.segments(y, [x + 2, x + 13, x + 25]);
-        frame.segment(x + 25, y + h - 1);
-        frame.text(x, y, "▊", 1, edge.reverse());
-        frame.text(x, y + h - 1, "▊", 1, edge.reverse());
-        for iy in (y + 1)..(y + h - 1) {
-            frame.fill(x + 1, iy, 24, 1, Style::new(Color::Reset, bg));
-            frame.fill(x + 2, iy, 22, 1, Style::new(LIGHT, bg));
-            frame.text(x, iy, "▊", 1, edge.reverse());
-            frame.text(x + 25, iy, "▎", 1, edge);
-            let index = self.provider_offset + (iy - y - 1) / 2;
-            let Some(provider) = PROVIDERS.get(index) else {
-                continue;
-            };
-            let selected = index == self.provider;
-            let selection = if selected && focused {
-                Style::new(ACTIVE_TEXT, ACTIVE).bold()
+        frame.text(
+            x,
+            y,
+            "Providers",
+            20,
+            Style::new(if focused { MINT } else { MUTED }, SURFACE).bold(),
+        );
+        let w = (divider - x).saturating_sub(1);
+        for (i, provider) in PROVIDERS
+            .iter()
+            .enumerate()
+            .skip(self.provider_offset)
+            .take(layout.provider_rows())
+        {
+            let row = y + 1 + i - self.provider_offset;
+            let selected = i == self.provider;
+            let style = if selected && focused {
+                Style::new(MINT, FOCUS).bold()
             } else if selected {
-                Style::new(LIGHT, INACTIVE_SELECTION)
+                Style::new(LIGHT, BACKGROUND).bold()
             } else {
-                Style::new(LIGHT, bg)
+                Style::new(LIGHT, SURFACE)
             };
-            frame.fill(x + 2, iy, 22, 1, selection);
-            let (label, tone) = if (iy - y) % 2 == 1 {
-                (provider.label, selection.fg)
-            } else if provider.key().is_some() {
-                ("API key found", GOOD)
-            } else {
-                ("API key missing", WARN)
-            };
-            frame.text(x + 2, iy, label, 22, Style::new(tone, selection.bg).bold());
-            frame.segment(x + 2 + cells(label).min(22), iy);
+            let marker = if selected { "›" } else { " " };
+            let connected = provider.key().is_some();
+            let token = if connected { "key ✓" } else { "no key" };
+            let token_w = cells(token);
+            frame.fill(x, row, w, 1, style);
+            frame.text(x, row, marker, 1, style);
+            let label_w = w.saturating_sub(token_w + 3);
+            frame.text(
+                x + 2,
+                row,
+                &ellipsis(provider.label, label_w),
+                label_w,
+                style,
+            );
+            frame.text(
+                x + w - token_w,
+                row,
+                token,
+                token_w,
+                Style::new(if connected { MINT } else { AMBER }, style.bg),
+            );
         }
     }
 
@@ -1053,30 +1016,19 @@ impl Picker {
             return;
         }
         let x = layout.models_x();
-        let y = layout.filter_start();
-        let wide_border = layout.border && w >= 4;
-        let bg = if !wide_border {
-            BOOST
-        } else if focus {
-            FIELD_ACTIVE
-        } else {
-            SURFACE
-        };
-        let text_y = y + usize::from(wide_border);
+        let text_y = layout.filter_start();
+        let bg = if focus { FOCUS } else { BACKGROUND };
         let content_x = layout.filter_text_x();
         let content_w = layout.filter_width();
-        if wide_border {
-            let edge = if focus { ACTIVE } else { INACTIVE };
-            let outline = Style::new(edge, SURFACE);
-            for (iy, bar) in [(y, "▔"), (y + 2, "▁")] {
-                frame.text(x, iy, "▊", 1, outline.reverse());
-                frame.text(x + 1, iy, &bar.repeat(w - 2), w - 2, Style::new(edge, bg));
-                frame.text(x + w - 1, iy, "▎", 1, outline);
-                frame.segment(x + w - 1, iy);
-            }
-            frame.text(x, text_y, "▊", 1, outline.reverse());
-            frame.fill(x + 1, text_y, w - 2, 1, Style::new(Color::Reset, bg));
-            frame.text(x + w - 1, text_y, "▎", 1, outline);
+        frame.fill(x, text_y, w, 1, Style::new(LIGHT, bg));
+        if w >= 12 {
+            frame.text(
+                x,
+                text_y,
+                if focus { "›" } else { "/" },
+                1,
+                Style::new(MINT, bg).bold(),
+            );
         }
         let cursor = if self.filter.text.is_empty() {
             0
@@ -1089,25 +1041,14 @@ impl Picker {
             &self.filter.text
         };
         let caret = cells(&displayed[..cursor]);
-        let scroll = if focus {
-            (caret + 1).saturating_sub(content_w)
+        let start = input_start(&self.filter, content_w);
+        let scroll = cells(&self.filter.text[..start]);
+        let caret_visible = focus && (super::reduced_motion() || self.cursor_visible);
+        let text_style = if self.filter.text.is_empty() {
+            Style::new(if focus { LIGHT } else { MUTED }, bg).italic()
         } else {
-            0
+            Style::new(LIGHT, bg)
         };
-        frame.fill(content_x, text_y, content_w, 1, Style::new(LIGHT, bg));
-        let text_style = Style::new(
-            if self.filter.text.is_empty() {
-                if wide_border {
-                    let placeholder = if focus { 121 } else { 115 };
-                    rgb(placeholder, placeholder, placeholder)
-                } else {
-                    rgb(120, 120, 120)
-                }
-            } else {
-                LIGHT
-            },
-            bg,
-        );
         let mut offset = 0;
         for (index, grapheme) in
             unicode_segmentation::UnicodeSegmentation::grapheme_indices(displayed, true)
@@ -1118,14 +1059,15 @@ impl Picker {
                 if local + size > content_w {
                     break;
                 }
-                let style = if focus && self.cursor_visible && index == cursor {
-                    Style::new(BACKGROUND, LIGHT)
-                } else if self
-                    .filter
-                    .selection()
-                    .is_some_and(|range| range.contains(&index))
+                let style = if caret_visible && index == cursor {
+                    Style::new(BACKGROUND, MINT)
+                } else if focus
+                    && self
+                        .filter
+                        .selection()
+                        .is_some_and(|range| range.contains(&index))
                 {
-                    Style::new(LIGHT, ACTIVE)
+                    Style::new(MINT, BACKGROUND)
                 } else {
                     text_style
                 };
@@ -1133,12 +1075,7 @@ impl Picker {
             }
             offset += size;
         }
-        let shown = offset.saturating_sub(scroll).min(content_w);
-        if shown < content_w {
-            frame.segment(content_x + shown, text_y);
-        }
-        if focus
-            && self.cursor_visible
+        if caret_visible
             && cursor == displayed.len()
             && caret >= scroll
             && caret - scroll < content_w
@@ -1148,45 +1085,70 @@ impl Picker {
                 text_y,
                 " ",
                 1,
-                Style::new(BACKGROUND, LIGHT),
+                Style::new(BACKGROUND, MINT),
             );
         }
-        if caret >= scroll {
-            let x = (content_x + caret - scroll + 1).min(layout.right().saturating_sub(1));
+        if focus && caret >= scroll {
+            let x = (content_x + caret - scroll).min(layout.catalog_right().saturating_sub(1));
             frame.cursor_to(x, text_y);
         }
     }
 
-    fn render_results(&self, frame: &mut Frame, layout: Layout, populated: bool) {
+    fn render_results(&self, frame: &mut Frame, layout: Layout) {
         let w = layout.models_width();
         let x = layout.models_x();
         let y = layout.header();
-        let focused = populated && self.focus == Focus::Results;
-        let default = Style::new(LIGHT, if focused { FIELD_ACTIVE } else { SURFACE });
+        let focused = self.focus == Focus::Results;
+        let default = Style::new(LIGHT, SURFACE);
         let columns = self.columns(layout);
         frame.fill(x, y, w, layout.footer().saturating_sub(y), default);
         if layout.has_header() && y < layout.footer() {
-            let style = super::terminal::table_header(focused);
+            let style = Style::new(if focused { MINT } else { MUTED }, SURFACE).bold();
             frame.fill(x, y, w, 1, style);
             let labels: Vec<_> = columns.iter().map(|column| column.caption).collect();
             put_cells(frame, x, y, w, &columns, &labels, style);
         }
 
-        if !populated {
-            return;
-        }
         let rows = layout.row_count();
+        if self.visible.is_empty() && rows > 0 {
+            let (label, ink) = if self.loading() {
+                (
+                    if layout.has_status() {
+                        ""
+                    } else {
+                        "Loading models…"
+                    },
+                    MUTED,
+                )
+            } else if self.cache.contains_key(&self.provider) {
+                ("No matches. Try another search.", MUTED)
+            } else if layout.has_status() {
+                ("F3  Read the full error", MINT)
+            } else {
+                ("Catalog unavailable. F3 Details", AMBER)
+            };
+            frame.text(x, layout.rows_start(), label, w, Style::new(ink, SURFACE));
+        }
         let scroll = self.visible.len() > rows && w > 2 && rows > 0;
-        let text_width = w - if scroll { 2 } else { 0 };
+        let text_width = w.saturating_sub(2);
         let result_start = layout.rows_start();
         for (i, model) in self.visible.iter().enumerate().skip(self.offset).take(rows) {
-            let style = super::terminal::table_row(i, self.row, focused);
+            let selected = i == self.row;
+            let style = if selected && focused {
+                Style::new(MINT, FOCUS).bold()
+            } else if selected {
+                Style::new(LIGHT, BACKGROUND).bold()
+            } else {
+                default
+            };
             let y = result_start + i - self.offset;
             frame.fill(x, y, text_width, 1, style);
             let mark = if self.is_marked(model) {
                 "✓"
             } else if self.on_team.contains(&model.spec()) {
                 "●"
+            } else if selected && focused {
+                "›"
             } else {
                 " "
             };
@@ -1205,9 +1167,9 @@ impl Picker {
                 && !(i == self.row && (focused || !self.filter.text.is_empty()))
             {
                 let mark_style = if mark == "✓" {
-                    Style::new(GOOD, style.bg).bold()
+                    Style::new(MINT, style.bg).bold()
                 } else {
-                    Style::new(rgb(88, 209, 235), style.bg)
+                    Style::new(MUTED, style.bg)
                 };
                 frame.text(x + 1, y, mark, 1, mark_style);
             }
@@ -1224,74 +1186,115 @@ impl Picker {
         }
     }
 
-    fn render_shortcuts(&self, frame: &mut Frame, layout: Layout, populated: bool) {
+    fn render_inspector(&self, frame: &mut Frame, panel: Inspector) {
+        let ink = Style::new(INK, PAPER);
+        let muted = Style::new(PAPER_MUTED, PAPER);
+        let rule = Style::new(PAPER_RULE, PAPER);
+        frame.fill(panel.x, panel.y, panel.width, panel.height, ink);
+        let x = panel.x + 2;
+        let y = panel.y + 1;
+        let inner = panel.width - 4;
+        let right = if panel.side { x } else { x + inner * 3 / 5 };
+        let rule_y = y + 1;
+        frame.text(x, y, "Selected model", inner, ink.bold());
+        frame.text(x, rule_y, &"─".repeat(inner), inner, rule);
+        let Some(model) = self.visible.get(self.row) else {
+            let heading = if self.loading() {
+                "Reading the provider catalog"
+            } else if self.cache.contains_key(&self.provider) {
+                "No model matches this search"
+            } else {
+                "The catalog is unavailable"
+            };
+            frame.text(x, y + 2, heading, inner, ink);
+            frame.text(x, y + 4, "F2 Switch provider", inner, muted);
+            frame.text(x, y + 5, "F3 Read full status", inner, muted);
+            return;
+        };
+
+        let spec = model.spec();
+        let provider = &PROVIDERS[self.provider];
+        let token_status = if provider.key().is_some() {
+            "key found"
+        } else {
+            "key missing"
+        };
+        let identity_w = if panel.side { inner } else { right - x - 2 };
+        let id_lines = if panel.side {
+            panel.height.saturating_sub(9).clamp(2, 4)
+        } else {
+            3
+        };
+        let lines = crate::observe::wrap_terminal(&spec, identity_w);
+        for (i, line) in lines.iter().take(id_lines).enumerate() {
+            let text = if i + 1 == id_lines && lines.len() > id_lines {
+                ellipsis(&format!("{}…", line.trim_end()), identity_w)
+            } else {
+                line.trim_end().to_owned()
+            };
+            frame.text(x, y + 2 + i, &text, identity_w, ink.bold());
+        }
+        let status_y = y + 2 + lines.len().min(id_lines) + usize::from(lines.len() < id_lines);
+        let status = format!("{}  ·  {token_status}", provider.label);
+        frame.text(
+            x,
+            status_y,
+            &ellipsis(&status, identity_w),
+            identity_w,
+            muted,
+        );
+        let added = self.on_team.contains(&spec);
+        let marked = self.is_marked(model);
+        let selection = match (marked, added) {
+            (true, true) => "On team · marked again",
+            (true, false) => "Marked to add",
+            (false, true) => "Already on team",
+            (false, false) => "",
+        };
+        if !selection.is_empty() {
+            frame.text(x, status_y + 1, selection, identity_w, ink.bold());
+        }
+
+        let stats_y = if panel.side { status_y + 2 } else { y + 2 };
+        let stats_w = panel.x + panel.width - 2 - right;
+        let context = format!(
+            "Context  {}",
+            model.context.map_or_else(
+                || "Unknown".to_owned(),
+                |n| format!("{} tokens", formatted_context(Some(n)))
+            )
+        );
+        frame.text(right, stats_y, &context, stats_w, ink);
+        if provider.billing == "flat" {
+            frame.text(right, stats_y + 1, "Subscription plan", stats_w, muted);
+        } else {
+            let input = format!("Input    {}", price(model.price_in));
+            let output = format!("Output   {}", price(model.price_out));
+            frame.text(right, stats_y + 1, &input, stats_w, ink);
+            frame.text(right, stats_y + 2, &output, stats_w, ink);
+            frame.text(right, stats_y + 3, "USD per million tokens", stats_w, muted);
+        }
+    }
+
+    fn render_shortcuts(&self, frame: &mut Frame, layout: Layout) {
         let y = layout.footer();
         let mut at = layout.content_x();
         let right = layout.right();
-        let style = Style::new(rgb(226, 226, 226), BOOST);
-        frame.fill(
-            at,
-            y,
-            layout.content_width(),
-            1,
-            Style::new(Color::Reset, BOOST),
-        );
-        let shortcuts = self.shortcuts(layout.screen_width);
-        for (index, (label, _)) in shortcuts
-            .iter()
-            .filter(|(_, action)| populated || !matches!(action, Command::Confirm))
-            .enumerate()
-        {
-            if index != 0 {
-                frame.text(at, y, "  ", right.saturating_sub(at), style);
-                at += 2;
-            }
-            frame.text(at, y, label, right.saturating_sub(at), style.underline());
-            at += cells(label);
+        let style = Style::new(MUTED, SURFACE);
+        frame.fill(at, y, layout.content_width(), 1, style);
+        for (label, _) in self.shortcuts(layout.content_width()) {
+            let key_w = label
+                .split_once(' ')
+                .map_or(cells(label), |(key, _)| cells(key));
+            frame.text(at, y, label, right.saturating_sub(at), style);
+            frame.text(at, y, label, key_w, Style::new(MINT, SURFACE).bold());
+            at += cells(label) + 2;
         }
     }
 }
 
-const ACCENT: Color = rgb(254, 166, 43);
-const ACTIVE: Color = rgb(1, 120, 212);
-const ACTIVE_TEXT: Color = rgb(221, 237, 249);
-const INACTIVE: Color = rgb(25, 25, 25);
-const INACTIVE_SELECTION: Color = rgb(21, 56, 84);
-const FIELD_ACTIVE: Color = rgb(39, 39, 39);
-const BOOST: Color = rgb(38, 38, 38);
-const GOOD: Color = rgb(135, 215, 135);
-const WARN: Color = rgb(255, 215, 95);
-
-#[derive(Clone)]
-pub(super) struct Paint {
-    pub cursor_visible: bool,
-    pub blink_at: Option<Instant>,
-    pub mount: Option<Box<Mount>>,
-    pub first_catalog: bool,
-    pub pointer_mount: bool,
-    pub selected: Option<DamageRegion>,
-    pub title: DamageRegion,
-    pub providers: DamageRegion,
-    pub filter: String,
-    pub input: DamageRegion,
-    pub status: DamageRegion,
-    pub table: DamageRegion,
-    pub shortcuts: DamageRegion,
-    pub results_focus: bool,
-    pub menu: Option<usize>,
-    pub provider: usize,
-    pub loading: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct Mount {
-    pub unfetched: Frame,
-    pub loading: Frame,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Layout {
-    screen_width: usize,
     left: usize,
     top: usize,
     width: usize,
@@ -1299,17 +1302,22 @@ struct Layout {
     wide: bool,
     border: bool,
 }
+
 impl Layout {
     fn new(screen_width: usize, screen_height: usize) -> Self {
-        let (left, top, width, height) = centered_box(screen_width, screen_height, 168, 54);
+        let max_height = if (92..118).contains(&screen_width) {
+            21
+        } else {
+            18
+        };
+        let (left, top, width, height) = centered_box(screen_width, screen_height, 134, max_height);
         Self {
-            screen_width,
             left,
             top,
             width,
             height,
-            wide: screen_width >= 96,
-            border: screen_height >= 16 && width >= 4,
+            wide: width >= 92 && height >= 7,
+            border: height >= 12 && width >= 32,
         }
     }
     fn content_x(self) -> usize {
@@ -1327,41 +1335,67 @@ impl Layout {
     fn has_header(self) -> bool {
         self.height >= 7
     }
+    fn has_title(self) -> bool {
+        self.height >= 5
+    }
+    fn has_status(self) -> bool {
+        self.height >= 7
+    }
     fn body_start(self) -> usize {
-        self.content_y() + usize::from(self.has_header())
+        self.content_y() + usize::from(self.has_title())
     }
     fn models_x(self) -> usize {
-        self.content_x() + if self.wide { 27 } else { 0 }
+        self.content_x() + if self.wide { 29 } else { 0 }
+    }
+    fn side_inspector(self) -> bool {
+        self.width >= 118 && self.height >= 16
+    }
+    fn catalog_right(self) -> usize {
+        self.right() - if self.side_inspector() { 37 } else { 0 }
     }
     fn models_width(self) -> usize {
-        self.right().saturating_sub(self.models_x())
+        self.catalog_right().saturating_sub(self.models_x())
+    }
+    fn inspector(self, results: usize) -> Option<Inspector> {
+        if self.side_inspector() {
+            return Some(Inspector {
+                x: self.catalog_right() + 2,
+                y: self.body_start(),
+                width: 35,
+                height: (self.footer() - self.body_start() - 1).min(13),
+                side: true,
+            });
+        }
+        let y = self
+            .rows_start()
+            .saturating_add(results.max(3))
+            .saturating_add(1);
+        let height = self.footer().saturating_sub(y + 1);
+        if self.models_width() >= 68 && height >= 8 {
+            return Some(Inspector {
+                x: self.models_x(),
+                y,
+                width: self.models_width(),
+                height: height.min(9),
+                side: false,
+            });
+        }
+        None
     }
     fn filter_start(self) -> usize {
-        self.body_start() + usize::from(self.has_header())
+        self.body_start() + usize::from(self.has_status())
+    }
+    fn filter_inset(self) -> usize {
+        if self.models_width() >= 12 { 2 } else { 0 }
     }
     fn filter_text_x(self) -> usize {
-        self.models_x()
-            + if self.border && self.models_width() >= 4 {
-                3
-            } else {
-                0
-            }
+        self.models_x() + self.filter_inset()
     }
     fn filter_width(self) -> usize {
-        let width = self.models_width();
-        if self.border && width >= 4 {
-            width.saturating_sub(6)
-        } else {
-            width
-        }
+        self.models_width().saturating_sub(2 * self.filter_inset())
     }
     fn header(self) -> usize {
-        self.filter_start()
-            + if self.border && self.models_width() >= 4 {
-                3
-            } else {
-                1
-            }
+        self.filter_start() + 1
     }
     fn rows_start(self) -> usize {
         self.header() + usize::from(self.has_header())
@@ -1373,10 +1407,19 @@ impl Layout {
         self.footer().saturating_sub(self.rows_start())
     }
     fn provider_rows(self) -> usize {
-        self.footer().saturating_sub(self.body_start() + 2) / 2
+        self.footer().saturating_sub(self.body_start() + 1)
     }
 }
 
+struct Inspector {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    side: bool,
+}
+
+#[derive(Clone)]
 struct Column {
     caption: &'static str,
     width: usize,
@@ -1395,42 +1438,13 @@ fn put_cells(
         if offset >= width {
             break;
         }
-        frame.segment(x + offset, y);
         let start = x + offset + 1;
         let available = width.saturating_sub(offset + 1);
         let label = ellipsis(label, column.width);
         frame.text(start, y, &label, available, style);
         offset += column.width + 2;
     }
-    if offset < width {
-        frame.segment(x + offset, y);
-    }
-}
-
-fn round_border(frame: &mut Frame, layout: Layout) {
-    let edge = Style::new(ACCENT, SURFACE);
-    let mid = "─".repeat(layout.width - 2);
-    frame.text(
-        layout.left,
-        layout.top,
-        &format!("╭{mid}╮"),
-        layout.width,
-        edge,
-    );
-    for iy in layout.top + 1..layout.top + layout.height - 1 {
-        frame.text(layout.left, iy, "│", 1, edge);
-        frame.text(layout.left + layout.width - 1, iy, "│", 1, edge);
-    }
-    frame.text(
-        layout.left,
-        layout.top + layout.height - 1,
-        &format!("╰{mid}╯"),
-        layout.width,
-        edge,
-    );
-    for y in [layout.top, layout.top + layout.height - 1] {
-        frame.segments(y, [layout.left + 1, layout.left + layout.width - 1]);
-    }
+    if offset < width {}
 }
 
 pub(super) fn ellipsis(value: &str, width: usize) -> String {
@@ -1526,6 +1540,131 @@ fn price_order(a: Option<f64>, b: Option<f64>) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_picker() -> Picker {
+        let mut picker = Picker::with_provider(false, HashSet::new(), 0);
+        picker.visible = (0..12)
+            .map(|i| ModelInfo {
+                provider: PROVIDERS[0].id.to_owned(),
+                id: format!("fixture/model-{i}"),
+                name: String::new(),
+                context: Some(128_000),
+                price_in: Some(0.000123),
+                price_out: Some(1.25),
+            })
+            .collect();
+        picker
+    }
+
+    #[test]
+    fn compact_picker_footer_moves_into_results_before_it_can_add() {
+        let mut picker = fixture_picker();
+        let mut frame = Frame::new(32, 8);
+        picker.render(&mut frame, 1.0);
+        let layout = picker.viewport.unwrap();
+        let keys = picker.shortcuts(layout.content_width());
+        let results_x = keys
+            .iter()
+            .take_while(|(_, action)| !matches!(action, Command::Results))
+            .map(|(label, _)| cells(label) + 2)
+            .sum::<usize>();
+        assert!(
+            keys.iter()
+                .any(|(_, action)| matches!(action, Command::Results))
+        );
+        assert!(matches!(
+            picker.select_click(layout.content_x() + results_x, layout.footer(), 32, 8),
+            PickerAction::None
+        ));
+        assert!(picker.focus == Focus::Results);
+        assert!(matches!(
+            picker.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 8),
+            PickerAction::Pick(_)
+        ));
+        picker.render(&mut Frame::new(32, 2), 1.0);
+        assert!(picker.focus == Focus::Filter);
+        assert!(matches!(
+            picker.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), 2),
+            PickerAction::None
+        ));
+        assert!(picker.focus == Focus::Filter);
+    }
+
+    #[test]
+    fn pricing_columns_and_interactive_footer_fit_bounded_layout() {
+        let picker = fixture_picker();
+        for (w, h) in [(92, 12), (108, 31), (200, 60)] {
+            let layout = Layout::new(w, h);
+            let columns = picker.columns(layout);
+            assert_eq!(columns.len(), if layout.side_inspector() { 3 } else { 5 });
+            let column_width = columns.iter().map(|column| column.width + 2).sum::<usize>();
+            assert!(column_width <= layout.models_width() - 2);
+            let keys = picker.shortcuts(layout.content_width());
+            let length =
+                keys.iter().map(|(label, _)| cells(label)).sum::<usize>() + 2 * (keys.len() - 1);
+            assert!(length <= layout.content_width());
+        }
+    }
+
+    #[test]
+    fn profile_uses_side_or_spare_vertical_space_without_hiding_catalog_rows() {
+        let mut picker = fixture_picker();
+        let wide = Layout::new(132, 30);
+        let side = wide.inspector(picker.visible.len()).unwrap();
+        assert!(side.side && side.x > wide.catalog_right());
+        picker.render(&mut Frame::new(132, 30), 1.0);
+        assert!(matches!(
+            picker.select_click(side.x + 2, wide.rows_start(), 132, 30),
+            PickerAction::None
+        ));
+
+        let medium = Layout::new(108, 31);
+        assert!(medium.inspector(picker.visible.len()).is_none());
+        picker.visible.truncate(3);
+        let below = medium.inspector(picker.visible.len()).unwrap();
+        assert!(!below.side && below.y >= medium.rows_start() + 3);
+        picker.render(&mut Frame::new(108, 31), 1.0);
+        assert!(matches!(
+            picker.select_click(below.x + 2, below.y + 2, 108, 31),
+            PickerAction::None
+        ));
+        assert!(Layout::new(44, 12).inspector(3).is_none());
+        let PickerAction::Pick(models) =
+            picker.select_click(medium.models_x() + 3, medium.rows_start() + 2, 108, 31)
+        else {
+            panic!("The third model should remain clickable above its profile");
+        };
+        assert_eq!(models[0].id, "fixture/model-2");
+    }
+
+    #[test]
+    fn hidden_result_after_mouse_scroll_is_never_submitted() {
+        let mut picker = fixture_picker();
+        picker.render(&mut Frame::new(32, 8), 1.0);
+        let layout = picker.viewport.unwrap();
+        picker.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE), 8);
+        picker.scroll(3, 3, layout.rows_start());
+        assert!(picker.row >= picker.offset);
+        let PickerAction::Pick(models) =
+            picker.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), 8)
+        else {
+            panic!("Enter should pick a visible model");
+        };
+        assert_eq!(models[0].id, "fixture/model-3");
+    }
+
+    #[test]
+    fn disconnected_catalog_stops_listing_and_reports_failure() {
+        let mut picker = Picker::with_provider(true, HashSet::new(), 0);
+        let (sender, receiver) = mpsc::channel();
+        picker.pending = Some(receiver);
+        picker.tick();
+        assert!(picker.loading());
+        drop(sender);
+        picker.tick();
+        assert!(!picker.loading());
+        assert!(picker.status.starts_with("Cannot load models"));
+    }
 
     #[test]
     fn picker_keeps_catalog_prices_and_unknown_labels() {

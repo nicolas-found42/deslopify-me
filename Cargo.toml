@@ -50,3 +50,6 @@ parquet = { version = "58", default-features = false, features = ["snap", "brotl
 
 [profile.dev]
 debug = 1
+
+[dev-dependencies]
+vt100 = "0.16"

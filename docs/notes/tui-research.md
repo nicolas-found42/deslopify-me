@@ -2,6 +2,60 @@
 
 These notes record what the run screen must make visible and what the earlier terminal layout experiments found. [Native dashboard](../../rust/ui/dashboard.rs)
 
+## Writing desk and action search
+
+A second review began from the working native editor, including its paper surface, responsive rail and synchronized renderer. Six research assignments returned evidence on dashboard hierarchy, color, keyboard navigation, motion, frame measurement and reading. The researchers used [Awesome TUIs](https://github.com/rothgar/awesome-tuis), [Awesome CLI Apps](https://github.com/agarrharr/awesome-cli-apps), [Awesome Ratatui](https://github.com/ratatui/awesome-ratatui) and [Awesome Terminal Aesthetics](https://github.com/kud/awesome-terminal-aesthetics) for discovery. The decisions below draw on the owning projects.
+
+| Design question | What transferred to this editor |
+| --- | --- |
+| Which surface deserves the width? | bottom assigns different weights to the primary plot and its legend and lets users expand a pane. Glow gives prose a bounded reading width. F8 opens a centered manuscript with its own word count and logical cursor position. In the overview, the draft keeps its measure when more width becomes available. [bottom layouts](https://clementtsang.github.io/bottom/stable/configuration/config-file/layout/) · [Glow](https://github.com/charmbracelet/glow#word-wrapping) |
+| How does a reader find a command? | Posting pairs searchable commands with shortcuts. GitUI separates availability from quick-bar priority. F2 searches the actions of the current screen. On a run it consumes the same action rows as the sections menu. A manually stopped run keeps accepting the graceful-stop key without escalating on a repeat. [Posting command palette](https://posting.sh/guide/command_palette/) · [GitUI command metadata](https://github.com/gitui-org/gitui/blob/d7214eccb3cac52ce3f8d9ca18f218671821eeee/src/components/command.rs#L38-L86) · [Kitty repeat events](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#event-types) |
+| What identifies focus across color profiles? | Helix gives selection, cursor and inactive chrome separate roles. Opaline demonstrates the same selected marker in light and dark themes. The editor resolves foreground and background together in limited palettes and retains the marker, word labels and diff attributes. [Helix theme roles](https://docs.helix-editor.com/themes.html) · [Opaline](https://github.com/hyperb1iss/opaline/tree/c9edc3df25396f0688e789c73e8ec3019fd52b5e) |
+| How should an edit read? | Delta distinguishes the context around an edit from the exact changed spans. The result comparison now counts added and removed words. For spacing-only edits it gives spaces, tabs and line breaks visible symbols alongside the affected passage. The reader can still switch to the clean result. [Delta](https://dandavison.github.io/delta/) |
+| Where does motion belong? | Exabind confines a keypress effect to the relevant keys. TachyonFX supports cell filters and elapsed-time effects, and animate provides clock-driven scalar tweens. Here the input and the dimmed workspace settle on the first paint. A short eased change in the overlay title supplies the entrance. The existing renderer can animate that small region directly. [Exabind key effects](https://github.com/junkdog/exabind/blob/781be738d166bfc1623306fd90b31b9f7be49160/core/src/fx/effect.rs#L143-L177) · [TachyonFX](https://github.com/ratatui/tachyonfx) · [animate](https://github.com/vyfor/animate) |
+| How can the frame be checked? | Ghostty documents synchronized output and changed-cell updates. Termlens exposes completed-frame waits, and asciicast v3 represents resize events explicitly. The local PTY tests exercise the binary and inspect the resulting VT screen. The watcher now reads physical dimensions before interpreting pointer and page navigation. [Ghostty synchronized output](https://ghostty.org/docs/help/synchronized-output#for-developers) · [Termlens](https://github.com/vyncint/termlens#waiting-without-sleeps) · [asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/#r---resize) |
+
+The baseline 120 × 40 help transition sent 61,353 bytes of truecolor frame payload across six draws. In a repeated same-size capture the revised transition sent 14,618 bytes across five draws. Four cells changed on each secondary frame. In a matched 108 × 31 focus capture, the selected team label measured 3.21:1 on the nominal standard palette. On the revised build it measured 7.33:1. Windows-profile paper metadata rose from 2.83:1 to 17.47:1. These ratios describe the sampled, decoded colors. A user's terminal theme can change the actual indexed colors.
+
+At 108 × 14 a scrolled test document opened on paragraph six. Shrinking the baseline to 44 × 14 moved the first visible heading to paragraph four. The new renderer associates displayed prose rows with passage offsets. The same test kept paragraph six visible through 44 × 14, 34 × 14, and the return to 108 × 14. The regression also widens the scorecard across its previous 335-column cutoff. [Dashboard regressions](../../rust/ui/dashboard.rs) · [Terminal palette and damage regressions](../../rust/ui/terminal.rs) · [Interactive editor checks](../../tests/terminal_ui.rs) · [Watcher resize checks](../../tests/watch_terminal.rs)
+
+## Native TUI craft review, December 2026
+
+At 108 × 31 the original setup devoted three full rows to a blue Start button. The draft had a bright outline, its own scroll track and a separate word count. The available width still clipped the writer picker's price heading, while the setup offered no visible help shortcut. Before the redesign, ordinary body text measured 14.19:1 against its background. The selected table label measured 3.78:1 and the scroll thumb 1.55:1 against its track. Those ratios use sRGB relative luminance for the specified truecolors. Terminal users can redefine their indexed colors.
+
+### Reference applications
+
+Two research assignments returned primary-source evidence, one on reference applications and one on rendering and animation. The discovery lists were [Awesome TUIs](https://github.com/rothgar/awesome-tuis), [pythops’ Awesome TUIs](https://github.com/pythops/awesome-tuis) and [Awesome Ratatui](https://github.com/ratatui/awesome-ratatui). The reference apps were inspected through first-party screenshots, documentation, source and recorded demos.
+
+| Reference | Design decision |
+| --- | --- |
+| Frogmouth gives prose its own reading surface and reserves the border cells before a pane gains focus. | Keep the writing column steady when moving focus. Give the active pane and the selected row distinct treatments. [Frogmouth screen implementation](https://github.com/Textualize/frogmouth/blob/15c3e85a6e84b2e4a6845723acf12beb54c81eb2/frogmouth/screens/main.py#L40-L89) |
+| Lazygit defines separate theme roles for active borders, selection and selection in an inactive view. Its keys include a bindings menu and a pane expansion command. | Use a small set of contextual keys in the footer and offer a full-width reading view reachable from the keyboard. [Lazygit theme roles](https://github.com/jesseduffield/lazygit/blob/dcafa66bef5e35e21c92a984364e50b859038f3d/docs/Config.md#L169-L207) · [Keybindings](https://github.com/jesseduffield/lazygit/blob/dcafa66bef5e35e21c92a984364e50b859038f3d/docs/keybindings/Keybindings_en.md#L23-L29) |
+| bottom’s demo lets its monitors settle, expands a panel, changes focus and returns to the overview. | Test a sequence with the same data and geometry on both builds. A single screenshot cannot show a displaced selection or an unnecessary repaint. [bottom’s VHS recording script](https://github.com/ClementTsang/bottom/blob/8ebc8521b03a554d04a7360548320f9e71f40d07/demos/demo.tape#L30-L79) |
+| Micro ships themes for basic, indexed and truecolor terminals. Helix names semantic roles such as inactive statuslines and focused selections. | Keep text labels and attributes meaningful when the palette collapses to fewer colors. [Micro features](https://github.com/micro-editor/micro#features) · [Helix themes](https://docs.helix-editor.com/themes.html#color-palettes) |
+
+### Rendering and motion tools
+
+Ratatui composes a logical frame and compares it with its predecessor before sending cells to the terminal. Its implementation handles wide glyphs and their continuation cells. The native editor follows that model with its existing frame type. One final damage calculation covers setup, popups and the dashboard. The virtual-terminal tests reconstruct the displayed cells after each write. [Ratatui rendering](https://ratatui.rs/concepts/rendering/under-the-hood/) · [Wide-cell diff](https://github.com/ratatui/ratatui/blob/9ecdde77b658b899a447c076c264f9011df2d8a6/ratatui-core/src/buffer/diff.rs#L163-L179)
+
+TachyonFX demonstrates elapsed-time effects applied after widget rendering, including selection of the cells an effect may change. This first redesign eased the backdrop while the dialog accepted input. The later writing-desk review moved that transition to the heading. Synchronized output groups the resulting writes into a frame on supporting terminals. The renderer ends each batch before waiting for more input, and absolute cursor addressing also works when an emulator ignores synchronized output. [TachyonFX effect composition](https://github.com/ratatui/tachyonfx/blob/dac4d287f4593174c9b2d13f18d582c03cbb9e8b/README.md#L112-L145) · [Synchronized-output specification](https://github.com/contour-terminal/contour/blob/master/docs/vt-extensions/synchronized-output.md#semantics)
+
+### What changed in the native app
+
+The first redesign kept an outlined editor above a team disclosure and rectangular Start button. At 108 × 31 it still looked like the original form. The second design gives the draft and the run controls different jobs on screen. A line-numbered paper surface holds the draft. Its dark side column holds writer readiness and a fixed Start action. At smaller sizes the controls stack. During a run, each mark on the score strip represents a mandatory parameter. The returned document can be compared against the complete input. The same paper surface carries a selected model’s profile and the wide watcher's draft preview.
+
+| Tested interaction | Original | Redesigned |
+| --- | --- | --- |
+| Settled result at 108 × 31 for 1.2 seconds | 51,600 terminal bytes | 0 bytes |
+| Same result after shrinking to 44 × 12 for 1.2 seconds | 20,190 bytes | 0 bytes |
+| Same result after returning to 108 × 31 for 1.2 seconds | 51,600 bytes | 0 bytes |
+| Watcher with inherited 84 × 20 dimensions, resized to 34 × 7 | Still addressed row 20 | Addressed rows 1–7 |
+| Moving focus to the team action | A color change at the end of the keypress | Selection appears immediately; a 30-cell rule was sampled at 0, 15, 24, 28 and 30 cells over 123 ms. Reduced motion showed all 30 on the first sample. |
+
+The result checks used pseudo-terminals, the same synthetic draft and loopback providers. The run reached final document verification in both builds. The byte counts describe those settled intervals. The focus timing describes one capture. Real terminals may refresh at a different cadence. Regression tests cover wide-glyph replacement, resizing before keyboard dispatch, and physical terminal flags at exit. [Editor PTY tests](../../tests/terminal_ui.rs) · [Watcher PTY tests](../../tests/watch_terminal.rs) · [Frame renderer and palette tests](../../rust/ui/terminal.rs)
+
+The sections below preserve earlier experiments and their historical measurements.
+
 ## Long-text stress test and the Ghostty run screen
 
 The current default shows changes since input. A writer's explanation is stored with each part's winning edit and appears immediately above its diff. The **v** key cycles through the latest edit and clean text. In Ghostty the interactive app enables color even when the parent process sets `NO_COLOR`. The captured native session inherited `NO_COLOR=1` alongside `TERM_PROGRAM=ghostty` and `COLORTERM=truecolor`. [Run-screen keys](../reference/keys.md#run-view)

@@ -145,6 +145,8 @@ reference/cli/#editing-policy
 reference/keys/
 reference/keys/#setup-screen
 reference/keys/#app-help
+reference/keys/#app-actions
+reference/keys/#setup-writing-desk
 reference/keys/#setup-ctrl+r
 reference/keys/#setup-ctrl+n
 reference/keys/#setup-ctrl+t
@@ -160,6 +162,7 @@ reference/keys/#picker-ctrl+s
 reference/keys/#picker-escape
 reference/keys/#run-screen
 reference/keys/#run-sections
+reference/keys/#run-pane-focus
 reference/keys/#run-overview
 reference/keys/#run-parts
 reference/keys/#run-stop
@@ -278,6 +281,7 @@ reference/environment/#MODEL_API_KEY
 reference/environment/#OPENCODE_API_KEY
 reference/environment/#the-app
 reference/environment/#TEXTUAL_ANIMATIONS
+reference/environment/#DESLOP_REDUCED_MOTION
 reference/environment/#XDG_CONFIG_HOME
 reference/tools/
 reference/tools/#deslop-observe

@@ -598,7 +598,8 @@ fn saved_team_delivers_the_pasted_edit_after_start_run() {
     terminal.send(format!("\x1b[200~{DIRTY}\x1b[201~").as_bytes());
     terminal.read_until(DIRTY.trim(), true);
     assert!(!work.0.join("run").exists());
-    // Move past the collapsed team creator and activate Start run.
+    // Cross the desk-to-stack breakpoint with a prepared draft, then start from the keyboard.
+    terminal.resize(72, 18);
     terminal.send(b"\t\t\r");
     terminal.read_until("\x1b[?1049l", false);
     terminal.wait_for_exit();

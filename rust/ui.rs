@@ -1,5 +1,6 @@
 //! Native terminal app for setup, editing runs, and keeping the result.
 
+mod commands;
 mod dashboard;
 mod dialog;
 mod edit;
@@ -19,8 +20,9 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use dashboard::{Action, Dashboard};
-use dialog::{Guide, Menu, Prompt, PromptAction, PromptKind};
+use crossterm::style::Color;
+use dashboard::{Action, Dashboard, Section};
+use dialog::{Guide, Menu, ModalSurface, Prompt, PromptAction, PromptKind};
 
 use picker::{Picker, PickerAction};
 use serde_json::Value;
@@ -30,11 +32,102 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
-use terminal::{DamageRegion, Frame, LIGHT, Style, Terminal, rgb};
+use terminal::{AMBER, DamageRegion, Frame, LIGHT, MINT, SURFACE, Style, Terminal, rgb};
+
+const BACKGROUND_POLL: Duration = Duration::from_millis(90);
+const IDLE_WAIT: Duration = Duration::from_secs(3600);
+const INPUT_BATCH: usize = 32;
+const INPUT_COALESCE: Duration = Duration::from_millis(1);
+const MOTION_FRAME: Duration = Duration::from_millis(30);
+const MOTION_FRAMES: u32 = 5;
+
+pub(super) fn reduced_motion() -> bool {
+    std::env::var("TEXTUAL_ANIMATIONS").is_ok_and(|value| value.trim().eq_ignore_ascii_case("none"))
+        || std::env::var("DESLOP_REDUCED_MOTION").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+        || std::env::var("TERM").is_ok_and(|value| matches!(value.as_str(), "dumb" | "unknown"))
+}
+
+struct EasedReveal {
+    reduced: bool,
+    started: Option<Instant>,
+}
+
+impl EasedReveal {
+    fn new(reduced: bool) -> Self {
+        Self {
+            reduced,
+            started: None,
+        }
+    }
+
+    fn step(started: Instant, now: Instant) -> u32 {
+        let elapsed = now.saturating_duration_since(started);
+        (elapsed.as_millis() / MOTION_FRAME.as_millis()).min(u128::from(MOTION_FRAMES)) as u32
+    }
+
+    fn value(&self, now: Instant) -> f32 {
+        let Some(started) = self.started else {
+            return 1.0;
+        };
+        let step = Self::step(started, now);
+        let remaining = 1.0 - step as f32 / MOTION_FRAMES as f32;
+        1.0 - remaining.powi(3)
+    }
+
+    fn reveal(&mut self, now: Instant) {
+        self.started = (!self.reduced).then_some(now);
+    }
+
+    fn settle(&mut self) {
+        self.started = None;
+    }
+
+    fn refresh_at(&self, now: Instant) -> Option<Instant> {
+        let started = self.started?;
+        let step = Self::step(started, now);
+        (step < MOTION_FRAMES).then(|| started + MOTION_FRAME * (step + 1))
+    }
+}
+
+/// Paint over an existing rule row. The label and its hit area stay in place.
+pub(super) fn focus_rule(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    columns: usize,
+    progress: f32,
+    background: Color,
+    ink: Color,
+) {
+    use terminal::blend_color;
+
+    let columns = columns.min(frame.width.saturating_sub(x));
+    let revealed = (columns as f32 * progress.clamp(0.0, 1.0)).round() as usize;
+    let quiet = blend_color(ink, background, 0.75);
+    frame.text(
+        x,
+        y,
+        &"─".repeat(columns),
+        columns,
+        Style::new(quiet, background),
+    );
+    frame.text(
+        x,
+        y,
+        &"━".repeat(revealed),
+        revealed,
+        Style::new(ink, background),
+    );
+}
 
 const TEST_PROMPT: &str = "CURRENT TEXT:\nIt is, truly, a robust and seamless tool.\n\nFOCUS FOR THIS ATTEMPT: Cut filler and stock words. Change nothing else.";
 
@@ -58,6 +151,7 @@ fn reveal(offset: usize, rows: std::ops::Range<usize>, height: usize) -> usize {
 
 enum Layer {
     None,
+    Commands(commands::Commands),
     Guide(Guide),
     Prompt(Prompt),
     Picker(Picker),
@@ -67,8 +161,18 @@ enum Layer {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    Setup(Control),
+    Run(Option<Section>),
+}
+
 #[derive(Clone)]
 enum MenuAction {
+    WritingDesk,
+    OpenFile,
+    Setup(Control),
+    Help,
     Dashboard(Action),
     Rename(PathBuf),
     Replace(PathBuf),
@@ -98,15 +202,9 @@ struct App<'a> {
     delivery: Option<Result<bool, String>>,
     notices: Vec<Notice>,
     notice_hits: Vec<(usize, DamageRegion)>,
-    pending_notices: usize,
     local_clipboard: String,
     writer_checks: Option<Receiver<(Member, String)>>,
     running: bool,
-    setup_height: Option<usize>,
-    reused_result: bool,
-    picker_button_press: Option<Frame>,
-    picker_price: bool,
-    accepted_picker_price: bool,
 }
 
 impl<'a> App<'a> {
@@ -122,24 +220,18 @@ impl<'a> App<'a> {
             delivery: None,
             notices: Vec::new(),
             notice_hits: Vec::new(),
-            pending_notices: 0,
             local_clipboard: String::new(),
             writer_checks: None,
             running: true,
-            setup_height: None,
-            reused_result: false,
-            picker_button_press: None,
-            picker_price: false,
-            accepted_picker_price: false,
         }
     }
 
     fn start(&mut self) {
+        self.setup.exit_writing_mode();
         let settings = self.setup.settings();
         let problems = self.setup.problems(&settings);
         self.setup.problems_open = !problems.is_empty();
         if !problems.is_empty() {
-            self.setup.refresh_validation = true;
             if self.setup.draft.text.trim().is_empty() {
                 self.setup.select(Control::Draft);
             } else {
@@ -161,36 +253,57 @@ impl<'a> App<'a> {
                 self.delivery = None;
                 self.setup.start_problem = None;
             }
-            Err(message) => self.setup.start_problem = Some(message),
+            Err(message) => {
+                self.setup.start_problem = Some(message);
+                self.setup.reveal_problems = true;
+            }
         }
     }
 
-    fn tick(&mut self) {
-        if let Some(checks) = &self.writer_checks {
-            for (member, status) in checks.try_iter() {
-                if self
-                    .setup
-                    .team
-                    .iter()
-                    .chain(self.setup.fallback.iter())
-                    .any(|candidate| candidate == &member)
-                {
-                    self.setup.writer_status.insert(member.spec(), status);
+    fn waiting_for_background(&self) -> bool {
+        self.writer_checks.is_some()
+            || (self.last_run.is_some() && !self.has_finished)
+            || matches!(&self.layer, Layer::Picker(picker) if picker.loading())
+    }
+
+    fn focus_target(&self) -> FocusTarget {
+        if self.showing_run {
+            FocusTarget::Run(self.dashboard.active_pane())
+        } else {
+            FocusTarget::Setup(self.setup.focus)
+        }
+    }
+
+    fn poll_writer_checks(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(checks) = &self.writer_checks {
+            match checks.try_recv() {
+                Ok((member, status)) => {
+                    if self
+                        .setup
+                        .team
+                        .iter()
+                        .chain(self.setup.fallback.iter())
+                        .any(|candidate| candidate == &member)
+                    {
+                        self.setup.writer_status.insert(member.spec(), status);
+                        changed = true;
+                    }
                 }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.writer_checks = None,
             }
         }
-        if let Layer::Picker(picker) = &mut self.layer {
-            picker.tick();
-        }
-        let now = Instant::now();
-        self.notices.retain(|notice| now < notice.expires);
-        let Some(run) = self
-            .last_run
-            .as_mut()
-            .filter(|run| !run.alive() && !self.has_finished)
-        else {
-            return;
+        changed
+    }
+
+    fn poll_run(&mut self) -> bool {
+        let Some(run) = self.last_run.as_mut().filter(|_| !self.has_finished) else {
+            return false;
         };
+        if run.alive() {
+            return self.showing_run;
+        }
         self.has_finished = true;
         let delivery = run
             .finish()
@@ -205,9 +318,14 @@ impl<'a> App<'a> {
                 Severity::Information,
             );
         }
+        if matches!(self.layer, Layer::Commands(_)) {
+            // Available actions change at completion; dismiss stale live-run commands.
+            self.layer = Layer::None;
+        }
         if self.options["no_hold"] == true {
             self.running = false;
         }
+        true
     }
 
     fn notify(&mut self, text: impl Into<String>, severity: Severity) {
@@ -216,14 +334,14 @@ impl<'a> App<'a> {
             severity,
             expires: Instant::now() + Duration::from_secs(5),
         });
-        self.pending_notices += 1;
     }
 
-    fn event(&mut self, event: Event, width: usize, height: usize) {
+    fn event(&mut self, event: Event, width: usize, height: usize) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key, width, height),
             Event::Paste(text) if !text.is_empty() => match &mut self.layer {
                 Layer::None if !self.showing_run => self.setup.paste_draft(&text),
+                Layer::Commands(commands) => commands.paste(&text),
                 Layer::Prompt(prompt) => {
                     if let Some(editor) = prompt.focused_editor() {
                         editor.insert(edit::first_line(&text));
@@ -237,13 +355,15 @@ impl<'a> App<'a> {
                 }
                 _ => {}
             },
-            Event::Mouse(mouse) => self.mouse(mouse, width, height),
-            _ => {}
+            Event::Mouse(mouse) => return self.mouse(mouse, width, height),
+            _ => return false,
         }
+        true
     }
 
     fn key(&mut self, key: KeyEvent, width: usize, height: usize) {
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        let plain = key.modifiers.is_empty();
         if ctrl && key.code == KeyCode::Char('q') {
             self.running = false;
             return;
@@ -252,6 +372,12 @@ impl<'a> App<'a> {
             return;
         }
         match &mut self.layer {
+            Layer::Commands(commands) => {
+                if let Some(action) = commands.key(key, height) {
+                    self.menu_action(action);
+                }
+                return;
+            }
             Layer::Guide(guide) => {
                 if guide.key(key, height.saturating_sub(1)) {
                     self.layer = Layer::None;
@@ -282,6 +408,10 @@ impl<'a> App<'a> {
             }
             Layer::None => {}
         }
+        if key.code == KeyCode::F(2) && plain && key.kind == KeyEventKind::Press {
+            self.open_commands();
+            return;
+        }
         if self.showing_run {
             if let Some(run) = &self.last_run {
                 let action = self.dashboard.key(key, height, &run.state, run.alive());
@@ -290,7 +420,11 @@ impl<'a> App<'a> {
             return;
         }
         match key.code {
-            KeyCode::F(1) => self.layer = Layer::Guide(Guide::default()),
+            KeyCode::F(8) if plain && key.kind == KeyEventKind::Press => {
+                self.setup.toggle_writing_mode()
+            }
+            KeyCode::Esc if plain && self.setup.exit_writing_mode() => {}
+            KeyCode::F(1) if plain => self.layer = Layer::Guide(Guide::default()),
             KeyCode::Char('o') if ctrl => self.layer = Layer::Prompt(Prompt::open()),
             KeyCode::Char('n') if ctrl => self.activate(Control::Add),
             KeyCode::Char('t') if ctrl => self.activate(Control::Test),
@@ -299,23 +433,58 @@ impl<'a> App<'a> {
             KeyCode::BackTab => self.setup.tab(true),
             KeyCode::PageUp => self.setup.page(-1, height),
             KeyCode::PageDown => self.setup.page(1, height),
-            KeyCode::Enter if !matches!(self.setup.focus, Control::Draft) => {
+            KeyCode::Enter
+                if plain
+                    && key.kind == KeyEventKind::Press
+                    && !matches!(self.setup.focus, Control::Draft) =>
+            {
                 self.activate(self.setup.focus)
             }
-            KeyCode::Char('a') if self.setup.focus == Control::Team && !ctrl => {
+            KeyCode::Char('a') if self.setup.focus == Control::Team && plain => {
                 self.activate(Control::Add)
             }
             KeyCode::Char('d') | KeyCode::Backspace | KeyCode::Delete
-                if self.setup.focus == Control::Team =>
+                if self.setup.focus == Control::Team
+                    && plain
+                    && key.kind == KeyEventKind::Press =>
             {
                 self.activate(Control::Remove)
             }
-            KeyCode::Char('p') if self.setup.focus == Control::Team && !ctrl => {
+            KeyCode::Char('p') if self.setup.focus == Control::Team && plain => {
                 self.activate(Control::Price)
             }
-            KeyCode::Char('t') if self.setup.focus == Control::Team => self.activate(Control::Test),
+            KeyCode::Char('t') if self.setup.focus == Control::Team && plain => {
+                self.activate(Control::Test)
+            }
             _ => self.setup.key(key),
         }
+    }
+
+    fn open_commands(&mut self) {
+        let rows = if let Some(run) = self.last_run.as_ref().filter(|_| self.showing_run) {
+            self.dashboard.menu(&run.state.snapshot(), run.alive()).rows
+        } else {
+            let desk = if self.setup.writing_mode() {
+                "F8  Back to setup"
+            } else {
+                "F8  Open writing desk"
+            };
+            let mut commands = vec![
+                (desk, MenuAction::WritingDesk),
+                ("Ctrl+O  Open text file", MenuAction::OpenFile),
+                ("Ctrl+N  Add writers", MenuAction::Setup(Control::Add)),
+                ("Ctrl+R  Start run", MenuAction::Setup(Control::Start)),
+                ("F1  Help and keyboard shortcuts", MenuAction::Help),
+            ];
+            if !self.setup.team.is_empty() || self.setup.fallback.is_some() {
+                commands.push(("Ctrl+T  Test writer team", MenuAction::Setup(Control::Test)));
+            }
+            commands
+                .into_iter()
+                .map(|(label, action)| (label.into(), Some(action)))
+                .collect()
+        };
+        self.layer = Layer::Commands(commands::Commands::new(rows));
     }
 
     fn edit_clipboard(&mut self, key: KeyEvent) -> bool {
@@ -340,6 +509,7 @@ impl<'a> App<'a> {
         }
         let focused = match &mut self.layer {
             Layer::None if !self.showing_run => self.setup.focused_editor(),
+            Layer::Commands(commands) => Some((commands.editor(), false)),
             Layer::Prompt(prompt) => prompt.focused_editor().map(|editor| (editor, false)),
             Layer::Picker(picker) => picker.focused_editor().map(|editor| (editor, false)),
             _ => None,
@@ -358,8 +528,18 @@ impl<'a> App<'a> {
                 self.local_clipboard = editor.cut(multiline);
                 let _ = terminal_copy(&self.local_clipboard);
             }
-            KeyCode::Char('v') => editor.insert(&self.local_clipboard),
+            KeyCode::Char('v') => {
+                let text = if multiline {
+                    &self.local_clipboard
+                } else {
+                    edit::first_line(&self.local_clipboard)
+                };
+                editor.insert(text);
+            }
             _ => unreachable!(),
+        }
+        if let Layer::Commands(commands) = &mut self.layer {
+            commands.filter();
         }
         if let Layer::Picker(picker) = &mut self.layer {
             picker.refresh_filter();
@@ -367,7 +547,7 @@ impl<'a> App<'a> {
         true
     }
 
-    fn mouse(&mut self, mouse: MouseEvent, width: usize, height: usize) {
+    fn mouse(&mut self, mouse: MouseEvent, width: usize, height: usize) -> bool {
         let x = mouse.column as usize;
         let y = mouse.row as usize;
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -378,7 +558,7 @@ impl<'a> App<'a> {
         {
             self.notices.remove(*index);
             self.notice_hits.clear();
-            return;
+            return true;
         }
         if matches!(
             mouse.kind,
@@ -396,8 +576,9 @@ impl<'a> App<'a> {
                 Layer::Prompt(prompt) => prompt.scroll_by(distance, x, y, width, height),
                 Layer::Picker(picker) => picker.scroll(distance, x, y),
                 Layer::Menu { items, .. } => items.scroll_by(distance),
+                Layer::Commands(commands) => commands.step(distance),
             }
-            return;
+            return true;
         }
         let editor_handled = match &mut self.layer {
             Layer::None if !self.showing_run => self.setup.pointer(mouse.kind, x, y, width),
@@ -406,10 +587,10 @@ impl<'a> App<'a> {
             _ => false,
         };
         if editor_handled {
-            return;
+            return true;
         }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-            return;
+            return false;
         }
         match &mut self.layer {
             Layer::Guide(guide) => {
@@ -427,6 +608,11 @@ impl<'a> App<'a> {
                 let action = picker.select_click(x, y, width, height);
                 self.apply_picker(action, single);
             }
+            Layer::Commands(commands) => {
+                if let Some(action) = commands.click(x, y) {
+                    self.menu_action(action);
+                }
+            }
             Layer::Menu { items, .. } => {
                 if items.cancel_hit(x, y, width, height) {
                     self.layer = Layer::None;
@@ -436,23 +622,14 @@ impl<'a> App<'a> {
             }
             Layer::None if self.showing_run => self.action(self.dashboard.click(x, y)),
             Layer::None => {
-                if let Some(control) = self.setup.click(x, y) {
-                    if !matches!(control, Control::Draft | Control::Team) {
-                        if control == Control::PickFallback {
-                            let mut pressed = Frame::new(width, height);
-                            self.setup.render_fallback_press(&mut pressed);
-                            self.picker_button_press = Some(pressed);
-                        }
-                        self.activate(control);
-                        if control == Control::PickFallback
-                            && let Layer::Picker(picker) = &mut self.layer
-                        {
-                            picker.opened_by_pointer();
-                        }
-                    }
+                if let Some(control) = self.setup.click(x, y)
+                    && !matches!(control, Control::Draft | Control::Team)
+                {
+                    self.activate(control);
                 }
             }
         }
+        true
     }
 
     fn apply_picker(&mut self, action: PickerAction, single: bool) {
@@ -470,7 +647,6 @@ impl<'a> App<'a> {
                         .is_some_and(|member| member.problem().is_some())
                 {
                     self.activate(Control::PriceFallback);
-                    self.picker_price = matches!(self.layer, Layer::Prompt(_));
                 }
             }
             PickerAction::None => {}
@@ -478,6 +654,7 @@ impl<'a> App<'a> {
     }
 
     fn activate(&mut self, control: Control) {
+        self.setup.exit_writing_mode();
         match control {
             Control::Start => self.start(),
             Control::Writers | Control::Providers => self.setup.toggle(control),
@@ -596,6 +773,7 @@ impl<'a> App<'a> {
         };
         let alive = run.alive();
         match action {
+            Action::Commands => self.open_commands(),
             Action::Sections => {
                 self.layer = Layer::Menu {
                     items: self.dashboard.menu(&run.state.snapshot(), alive),
@@ -614,12 +792,11 @@ impl<'a> App<'a> {
                 }
             }
             Action::Save if !alive => {
-                self.layer = Layer::Prompt(Prompt::save(&run.out_dir, "deslopified.txt".into()))
+                self.layer = Layer::Prompt(Prompt::save("deslopified.txt".into()))
             }
             Action::Reuse if !alive => {
                 self.setup.replace_draft(run.output());
                 self.showing_run = false;
-                self.reused_result = true;
             }
             Action::Back if !alive => {
                 self.showing_run = false;
@@ -656,8 +833,6 @@ impl<'a> App<'a> {
                 Ok(price) => {
                     self.setup.price(spec, price);
                     runner::save_settings(&self.setup.settings());
-                    self.accepted_picker_price = self.picker_price;
-                    self.picker_price = false;
                     self.layer = Layer::None;
                 }
                 Err(_) => prompt.error(
@@ -671,13 +846,14 @@ impl<'a> App<'a> {
     fn menu_action(&mut self, action: MenuAction) {
         self.layer = Layer::None;
         match action {
+            MenuAction::WritingDesk => self.setup.toggle_writing_mode(),
+            MenuAction::OpenFile => self.layer = Layer::Prompt(Prompt::open()),
+            MenuAction::Setup(control) => self.activate(control),
+            MenuAction::Help => self.layer = Layer::Guide(Guide::default()),
             MenuAction::Dashboard(action) => self.action(action),
             MenuAction::Rename(path) => {
-                if let Some(run) = &self.last_run {
-                    self.layer = Layer::Prompt(Prompt::save(
-                        &run.out_dir,
-                        path.to_string_lossy().into_owned(),
-                    ));
+                if self.last_run.is_some() {
+                    self.layer = Layer::Prompt(Prompt::save(path.to_string_lossy().into_owned()));
                 }
             }
             MenuAction::Replace(path) => self.save(path, true),
@@ -690,13 +866,12 @@ impl<'a> App<'a> {
             return;
         };
         let result = run.output();
-        let run_dir = run.out_dir.clone();
         let path = match crate::expand_home(&path) {
             Ok(expanded) => expanded,
             Err(reason) => {
                 let name = path.display().to_string();
                 self.notify(format!("Could not save {name}. {reason}"), Severity::Error);
-                self.layer = Layer::Prompt(Prompt::save(&run_dir, name));
+                self.layer = Layer::Prompt(Prompt::save(name));
                 return;
             }
         };
@@ -712,7 +887,7 @@ impl<'a> App<'a> {
                 fs::canonicalize(&path)
             }
         });
-        let folder = fs::canonicalize(&run_dir).unwrap_or(run_dir.clone());
+        let folder = fs::canonicalize(&run.out_dir).unwrap_or_else(|_| run.out_dir.clone());
         let reserved = resolved.as_ref().is_ok_and(|resolved| {
             resolved.starts_with(folder.join("requests"))
                 || (resolved.parent() == Some(folder.as_path())
@@ -767,7 +942,7 @@ impl<'a> App<'a> {
                 };
                 let name = path.display().to_string();
                 self.notify(format!("Could not save {name}. {reason}"), Severity::Error);
-                self.layer = Layer::Prompt(Prompt::save(&run_dir, name));
+                self.layer = Layer::Prompt(Prompt::save(name));
             }
             return;
         }
@@ -778,112 +953,101 @@ impl<'a> App<'a> {
         );
     }
 
-    fn frame(&mut self, width: usize, height: usize) -> Frame {
+    fn modal_surface(&self) -> Option<ModalSurface> {
+        match &self.layer {
+            Layer::None => None,
+            Layer::Guide(guide) => Some(guide.modal_surface()),
+            Layer::Prompt(prompt) => Some(prompt.modal_surface()),
+            Layer::Picker(picker) => Some(picker.modal_surface()),
+            Layer::Commands(_) | Layer::Menu { .. } => Some(ModalSurface::Menu),
+        }
+    }
+
+    fn frame(
+        &mut self,
+        width: usize,
+        height: usize,
+        modal_progress: f32,
+        focus_progress: f32,
+    ) -> Frame {
         let mut frame = Frame::new(width, height);
-        let mut resized_setup = None;
         if let Some(run) = self.last_run.as_ref().filter(|_| self.showing_run) {
             self.dashboard.render(
                 &mut frame,
                 &run.state.snapshot(),
                 run.alive(),
                 &run.output(),
+                focus_progress,
             );
-            let setup = self.setup_height.is_none().then(|| {
-                self.setup_height = Some(height);
-                self.setup.render_with_style_height(width, height, height)
-            });
-            frame.dashboard(setup.as_ref());
         } else {
-            if let Some(old_height) = self
-                .setup_height
-                .replace(height)
-                .filter(|&old| old != height)
-            {
-                resized_setup = Some(
-                    self.setup
-                        .render_with_style_height(width, height, old_height),
-                );
-            }
-            self.setup.render(&mut frame);
+            self.setup.render(&mut frame, focus_progress);
         }
         if !matches!(self.layer, Layer::None) {
             frame.cover_setup();
-            frame.dim_for_modal();
+            frame.shade_for_modal(1.0);
         }
         match &mut self.layer {
             Layer::None => {}
-            Layer::Guide(guide) => guide.render(&mut frame),
-            Layer::Prompt(prompt) => prompt.render(&mut frame),
-            Layer::Picker(picker) => picker.render(&mut frame),
-            Layer::Menu { items, .. } => items.render(&mut frame),
-        }
-        if let Some(before_resize) = resized_setup {
-            frame.resize_underlay(before_resize);
-        }
-        frame.picker_setup_press = self.picker_button_press.take().map(Box::new);
-        if matches!(self.layer, Layer::Prompt(_)) && self.picker_price {
-            frame.picker_price = true;
-        } else {
-            self.picker_price = false;
-        }
-        frame.accepted_picker_price = std::mem::take(&mut self.accepted_picker_price);
-        let pending = std::mem::take(&mut self.pending_notices);
-        if std::mem::take(&mut self.reused_result) {
-            frame.mark_reused_result();
-        } else if pending > 0 && matches!(self.layer, Layer::None) {
-            let mut underlay = frame.clone();
-            Self::paint_notices(
-                &mut underlay,
-                &self.notices[..self.notices.len().saturating_sub(pending)],
-            );
-            frame.before_notices = Some(Box::new(underlay));
+            Layer::Guide(guide) => guide.render(&mut frame, modal_progress),
+            Layer::Prompt(prompt) => prompt.render(&mut frame, modal_progress),
+            Layer::Picker(picker) => picker.render(&mut frame, modal_progress),
+            Layer::Menu { items, .. } => items.render(&mut frame, modal_progress),
+            Layer::Commands(commands) => commands.render(&mut frame, modal_progress),
         }
         self.notice_hits = Self::paint_notices(&mut frame, &self.notices);
         frame
     }
 
     fn paint_notices(frame: &mut Frame, notices: &[Notice]) -> Vec<(usize, DamageRegion)> {
-        use crossterm::style::Color;
-
         let mut hits = Vec::new();
-        let width = 60.min(frame.width.saturating_sub(2) / 2);
-        if width < 4 {
+        let width = (frame.width / 2)
+            .clamp(30, 56)
+            .min(frame.width.saturating_sub(2));
+        if width < 8 {
             return hits;
         }
-        let x = frame.width - width - 2;
-        let content_width = width - 3;
-        let background = rgb(52, 63, 73);
-        let fill = Style::new(Color::Reset, background);
-        let text = Style::new(LIGHT, background);
+        let x = frame.width - width - 1;
+        let content_width = width - 4;
+        let text = Style::new(LIGHT, SURFACE);
         let mut bottom = frame.height.saturating_sub(1);
         for (index, notice) in notices.iter().enumerate().rev() {
-            if bottom == 0 {
+            if bottom < 2 {
                 break;
             }
             let lines = crate::observe::wrap_terminal(&notice.text, content_width);
-            let height = lines.len() + 2;
-            let top = bottom.saturating_sub(height);
-            let clip = height.saturating_sub(bottom);
+            let body = lines.len().min(bottom - 1);
+            let padding = usize::from(bottom > body + 1);
+            let top = bottom - body - 1 - padding;
             let area = DamageRegion::new(x..x + width, top..bottom);
-            frame.modal_box(&area);
-            frame.fill(x, top, width, bottom - top, fill);
-            let color = match notice.severity {
-                Severity::Information => rgb(78, 191, 113),
-                Severity::Warning => rgb(255, 166, 43),
-                Severity::Error => rgb(186, 60, 91),
+            frame.cover_cursor_in(&area);
+            frame.fill(x, top, width, bottom - top, text);
+            let (label, color) = match notice.severity {
+                Severity::Information => ("Status", MINT),
+                Severity::Warning => ("Attention", AMBER),
+                Severity::Error => ("Error", rgb(247, 152, 151)),
             };
-            for row in top..bottom {
-                frame.text(x, row, "▌", 1, Style::new(color, background));
-                frame.segment(x + width, row);
-                if let Some(line) = (row - top + clip)
-                    .checked_sub(1)
-                    .and_then(|line| lines.get(line))
-                {
-                    frame.segment(x + width - 1, row);
-                    frame.text(x + 2, row, line.trim_end(), content_width, text);
+            frame.text(
+                x + 2,
+                top,
+                label,
+                content_width,
+                Style::new(color, SURFACE).bold(),
+            );
+            for (line, value) in lines.iter().take(body).enumerate() {
+                let value = value.trim_end();
+                if line + 1 == body && body < lines.len() {
+                    let prefix = terminal::cell_prefix(value, content_width - 1);
+                    frame.text(
+                        x + 2,
+                        top + 1 + line,
+                        &format!("{prefix}…"),
+                        content_width,
+                        text,
+                    );
+                } else {
+                    frame.text(x + 2, top + 1 + line, value, content_width, text);
                 }
             }
-            frame.notice_geometry(area.clone());
             hits.push((index, area));
             bottom = top.saturating_sub(1);
         }
@@ -1024,46 +1188,172 @@ fn event_loop(app: &mut App<'_>) -> io::Result<()> {
             if height == 0 { 24 } else { height },
         )
     };
-    let reported_size = crossterm::terminal::size().unwrap_or_default();
-    let fallback_dimensions = reported_size.0 == 0 || reported_size.1 == 0;
-    let mut dimensions = terminal_size(reported_size);
+    let current_size = || {
+        crossterm::terminal::window_size()
+            .ok()
+            .map(|size| terminal_size((size.columns, size.rows)))
+    };
+    let mut dimensions = terminal_size(crossterm::terminal::size().unwrap_or_default());
+    let mut background_at = Instant::now();
+    let reduced_motion = reduced_motion();
+    let mut modal_motion = EasedReveal::new(reduced_motion || !terminal.supports_color_motion());
+    let mut focus_motion = EasedReveal::new(reduced_motion);
+    let mut modal = None;
+    let mut focused = app.focus_target();
+    let mut last_modal_progress = 1.0;
+    let mut last_focus_progress = 1.0;
+    let mut dirty = true;
+    let mut pending_input = None;
     while app.running {
-        app.tick();
+        let now = Instant::now();
+        let terminal_due = terminal
+            .time_until_refresh()
+            .is_some_and(|wait| wait.is_zero());
+        let background_due = app.waiting_for_background() && now >= background_at;
+        if background_due {
+            dirty |= app.poll_writer_checks();
+            dirty |= app.poll_run();
+            background_at = now + BACKGROUND_POLL;
+        }
         if !app.running {
             break;
         }
+        if (background_due || terminal_due)
+            && let Layer::Picker(picker) = &mut app.layer
+        {
+            dirty |= picker.tick();
+        }
+        let notice_count = app.notices.len();
+        app.notices.retain(|notice| now < notice.expires);
+        dirty |= app.notices.len() != notice_count;
+        let active_modal = app.modal_surface();
+        if active_modal != modal {
+            if active_modal.is_some() {
+                modal_motion.reveal(now);
+            } else {
+                modal_motion.settle();
+            }
+            modal = active_modal;
+        }
+        let modal_progress = modal_motion.value(now);
+        let target = app.focus_target();
+        if target != focused {
+            focus_motion.reveal(now);
+            focused = target;
+        }
+        let focus_progress = focus_motion.value(now);
+
         let (width, height) = (usize::from(dimensions.0), usize::from(dimensions.1));
-        let initial_layout = terminal
-            .needs_initial_layout(fallback_dimensions, dimensions)
-            .then(|| app.setup.initial_layout(width, height));
-        let frame = app.frame(width, height);
-        terminal.draw(frame, initial_layout.as_ref())?;
-        let poll = Duration::from_millis(90);
-        let poll = terminal
-            .time_until_refresh()
-            .map_or(poll, |blink| blink.min(poll));
-        if event::poll(poll)? {
-            loop {
-                let event = event::read()?;
-                if let Event::Resize(width, height) = event {
-                    dimensions = terminal_size((width, height));
-                }
-                let width = usize::from(dimensions.0);
-                let height = usize::from(dimensions.1);
-                if !app.showing_run
-                    && matches!(app.layer, Layer::None)
-                    && app.setup.focus == Control::Draft
-                    && matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release && (key.code == KeyCode::F(1) || key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('n' | 'o'))))
-                    && terminal.reveal_setup_caret_before_modal()
-                {
-                    terminal.draw(app.frame(width, height), None)?;
-                }
-                app.event(event, width, height);
-                if !app.running || !event::poll(Duration::ZERO)? {
+        if dirty
+            || terminal_due
+            || modal_progress != last_modal_progress
+            || focus_progress != last_focus_progress
+        {
+            terminal.draw(app.frame(width, height, modal_progress, focus_progress))?;
+            dirty = false;
+            last_modal_progress = modal_progress;
+            last_focus_progress = focus_progress;
+        }
+
+        let before_poll = Instant::now();
+        let poll = [
+            app.waiting_for_background().then_some(background_at),
+            modal_motion.refresh_at(now),
+            focus_motion.refresh_at(now),
+            app.notices.iter().map(|notice| notice.expires).min(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|deadline| deadline.saturating_duration_since(before_poll))
+        .chain(terminal.time_until_refresh())
+        .min()
+        .unwrap_or(IDLE_WAIT);
+        if pending_input.is_none() && !event::poll(poll)? {
+            continue;
+        }
+        if let Some(size) = current_size().filter(|&size| size != dimensions) {
+            // Crossterm can return queued keys before the matching resize signal.
+            dimensions = size;
+            dirty = true;
+        }
+        let (width, height) = (usize::from(dimensions.0), usize::from(dimensions.1));
+        for _ in 0..INPUT_BATCH {
+            let input = pending_input.take().map_or_else(event::read, Ok)?;
+            match input {
+                Event::Resize(columns, rows) => {
+                    let size = current_size().unwrap_or_else(|| terminal_size((columns, rows)));
+                    dirty |= size != dimensions;
+                    dimensions = size;
+                    // A resize changes the geometry used to interpret pointer input.
                     break;
                 }
+                Event::Mouse(_) if dirty => {
+                    // A preceding event changed the layout. Paint its hit areas first.
+                    pending_input = Some(input);
+                    break;
+                }
+                _ => dirty |= app.event(input, width, height),
+            }
+            // The Unix input source needs a positive timeout to return buffered events.
+            if !app.running || !event::poll(INPUT_COALESCE)? {
+                break;
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EasedReveal, MOTION_FRAME, MOTION_FRAMES};
+    use std::time::Instant;
+
+    #[test]
+    fn reveal_eases_out_then_stops_scheduling_frames() {
+        let start = Instant::now();
+        let mut motion = EasedReveal::new(false);
+        assert_eq!(motion.value(start), 1.0);
+        motion.reveal(start);
+        assert_eq!(motion.value(start), 0.0);
+        assert_eq!(motion.refresh_at(start), Some(start + MOTION_FRAME));
+
+        let first = motion.value(start + MOTION_FRAME);
+        let second = motion.value(start + MOTION_FRAME * 2);
+        assert!(0.0 < first && first < second && second < 1.0);
+        assert!(second - first < first);
+
+        let settled = start + MOTION_FRAME * MOTION_FRAMES;
+        assert_eq!(motion.value(settled), 1.0);
+        assert_eq!(motion.refresh_at(settled), None);
+
+        motion.reveal(settled);
+        motion.settle();
+        assert_eq!(motion.value(settled), 1.0);
+        assert_eq!(motion.refresh_at(settled), None);
+    }
+
+    #[test]
+    fn reduced_motion_never_schedules_an_in_between_frame() {
+        let start = Instant::now();
+        let mut motion = EasedReveal::new(true);
+        motion.reveal(start);
+        assert_eq!(motion.value(start), 1.0);
+        assert_eq!(motion.refresh_at(start), None);
+    }
+
+    #[test]
+    fn drained_writer_channel_stops_background_polling() {
+        use super::App;
+        use serde_json::json;
+        use std::sync::mpsc;
+
+        let options = json!({});
+        let mut app = App::new(json!({}), "", &options);
+        let (send, receive) = mpsc::channel();
+        app.writer_checks = Some(receive);
+        assert!(app.waiting_for_background());
+        drop(send);
+        assert!(!app.poll_writer_checks());
+        assert!(!app.waiting_for_background());
+    }
 }

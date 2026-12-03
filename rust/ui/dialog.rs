@@ -3,27 +3,39 @@
 use super::edit::{Editor, input_start};
 use super::terminal::CARET_INTERVAL;
 use super::terminal::{
-    BACKGROUND, DamageRegion, Frame, LIGHT, MenuGeometry, PromptMount, ReadingFooter,
-    ReadingGeometry, SURFACE, Style, centered_box, rgb, width,
+    AMBER, BACKGROUND, FOCUS, Frame, INK, LIGHT, MINT, MUTED, PAPER, PAPER_MUTED, PAPER_RULE, RULE,
+    SURFACE, Style, blend_color, centered_box, rgb, width,
 };
 use crate::observe::wrap_terminal;
 use crate::providers::Member;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
 use crossterm::style::Color;
-use std::{
-    io,
-    path::{Path, PathBuf},
-    time::Instant,
-};
-
-const ACCENT: Color = rgb(254, 166, 43);
-const PROMPT_TEXT: Color = rgb(225, 225, 225);
-const INPUT_BG: Color = rgb(39, 39, 39);
-const COMPACT_INPUT_BG: Color = rgb(38, 38, 38);
-const PRIMARY_BG: Color = rgb(0, 83, 170);
+use std::{io, path::PathBuf, time::Instant};
+use unicode_segmentation::UnicodeSegmentation;
 
 const OPEN_INSTRUCTIONS: &str =
     "Enter the path of a plain text or Markdown file. The file replaces the text in the editor.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModalSurface {
+    Guide,
+    GuideTopic(usize),
+    Prompt,
+    PromptHelp,
+    Picker,
+    PickerMenu(&'static str),
+    PickerReading(&'static str),
+    Menu,
+}
+
+pub(super) fn modal_heading(ink: Color, canvas: Color, progress: f32) -> Style {
+    let accent = if canvas == PAPER {
+        rgb(0, 94, 82)
+    } else {
+        MINT
+    };
+    Style::new(blend_color(accent, ink, progress), canvas).bold()
+}
 
 pub enum PromptKind {
     Open,
@@ -44,10 +56,8 @@ pub struct Prompt {
     reading: bool,
     scroll: usize,
     hint_scroll: usize,
-    mounted: bool,
-    validation_changed: bool,
+    has_error: bool,
     caret_next: Instant,
-    caret_reset: bool,
     caret_visible: bool,
 }
 
@@ -58,6 +68,14 @@ pub enum PromptAction {
 }
 
 impl Prompt {
+    pub(super) fn modal_surface(&self) -> ModalSurface {
+        if self.reading {
+            ModalSurface::PromptHelp
+        } else {
+            ModalSurface::Prompt
+        }
+    }
+
     pub fn focused_editor(&mut self) -> Option<&mut Editor> {
         (!self.reading && self.focus == 0).then(|| {
             self.restart_caret();
@@ -77,15 +95,13 @@ impl Prompt {
         )
     }
 
-    pub fn save(directory: &Path, value: String) -> Self {
+    pub fn save(value: String) -> Self {
         Self::new(
             PromptKind::Save,
             "Save result",
             "Save result",
-            format!(
-                "The run folder is {}. Choose a file name or path.",
-                directory.display()
-            ),
+            "Enter a name or path. Relative paths start in the folder where you launched deslop."
+                .to_owned(),
             value,
             "File name or path",
             "Save",
@@ -143,16 +159,14 @@ impl Prompt {
             reading: false,
             scroll: 0,
             hint_scroll: 0,
-            mounted: false,
-            validation_changed: false,
+            has_error: false,
             caret_next: Instant::now() + CARET_INTERVAL,
-            caret_reset: true,
             caret_visible: true,
         }
     }
 
     fn restart_caret(&mut self) {
-        self.caret_reset = true;
+        self.caret_next = Instant::now() + CARET_INTERVAL;
         self.caret_visible = true;
     }
 
@@ -161,13 +175,16 @@ impl Prompt {
         self.hint = format!("{message}\n{}", self.instructions);
         self.hint_scroll = 0;
         self.focus = 0;
-        self.validation_changed = true;
+        self.has_error = true;
         self.restart_caret();
     }
 
     pub fn key(&mut self, key: KeyEvent, width: usize, height: usize) -> PromptAction {
         if self.reading {
-            let viewport = height.min(30).saturating_sub(1);
+            let viewport = reading_layout(width, height, &self.hint)
+                .0
+                .body_height()
+                .max(1);
             if key.code == KeyCode::Esc {
                 self.reading = false;
                 self.restart_caret();
@@ -176,23 +193,21 @@ impl Prompt {
             }
             return PromptAction::None;
         }
-        if self.focus == 0 {
-            self.restart_caret();
+        let geometry = self.geometry(width, height);
+        let buttons = self.buttons(&geometry);
+        let focusable = self.focusable(&geometry, &buttons);
+        if !focusable.contains(&self.focus) {
+            self.focus = 0;
         }
         match key.code {
             KeyCode::Esc => return PromptAction::Close,
             KeyCode::Enter if self.focus == 2 => return PromptAction::Close,
             KeyCode::Enter if self.focus != 3 => return PromptAction::Submit,
-            KeyCode::F(1) => {
+            KeyCode::F(1) | KeyCode::Enter => {
                 self.reading = true;
                 self.scroll = 0;
             }
             KeyCode::Tab | KeyCode::BackTab => {
-                let focusable: Vec<_> = [0, 1, 2, 3]
-                    .into_iter()
-                    .filter(|&field| field != 2 || width >= 19)
-                    .filter(|&field| field != 3 || (height >= 6 && !self.hint.is_empty()))
-                    .collect();
                 let current = focusable
                     .iter()
                     .position(|&field| field == self.focus)
@@ -214,6 +229,7 @@ impl Prompt {
             }
             _ if self.focus == 0 => {
                 self.value.handle(key, false, usize::MAX);
+                self.restart_caret();
             }
             _ => {}
         }
@@ -222,45 +238,32 @@ impl Prompt {
 
     pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> PromptAction {
         if self.reading {
-            let bottom = (height + height.min(30)) / 2;
-            let left = width.saturating_sub(78) / 2;
-            if y + 1 == bottom && (left..left + 9).contains(&x) {
+            if reading_close_hit(x, y, width, height, &self.hint) {
                 self.reading = false;
                 self.restart_caret();
             }
             return PromptAction::None;
         }
-        let geometry = self.geometry(width, height);
-        let g = &geometry;
-        if x < g.left || x >= g.left + g.width || y < g.top || y >= g.top + g.height {
-            return PromptAction::None;
+        let g = self.geometry(width, height);
+        if g.height >= 3
+            && y == g.title_row()
+            && let Some(column) = self.help_column(&g)
+            && (column..column + width_of_help()).contains(&x)
+        {
+            self.reading = true;
+            self.scroll = 0;
         }
-        if g.compact && y == g.title_row() {
-            if g.width >= 16 && g.width < 19 && x >= g.left + 8 {
-                return PromptAction::Close;
-            }
-            if g.width < 19 || x >= g.left + super::terminal::width(self.compact_title) + 2 {
-                self.reading = true;
-                self.scroll = 0;
-            }
-        }
-        let button_row = g.button_row();
-        let active = if g.compact {
-            y == button_row
-        } else {
-            (button_row - 1..=button_row + 1).contains(&y)
-        };
-        if active {
-            let (first, second, _, _) = self.buttons(g);
-            let start = g.left + g.inset();
-            if (start..start + first).contains(&x) {
+        if g.height >= 2 && y == g.button_row() {
+            let buttons = self.buttons(&g);
+            let start = g.x();
+            if (start..start + buttons.submit_w).contains(&x) {
                 return PromptAction::Submit;
             }
-            if (start + first + 1..start + first + 1 + second).contains(&x) {
+            let cancel = start + buttons.submit_w + 1;
+            if (cancel..cancel + buttons.cancel_w).contains(&x) {
                 return PromptAction::Close;
             }
         }
-        self.focus = 0;
         PromptAction::None
     }
 
@@ -276,23 +279,16 @@ impl Prompt {
             return false;
         }
         let g = self.geometry(width, height);
-        let column = g.left + g.inset();
-        let row = g.input_row();
-        let inset = if g.compact { 0 } else { 3 };
+        let inset = g.input_inset();
         let shown = g.inner().saturating_sub(2 * inset);
-        let inside_row = if g.compact {
-            y == row
-        } else {
-            (row - 1..=row + 1).contains(&y)
-        };
         if kind == MouseEventKind::Down(MouseButton::Left) {
-            if !inside_row || !(column..column + g.inner()).contains(&x) {
+            if y != g.input_row() || !(g.x()..g.x() + g.inner()).contains(&x) {
                 return false;
             }
             self.focus = 0;
         }
         let start = input_start(&self.value, shown);
-        let offset = x.saturating_sub(column + inset).min(shown);
+        let offset = x.saturating_sub(g.x() + inset).min(shown);
         let target = self.value.input_target(start, offset);
         let handled = self.value.pointer(kind, target);
         if handled {
@@ -308,154 +304,135 @@ impl Prompt {
         }
         let g = self.geometry(width, height);
         let start = g.title_row() + 1;
-        let column = g.left + g.inset();
+        let column = g.x();
         if (start..start + g.help_rows).contains(&y) && (column..column + g.inner()).contains(&x) {
             self.hint_scroll = self.hint_scroll.saturating_add_signed(distance);
         }
     }
 
     fn geometry(&self, width: usize, height: usize) -> PromptGeometry {
-        let compact = width < 52 || height < 16;
-        let w = if compact {
-            width.min(60)
-        } else {
-            (width * 4 / 5).min(90)
-        };
-        let inset = if compact { 0 } else { 3 };
-        let help_rows = if height < 6 {
-            0
-        } else {
-            wrap_terminal(&self.hint, w.saturating_sub(2 * inset))
-                .len()
-                .min(
-                    height
-                        .saturating_sub(if compact { 3 } else { 12 })
-                        .clamp(1, 8),
-                )
-        };
-        let h = (help_rows + if compact { 3 } else { 13 }).min(height);
+        let compact = width < 48 || height < 10;
+        let w = width.min(if compact { 52 } else { 76 });
+        let inset = if compact { usize::from(w >= 32) * 2 } else { 3 };
+        let base = if compact { 3 } else { 8 };
+        let help_limit = height.saturating_sub(base).min(6);
+        let help_lines = wrap_terminal(&self.hint, w.saturating_sub(2 * inset)).len();
+        let help_rows = help_lines.min(help_limit);
+        let h = (base + help_rows).min(height);
         PromptGeometry {
             left: (width - w) / 2,
             top: (height - h) / 2,
             width: w,
             height: h,
+            inset,
             help_rows,
+            help_lines,
             compact,
         }
     }
 
-    fn buttons(&self, g: &PromptGeometry) -> (usize, usize, String, &'static str) {
-        let mut submit = if g.compact {
-            format!("Enter {}", self.submit)
+    fn buttons(&self, g: &PromptGeometry) -> PromptButtons {
+        let inner = g.inner();
+        let variants = if g.compact {
+            [format!("Enter {}", self.submit), self.submit.into()]
         } else {
-            self.submit.into()
+            [format!("Enter  {}", self.submit), self.submit.into()]
         };
-        if submit.len() + 2 > g.width {
-            submit = "Enter".into();
-        }
-        let cancel = if g.width < 23 {
-            "Esc"
-        } else if g.compact {
-            "Esc Cancel"
-        } else {
-            "Cancel"
-        };
-        let left = if g.compact { submit.len() + 2 } else { 16 };
-        let right = if g.width < 19 {
-            0
-        } else if g.compact {
-            cancel.len() + 2
-        } else {
-            16
-        };
-        (
-            left.min(g.inner()),
-            right.min(g.inner().saturating_sub(left + 1)),
+        let cancel = if inner >= 26 { "Esc  Cancel" } else { "Esc" };
+        let pad = if inner >= 13 { 2 } else { 0 };
+        let cancel_w = if inner >= 8 { width(cancel) + pad } else { 0 };
+        let right = cancel_w + usize::from(cancel_w != 0);
+        let left = inner.saturating_sub(right);
+        let submit = variants
+            .into_iter()
+            .find(|label| width(label) + pad <= left)
+            .unwrap_or_else(|| self.submit.into());
+        PromptButtons {
+            submit_w: (width(&submit) + pad).min(left),
+            cancel_w,
             submit,
             cancel,
-        )
+        }
     }
 
-    pub fn render(&mut self, frame: &mut Frame) {
+    fn focusable(&self, g: &PromptGeometry, buttons: &PromptButtons) -> Vec<usize> {
+        let mut fields = vec![0];
+        if g.height >= 2 && buttons.submit_w != 0 {
+            fields.push(1);
+        }
+        if g.height >= 2 && buttons.cancel_w != 0 {
+            fields.push(2);
+        }
+        if g.help_rows > 0 && g.help_lines > g.help_rows {
+            fields.push(3);
+        }
+        fields
+    }
+
+    fn title(&self, g: &PromptGeometry) -> &'static str {
+        if self.has_error || g.compact {
+            self.compact_title
+        } else {
+            self.title
+        }
+    }
+
+    fn help_column(&self, g: &PromptGeometry) -> Option<usize> {
+        let help = width_of_help();
+        (g.inner() >= width(self.title(g)) + help + 2).then(|| g.x() + g.inner() - help)
+    }
+
+    pub fn render(&mut self, frame: &mut Frame, progress: f32) {
+        if self.reading {
+            render_reading(frame, self.title, &self.hint, &mut self.scroll, progress);
+            return;
+        }
         let now = Instant::now();
-        if self.focus == 0 && self.caret_next <= now {
-            // Consume a reset at the next scheduled tick, before starting a new interval.
-            if !std::mem::take(&mut self.caret_reset) {
-                self.caret_visible = self.reading || !self.caret_visible;
-            }
+        if !super::reduced_motion() && self.caret_next <= now {
+            self.caret_visible = !self.caret_visible;
             self.caret_next = now + CARET_INTERVAL;
         }
+        frame.hide_cursor();
         let g = self.geometry(frame.width, frame.height);
         if g.width == 0 || g.height == 0 {
             return;
         }
-        let fill = Style::new(Color::Reset, SURFACE);
-        let edge = Style::new(ACCENT, SURFACE);
-        let ink = Style::new(PROMPT_TEXT, SURFACE);
-        frame.fill(g.left, g.top, g.width, g.height, fill);
-        let box_area = DamageRegion::rect(g.left, g.top, g.width, g.height);
-        frame.modal_box(&box_area);
-        frame.prompt_bounds = Some(box_area.clone());
-        if std::mem::take(&mut self.validation_changed) {
-            frame.prompt_refresh = Some(box_area.clone());
+        let buttons = self.buttons(&g);
+        if !self.focusable(&g, &buttons).contains(&self.focus) {
+            self.focus = 0;
+            self.restart_caret();
         }
-        if !g.compact {
-            let bar = |character: char| format!("█{}█", character.to_string().repeat(g.width - 2));
-            frame.text(g.left, g.top, &bar('▀'), g.width, edge);
-            frame.text(g.left, g.top + g.height - 1, &bar('▄'), g.width, edge);
-            for row in [g.top, g.top + g.height - 1] {
-                frame.segments(row, [g.left + 1, g.left + g.width - 1]);
-            }
-            for row in g.top + 1..g.top + g.height - 1 {
-                frame.text(g.left, row, "█", 1, edge);
-                frame.text(g.left + g.width - 1, row, "█", 1, edge);
-                frame.segment(g.left + 1, row);
-                if row > g.top + 1 && row < g.top + g.height - 2 {
-                    frame.segments(row, [g.left + g.inset(), g.left + g.width - g.inset()]);
-                }
-            }
-        }
-        let x = g.left + g.inset();
+        let paper = g.width >= 40 && g.height >= 7;
+        let (canvas, ink, note) = if paper {
+            (PAPER, INK, PAPER_MUTED)
+        } else {
+            (SURFACE, LIGHT, MUTED)
+        };
+        frame.fill(g.left, g.top, g.width, g.height, Style::new(ink, canvas));
+        let x = g.x();
         let y = g.title_row();
         let inner = g.inner();
-        let title = if !g.compact {
-            self.title
-        } else if g.width < 19 || (width(self.compact_title) + 9 > inner && g.height < 6) {
-            ""
-        } else {
-            self.compact_title
-        };
-        let title_w = width(title);
-        frame.text(x, y, title, inner, edge.bold());
-        frame.segments(y, [x, x + title_w]);
-        frame.widget_edges(y, x, x + inner);
-        if g.compact && (title_w == 0 || title_w + 9 <= inner) {
-            let column = if title_w == 0 { x } else { x + title_w + 2 };
-            if title_w > 0 {
-                frame.fill(x + title_w, y, 2, 1, edge.bold());
+        if g.height >= 3 {
+            let title = if self.has_error && !paper {
+                Style::new(AMBER, canvas).bold()
+            } else {
+                modal_heading(ink, canvas, progress)
+            };
+            frame.text(x, y, self.title(&g), inner, title);
+            if let Some(column) = self.help_column(&g) {
+                frame.text(
+                    column,
+                    y,
+                    PROMPT_HELP,
+                    width_of_help(),
+                    Style::new(if paper { INK } else { MINT }, canvas).underline(),
+                );
             }
-            let help = if g.width >= 16 && g.width < 19 {
-                "F1 Help Esc back"
-            } else {
-                "F1 Help"
-            };
-            frame.text(
-                column,
-                y,
-                help,
-                inner.saturating_sub(column - x),
-                ink.bold().underline(),
-            );
-            frame.segments(y, [column, column + width(help)]);
         }
+
         let help = wrap_terminal(&self.hint, inner);
-        let hint_style =
-            if matches!(self.kind, PromptKind::Price(_)) && self.hint != self.instructions {
-                Style::new(rgb(255, 107, 107), SURFACE)
-            } else {
-                ink
-            };
         self.hint_scroll = self.hint_scroll.min(help.len().saturating_sub(g.help_rows));
+        let hint_bg = if self.focus == 3 { FOCUS } else { canvas };
         for (i, text) in help
             .iter()
             .skip(self.hint_scroll)
@@ -463,103 +440,69 @@ impl Prompt {
             .enumerate()
         {
             let row = y + i + 1;
-            let text = text.trim_end();
-            frame.text(x, row, text, inner, hint_style);
-            frame.segments(row, [x, x + width(text)]);
-            frame.widget_edges(row, x, x + inner);
+            let error_line = self.has_error && i + self.hint_scroll == 0;
+            let tone = if error_line && !paper {
+                AMBER
+            } else if self.focus == 3 {
+                LIGHT
+            } else {
+                note
+            };
+            let style = if error_line {
+                Style::new(tone, hint_bg).bold()
+            } else {
+                Style::new(tone, hint_bg)
+            };
+            frame.fill(x, row, inner, 1, style);
+            frame.text(x, row, text.trim_end(), inner, style);
         }
         self.render_input(frame, &g, self.focus == 0);
-        let (submit_w, cancel_w, submit, cancel) = self.buttons(&g);
-        self.render_button(frame, &g, x, submit_w, &submit, true);
-        if cancel_w > 0 {
-            self.render_button(frame, &g, x + submit_w + 1, cancel_w, cancel, false);
-        }
-        if !g.compact {
-            for row in g.button_row() - 1..=g.button_row() + 1 {
-                frame.widget_boundary(x + inner, row);
-            }
-        }
-        if !self.mounted {
-            self.mounted = true;
-            let mut unfocused = frame.clone();
-            self.render_input(&mut unfocused, &g, false);
-            let button_rows = if g.compact {
-                g.button_row()..g.button_row() + 1
+        if g.height >= 2 {
+            let row = g.button_row();
+            let primary = if self.focus == 1 {
+                Style::new(BACKGROUND, MINT)
+            } else if paper {
+                Style::new(PAPER, INK)
             } else {
-                g.button_row() - 1..g.button_row() + 2
+                Style::new(MINT, FOCUS)
             };
-            let input_end = g.input_row() + if g.compact { 1 } else { 2 };
-            let mut buttons = vec![x..x + submit_w];
-            if cancel_w > 0 {
-                buttons.push(x + submit_w + 1..x + submit_w + 1 + cancel_w);
-            }
-            frame.prompt_mount = Some(PromptMount {
-                first: box_area,
-                input: DamageRegion::new(x..x + inner, g.title_row()..input_end),
-                buttons,
-                button_rows,
-                unfocused: Box::new(unfocused),
-                dashboard: matches!(self.kind, PromptKind::Save),
-            });
-        }
-        if self.reading {
-            frame.dim_for_modal();
-            render_reading(frame, self.title, &self.hint, &mut self.scroll);
+            let secondary = if self.focus == 2 {
+                Style::new(BACKGROUND, MINT)
+            } else {
+                Style::new(note, canvas)
+            };
+            paint_button(
+                frame,
+                x,
+                row,
+                buttons.submit_w,
+                &buttons.submit,
+                primary.bold(),
+            );
+            paint_button(
+                frame,
+                x + buttons.submit_w + 1,
+                row,
+                buttons.cancel_w,
+                buttons.cancel,
+                secondary,
+            );
         }
     }
 
     fn render_input(&self, frame: &mut Frame, g: &PromptGeometry, focused: bool) {
-        let x = g.left + g.inset();
+        let x = g.x();
         let y = g.input_row();
         let inner = g.inner();
-        let bg = if !focused {
-            SURFACE
-        } else if g.compact {
-            COMPACT_INPUT_BG
-        } else {
-            INPUT_BG
-        };
-        let fill = Style::new(Color::Reset, bg);
+        let bg = if focused { FOCUS } else { BACKGROUND };
         let input_style = Style::new(LIGHT, bg);
-        let input_rows = if g.compact { y..y + 1 } else { y - 1..y + 2 };
-        for row in input_rows.clone() {
-            frame.widget_edges(row, x, x + inner);
-        }
-        if input_rows.end <= frame.height {
-            frame.prompt_input = Some(DamageRegion::new(x..x + inner, input_rows));
-        }
         frame.fill(x, y, inner, 1, input_style);
-        if !g.compact && inner >= 2 {
-            let edge = if focused {
-                rgb(1, 120, 212)
-            } else {
-                rgb(25, 25, 25)
-            };
-            let end = x + inner - 1;
-            for row in y - 1..=y + 1 {
-                frame.text(x, row, "▊", 1, Style::new(edge, SURFACE).reverse());
-                frame.text(end, row, "▎", 1, Style::new(edge, SURFACE));
-                frame.segments(row, [x + 1, end]);
-            }
-            frame.text(
-                x + 1,
-                y - 1,
-                &"▔".repeat(inner - 2),
-                inner - 2,
-                Style::new(edge, bg),
-            );
-            frame.text(
-                x + 1,
-                y + 1,
-                &"▁".repeat(inner - 2),
-                inner - 2,
-                Style::new(edge, bg),
-            );
-            frame.fill(x + 1, y, 2, 1, fill);
-            frame.fill(end.saturating_sub(2), y, 2, 1, fill);
+        let inset = g.input_inset();
+        if inset > 0 && focused {
+            frame.text(x, y, "›", 1, Style::new(MINT, bg).bold());
         }
-        let inner_x = x + if g.compact { 0 } else { 3 };
-        let inner_w = inner.saturating_sub(if g.compact { 0 } else { 6 });
+        let inner_x = x + inset;
+        let inner_w = inner.saturating_sub(2 * inset);
         if inner_w == 0 {
             return;
         }
@@ -570,98 +513,63 @@ impl Prompt {
         };
         let start = input_start(&self.value, inner_w);
         let text_style = if self.value.text.is_empty() {
-            let shade = if !focused {
-                115
-            } else if g.compact {
-                120
-            } else {
-                121
-            };
-            Style::new(rgb(shade, shade, shade), bg)
+            Style::new(if focused { LIGHT } else { MUTED }, bg).italic()
         } else {
             input_style
         };
         frame.text(inner_x, y, &value[start..], inner_w, text_style);
-        frame.segments(y, [inner_x, inner_x + width(&value[start..]).min(inner_w)]);
         if focused {
             if let Some(selected) = self.value.selection().filter(|range| range.end > start) {
                 let selected = selected.start.max(start)..selected.end;
                 let index = inner_x + width(&self.value.text[start..selected.start]);
                 let take = inner_w.saturating_sub(index - inner_x);
-                let selection = rgb(if g.compact { 44 } else { 45 }, 78, 116);
-                let style = Style::new(LIGHT, selection);
-                frame.text(index, y, &self.value.text[selected.clone()], take, style);
-                frame.segments(
+                frame.text(
+                    index,
                     y,
-                    [index, index + width(&self.value.text[selected]).min(take)],
+                    &self.value.text[selected],
+                    take,
+                    Style::new(MINT, BACKGROUND),
                 );
             }
             let cursor = width(&self.value.text[start..self.value.cursor]).min(inner_w - 1);
-            let value_offset = if self.value.text.is_empty() {
-                0
-            } else {
-                self.value.cursor
-            };
-            let at_cursor = value[value_offset..].chars().next().unwrap_or(' ');
-            let length = super::terminal::width(&at_cursor.to_string()).max(1);
-            frame.prompt_blink_at = Some(self.caret_next);
-            if self.reading || self.caret_visible {
-                let style = Style::new(BACKGROUND, LIGHT);
-                frame.save_prompt_caret_underlay(inner_x + cursor, y, length);
-                frame.text(inner_x + cursor, y, &at_cursor.to_string(), length, style);
-                frame.segments(y, [inner_x + cursor, inner_x + cursor + length]);
+            if super::reduced_motion() || self.caret_visible {
+                let glyph = value[self.value.cursor..]
+                    .graphemes(true)
+                    .next()
+                    .unwrap_or(" ");
+                let limit = inner_w - cursor;
+                let glyph = if width(glyph) == 0 || width(glyph) > limit {
+                    " "
+                } else {
+                    glyph
+                };
+                frame.text(
+                    inner_x + cursor,
+                    y,
+                    glyph,
+                    limit,
+                    Style::new(BACKGROUND, MINT),
+                );
             }
-            frame.cursor_to(inner_x + cursor + usize::from(!g.compact), y);
+            if !super::reduced_motion() {
+                frame.caret_deadline = Some(self.caret_next);
+            }
+            frame.cursor_to(inner_x + cursor, y);
         }
     }
+}
 
-    fn render_button(
-        &self,
-        frame: &mut Frame,
-        g: &PromptGeometry,
-        x: usize,
-        w: usize,
-        title: &str,
-        primary: bool,
-    ) {
-        let y = g.button_row();
-        let bg = if primary { PRIMARY_BG } else { SURFACE };
-        let color = if primary { rgb(255, 255, 255) } else { LIGHT };
-        let style = Style::new(color, bg).bold();
-        let style = if (primary && self.focus == 1) || (!primary && self.focus == 2) {
-            style.underline()
-        } else {
-            style
-        };
-        frame.fill(x, y, w, 1, Style::new(Color::Reset, bg));
-        if g.compact {
-            frame.fill(x, y, w, 1, style);
-            frame.centered(x, y, title, w, style);
-        } else {
-            let top = if primary {
-                rgb(109, 178, 255)
-            } else {
-                rgb(45, 45, 45)
-            };
-            let bottom = if primary {
-                rgb(0, 66, 149)
-            } else {
-                rgb(13, 13, 13)
-            };
-            frame.text(x, y - 1, &"▔".repeat(w), w, Style::new(top, bg));
-            frame.text(x, y + 1, &"▁".repeat(w), w, Style::new(bottom, bg));
-            let label_width = width(title) + 2;
-            let padding = w.saturating_sub(label_width) / 2;
-            frame.fill(x + padding, y, label_width.min(w), 1, style);
-            frame.centered(x, y, title, w, style);
-        }
-        let top = if g.compact { y } else { y - 1 };
-        let bottom = if g.compact { y } else { y + 1 };
-        for row in top..=bottom {
-            frame.widget_edges(row, x, x + w);
-            frame.segments(row, [x, x + w]);
-        }
-    }
+const PROMPT_HELP: &str = "F1 Help";
+
+fn width_of_help() -> usize {
+    width(PROMPT_HELP)
+}
+
+struct PromptButtons {
+    submit_w: usize,
+    cancel_w: usize,
+    submit: String,
+    cancel: &'static str,
 }
 
 struct PromptGeometry {
@@ -669,31 +577,66 @@ struct PromptGeometry {
     top: usize,
     width: usize,
     height: usize,
+    inset: usize,
     help_rows: usize,
+    help_lines: usize,
     compact: bool,
 }
 
 impl PromptGeometry {
-    fn inset(&self) -> usize {
-        if self.compact { 0 } else { 3 }
+    fn x(&self) -> usize {
+        self.left + self.inset
     }
     fn inner(&self) -> usize {
-        self.width.saturating_sub(2 * self.inset())
+        self.width.saturating_sub(2 * self.inset)
+    }
+    fn input_inset(&self) -> usize {
+        if self.inner() >= 12 { 2 } else { 0 }
     }
     fn title_row(&self) -> usize {
-        self.top + if self.compact { 0 } else { 3 }
+        self.top + if self.compact { 0 } else { 2 }
     }
     fn input_row(&self) -> usize {
-        self.title_row() + self.help_rows + if self.compact { 1 } else { 2 }
+        if self.height < 3 {
+            self.top
+        } else {
+            self.title_row() + self.help_rows + 1
+        }
     }
     fn button_row(&self) -> usize {
-        self.input_row() + if self.compact { 1 } else { 4 }
+        self.top + self.height.saturating_sub(if self.compact { 1 } else { 3 })
     }
 }
 
-const TOPICS: &[(&str, &[&str])] = &[
+fn paint_button(frame: &mut Frame, x: usize, y: usize, w: usize, label: &str, style: Style) {
+    frame.fill(x, y, w, 1, style);
+    frame.centered(x, y, label, w, style);
+}
+
+pub(super) fn modal_border(frame: &mut Frame, left: usize, top: usize, w: usize, h: usize) {
+    let edge = Style::new(RULE, SURFACE);
+    let middle = "─".repeat(w - 2);
+    frame.text(left, top, &format!("╭{middle}╮"), w, edge);
+    frame.text(left, top + h - 1, &format!("╰{middle}╯"), w, edge);
+    for row in top + 1..top + h - 1 {
+        frame.text(left, row, "│", 1, edge);
+        frame.text(left + w - 1, row, "│", 1, edge);
+    }
+}
+
+const TOPICS: &[(&str, &str, &[&str])] = &[
+    (
+        "Start an edit",
+        "From draft to result",
+        &[
+            "Paste your draft. Use Ctrl+O to open a plain text or Markdown file.",
+            "Open Writer team to add a writer, then choose Start run or press Ctrl+R. The writers and checker receive the text and may charge until it passes or you stop.",
+            "Press t to read the result. To save a copy, press w.",
+        ],
+    ),
     (
         "Connect a provider",
+        "Set up a key",
         &[
             "A provider runs an AI model. An API key connects this app to your account and can spend its credit. The checker uses OpenRouter.",
             "1. Open https://openrouter.ai/settings/keys in your browser. Sign in, create a key, set a spending limit if you want one, and copy the key.",
@@ -704,6 +647,7 @@ const TOPICS: &[(&str, &[&str])] = &[
     ),
     (
         "Writers and cost",
+        "Choose models and check rates",
         &[
             "Writers propose edits. A separate checker, Jev, scores the writing and checks the meaning. Starting sends your text to the services used by the selected writers and checker. Testing a writer also makes a service request.",
             "Open Writer team to see each writer, provider and price. Adding another copy of a writer gives it another place on the team. A fallback writer can try a focused edit when progress stalls.",
@@ -712,6 +656,7 @@ const TOPICS: &[(&str, &[&str])] = &[
     ),
     (
         "How edits are checked",
+        "Understand scores and meaning",
         &[
             "A unit is a section of your text. In each round, writers suggest edits for units that still need work. Each suggestion is a try. The dashboard lets you read a try and see why it advanced or was rejected.",
             "Content checks protect details such as numbers and quotations. Jev checks whether edits preserve meaning and scores 31 writing criteria. Each criterion has a minimum score, called its floor. The average helps you track progress.",
@@ -720,15 +665,17 @@ const TOPICS: &[(&str, &[&str])] = &[
     ),
     (
         "Keyboard shortcuts",
+        "Find commands by screen",
         &[
-            "In setup, use Tab or Shift+Tab to move between controls. Enter activates a button. Ctrl+O opens a text file, Ctrl+N adds a writer, Ctrl+T tests the team, and Ctrl+R starts the run.",
-            "In the writer team table, use the arrows to select a writer. Press a to add, p to set a price, or Delete, Backspace or d to remove a copy. Press t to test the team. In the model list, Space marks a model and Ctrl+S adds the marked models. Esc cancels.",
-            "During a run, press g for Sections and keys. The menu lists the actions available now. Scroll with the arrows or Page Up and Page Down. Esc returns to the overview. Press s to stop after the round or x to stop now.",
-            "In help, use Tab to move, Enter to choose, and the arrows to scroll. Esc goes back one screen. F1 closes the guide.",
+            "In setup, use Tab or Shift+Tab to move between controls. Enter activates a button. Ctrl+O opens a text file, Ctrl+N adds a writer, Ctrl+T tests the team, and Ctrl+R starts the run. F8 toggles the Writing desk.",
+            "In the writer team table, use the arrows to select a writer. Press a to add, p to set a price, or Delete, Backspace or d to remove a copy. Press t to test the team. In the model picker, F2 chooses a provider, F3 opens details, and F4 sorts the models. Space marks a focused model. Ctrl+S adds the marked models. Esc cancels.",
+            "In setup and during a run, F2 opens searchable Actions. During a run, g opens Sections and keys. Scroll with the arrows or Page Up and Page Down. Esc returns to the overview. Press s or q to finish the current round and stop, or x to stop now.",
+            "In help, use Tab or the arrows to move through topics, Enter to choose, and the arrows to scroll a topic. Esc goes back one screen. F1 closes the guide.",
         ],
     ),
     (
         "Read and keep a result",
+        "Inspect, copy, or save",
         &[
             "After the run ends, press t to read the returned text. Press c to copy it, w to save it, or u to put it into setup for another edit. Open Sections and keys for the same actions. Press b to return to setup with the original input.",
             "PASS means the final document passed every required check. FAIL means a final check found a problem. INCOMPLETE means the run ended without a final decision. NO_EDITABLE_CONTENT means the app found only protected material and returned it unchanged.",
@@ -737,17 +684,34 @@ const TOPICS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const INTRO: &str = "Paste your draft, create your writer team, then choose Start run or press Ctrl+R. Your team and the checker receive your text and may charge until it passes or you stop. After the run, press t to read the result.\n\nChoose a topic. Use Tab and Enter, or click.";
+const GUIDE_TOPICS_HEADING: &str = "Help";
 
-#[derive(Default)]
 pub struct Guide {
     current: Option<usize>,
     focus: Option<usize>,
     offset: usize,
     reveal: bool,
+    viewport: Option<(usize, usize)>,
+}
+
+impl Default for Guide {
+    fn default() -> Self {
+        Self {
+            current: None,
+            focus: Some(0),
+            offset: 0,
+            reveal: true,
+            viewport: None,
+        }
+    }
 }
 
 impl Guide {
+    pub(super) fn modal_surface(&self) -> ModalSurface {
+        self.current
+            .map_or(ModalSurface::Guide, ModalSurface::GuideTopic)
+    }
+
     pub fn scroll_by(&mut self, distance: isize) {
         self.offset = self.offset.saturating_add_signed(distance);
     }
@@ -766,11 +730,11 @@ impl Guide {
             KeyCode::Tab | KeyCode::BackTab if self.current.is_some() => {
                 self.focus = self.focus.is_none().then_some(TOPICS.len());
             }
-            KeyCode::Tab => {
+            KeyCode::Tab | KeyCode::Down if self.current.is_none() => {
                 self.focus = Some(self.focus.map_or(0, |i| (i + 1) % (TOPICS.len() + 1)));
                 self.reveal = true;
             }
-            KeyCode::BackTab => {
+            KeyCode::BackTab | KeyCode::Up if self.current.is_none() => {
                 self.focus = Some(
                     self.focus
                         .filter(|&i| i > 0)
@@ -778,23 +742,23 @@ impl Guide {
                 );
                 self.reveal = true;
             }
-            code => self.offset = super::navigate(self.offset, code, viewport, usize::MAX),
+            code => self.offset = super::navigate(self.offset, code, viewport.min(29), usize::MAX),
         }
         false
     }
 
     pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> bool {
-        let (left, top, w, h) = centered_box(width, height, 76, 30);
-        if x < left || x >= left + w || y < top || y >= top + h {
+        let panel = self.panel(width, height);
+        if panel.w == 0 || panel.h == 0 || !panel.columns().contains(&x) {
             return false;
         }
-        if y == top + h - 1 {
+        let back = self.back_label();
+        if y == panel.footer() && x < panel.x() + super::terminal::width(back) {
             return self.back();
         }
-        if self.current.is_none() {
-            let topic_offset = topic_start(w.saturating_sub(2));
-            let line = y.saturating_sub(top).saturating_add(self.offset);
-            if let Some(topic) = line.checked_sub(topic_offset).filter(|&n| n < TOPICS.len()) {
+        if self.current.is_none() && (panel.body_top()..panel.footer()).contains(&y) {
+            let topic = y - panel.body_top() + self.offset;
+            if topic < TOPICS.len() {
                 self.select(topic);
             }
         }
@@ -819,191 +783,276 @@ impl Guide {
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame) {
-        let bounds @ (_, _, w, h) = centered_box(frame.width, frame.height, 76, 30);
-        if w == 0 || h == 0 {
+    fn back_label(&self) -> &'static str {
+        if self.current.is_some() {
+            "Esc  Topics"
+        } else {
+            "Esc  Close"
+        }
+    }
+
+    fn panel(&self, width: usize, height: usize) -> ReadingPanel {
+        if self.current.is_some() {
+            ReadingPanel::new(width, height)
+        } else {
+            ReadingPanel::with_limit(width, height, TOPICS.len() + 5)
+        }
+    }
+
+    pub fn render(&mut self, frame: &mut Frame, progress: f32) {
+        let panel = self.panel(frame.width, frame.height);
+        if panel.w == 0 || panel.h == 0 {
             return;
         }
-        let text_width = w.saturating_sub(2);
-        let body_height = h - 1;
-        let base = Style::new(PROMPT_TEXT, SURFACE);
-        let button = Style::new(LIGHT, SURFACE).underline();
-        let highlight = Style::new(LIGHT, INPUT_BG).bold();
-        let mut lines: Vec<(String, Style, bool)> = Vec::new();
-        if let Some(topic) = self.current {
-            let (title, paragraphs) = TOPICS[topic];
-            lines.push((title.to_owned(), base.bold(), false));
-            lines.push((String::new(), base, false));
+        let body = Style::new(INK, PAPER);
+        let mut lines = Vec::new();
+        let heading = if let Some(topic) = self.current {
+            let (title, _, paragraphs) = TOPICS[topic];
             lines.extend(
-                wrap_terminal(&paragraphs.join("\n\n"), text_width)
+                wrap_terminal(&paragraphs.join("\n\n"), panel.text_width())
                     .into_iter()
-                    .map(|line| (line, base, false)),
+                    .map(|line| (line, body)),
             );
+            title
         } else {
-            lines.push(("Edit your first text".into(), base.bold(), false));
-            lines.extend(
-                wrap_terminal(INTRO, text_width)
-                    .into_iter()
-                    .map(|line| (line, base, false)),
-            );
-            let start = lines.len();
-            for (index, (title, _)) in TOPICS.iter().enumerate() {
-                let style = if self.focus == Some(index) {
-                    highlight
+            for (index, (title, summary, _)) in TOPICS.iter().enumerate() {
+                let focused = self.focus == Some(index);
+                let marker = if focused { "› " } else { "  " };
+                let style = if focused {
+                    Style::new(PAPER, INK).bold()
                 } else {
-                    button
+                    body
                 };
-                lines.push(((*title).into(), style, true));
+                let line = if panel.text_width() >= 52 {
+                    format!("{marker}{title:<24}  {summary}")
+                } else {
+                    format!("{marker}{title}")
+                };
+                lines.push((line, style));
             }
-            if self.reveal
+            if (self.reveal || self.viewport != Some((panel.w, panel.h)))
                 && let Some(index) = self.focus.filter(|&i| i < TOPICS.len())
             {
-                self.offset = self.offset.min(start + index);
-                if body_height > 0 {
-                    self.offset = self
-                        .offset
-                        .max((start + index + 1).saturating_sub(body_height));
-                }
+                self.offset = super::reveal(self.offset, index..index + 1, panel.body_height());
             }
-        }
+            GUIDE_TOPICS_HEADING
+        };
+        self.viewport = Some((panel.w, panel.h));
         self.reveal = false;
-        let back = if self.current.is_some() {
-            "Back to topics"
+        let back = self.back_label();
+        let footer_focus = self.focus == Some(TOPICS.len());
+        let keys = if self.current.is_none() {
+            "↑↓ Topics  Enter Open"
         } else {
-            "Close help"
+            panel.scroll_hint(lines.len())
         };
-        let shown = if self.focus == Some(TOPICS.len()) {
-            highlight
-        } else {
-            button
-        };
-        paint_reading(frame, bounds, &lines, &mut self.offset, Some((back, shown)));
+        panel.paint(
+            frame,
+            heading,
+            modal_heading(INK, PAPER, progress),
+            &lines,
+            &mut self.offset,
+            back,
+            keys,
+            footer_focus,
+        );
     }
 }
 
-fn compact_button(frame: &mut Frame, x: usize, y: usize, w: usize, label: &str, style: Style) {
-    let label_w = width(label);
-    let size = (label_w + 2).min(w);
-    let start = x + (w - size) / 2;
-    frame.fill(start, y, size, 1, style);
-    if size >= 2 {
-        frame.text(start + 1, y, label, size - 2, style);
-    } else if size == 1 {
-        frame.text(start, y, label, size, style);
-    }
-    frame.segments(y, [start, start + size]);
+const READING_CLOSE: &str = "Esc  Close";
+
+pub(super) fn reading_close_hit(
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    details: &str,
+) -> bool {
+    let (panel, _) = reading_layout(width, height, details);
+    panel.h > 0
+        && y == panel.footer()
+        && panel.columns().contains(&x)
+        && x < panel.x() + super::terminal::width(READING_CLOSE)
 }
 
-fn topic_start(columns: usize) -> usize {
-    1 + wrap_terminal(INTRO, columns).len()
-}
-
-pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mut usize) {
-    let bounds @ (_, _, w, h) = centered_box(frame.width, frame.height, 78, 30);
-    if w < 2 || h == 0 {
+pub fn render_reading(
+    frame: &mut Frame,
+    title: &str,
+    details: &str,
+    scroll: &mut usize,
+    progress: f32,
+) {
+    let (panel, lines) = reading_layout(frame.width, frame.height, details);
+    if panel.w == 0 || panel.h == 0 {
         return;
     }
-    let base = Style::new(PROMPT_TEXT, SURFACE);
-    let lines: Vec<_> = wrap_terminal(&format!("{title}\n\n{details}"), w)
-        .into_iter()
-        .map(|line| {
-            let style = if line.trim_end().is_empty() {
-                base
-            } else {
-                base.bold()
-            };
-            (line, style, false)
-        })
-        .collect();
-    paint_reading(frame, bounds, &lines, scroll, None);
+    let body = Style::new(INK, PAPER);
+    let lines: Vec<_> = lines.into_iter().map(|line| (line, body)).collect();
+    panel.paint(
+        frame,
+        title,
+        modal_heading(INK, PAPER, progress),
+        &lines,
+        scroll,
+        READING_CLOSE,
+        panel.scroll_hint(lines.len()),
+        false,
+    );
 }
 
-fn paint_reading(
-    frame: &mut Frame,
-    (left, top, w, h): (usize, usize, usize, usize),
-    lines: &[(String, Style, bool)],
-    scroll: &mut usize,
-    guide_button: Option<(&str, Style)>,
-) {
-    let guide = guide_button.is_some();
-    let margin = usize::from(guide);
-    let x = left + margin;
-    let right = left + w.saturating_sub(margin);
-    let content_width = w.saturating_sub(2 * margin);
-    let body_height = h - 1;
-    let y = top + body_height;
-    let box_region = DamageRegion::rect(left, top, w, h);
-    frame.fill(left, top, w, h, Style::new(Color::Reset, SURFACE));
-    frame.modal_box(&box_region);
-    if guide {
-        for row in top..y {
-            frame.segments(row, [x, right]);
-        }
-    }
-    *scroll = (*scroll).min(lines.len().saturating_sub(body_height));
-    let visible = &lines[*scroll..lines.len().min(*scroll + body_height)];
-    for (row, (line, style, centered)) in visible.iter().enumerate() {
-        let row = top + row;
-        if guide {
-            frame.widget_edges(row, x, right);
-            frame.segments(row, [x, right]);
-        }
-        if *centered {
-            compact_button(frame, x, row, content_width, line, *style);
-        } else {
-            let line = line.trim_end();
-            if line.is_empty() {
-                frame.empty_segment(x, row, *style);
-            } else {
-                frame.text(x, row, line, content_width, *style);
-                if guide {
-                    frame.segment(x, row);
-                }
-                frame.segment(x + width(line), row);
-            }
-        }
-    }
-    let footer = if let Some((back, style)) = guide_button {
-        compact_button(frame, left, y, w, back, style);
-        ReadingFooter::Guide
+fn reading_layout(width: usize, height: usize, details: &str) -> (ReadingPanel, Vec<String>) {
+    let full = ReadingPanel::new(width, height);
+    let lines = wrap_terminal(details, full.text_width());
+    let panel = ReadingPanel::with_limit(width, height, (lines.len() + 5).clamp(7, 22));
+    let lines = if panel.text_width() == full.text_width() {
+        lines
     } else {
-        let footer = Style::new(rgb(226, 226, 226), COMPACT_INPUT_BG);
-        frame.fill(left, y, w, 1, Style::new(Color::Reset, COMPACT_INPUT_BG));
-        frame.text(left, y, "Esc Close", w, footer.underline());
-        if frame.width >= 21 {
-            frame.text(left + 9, y, "  ↑↓ Scroll", w.saturating_sub(9), footer);
-        }
-        ReadingFooter::Close(footer)
+        wrap_terminal(details, panel.text_width())
     };
-    frame.reading_pane(ReadingGeometry {
-        footer,
-        box_region,
-        content_region: DamageRegion::new(x..right, top..top + visible.len()),
-        footer_region: DamageRegion::rect(left, y, w, 1),
-    });
+    (panel, lines)
+}
+
+struct ReadingPanel {
+    left: usize,
+    top: usize,
+    w: usize,
+    h: usize,
+}
+
+impl ReadingPanel {
+    fn new(width: usize, height: usize) -> Self {
+        Self::with_limit(width, height, 22)
+    }
+
+    fn with_limit(width: usize, height: usize, max_height: usize) -> Self {
+        let (left, top, w, h) = centered_box(width, height, 66, max_height);
+        Self { left, top, w, h }
+    }
+
+    fn bordered(&self) -> bool {
+        self.w >= 26 && self.h >= 9
+    }
+
+    fn x(&self) -> usize {
+        self.left
+            + if self.bordered() {
+                3
+            } else if self.w >= 20 {
+                1
+            } else {
+                0
+            }
+    }
+
+    fn text_width(&self) -> usize {
+        self.w.saturating_sub(2 * (self.x() - self.left))
+    }
+
+    fn columns(&self) -> std::ops::Range<usize> {
+        self.x()..self.x() + self.text_width()
+    }
+
+    fn title_row(&self) -> usize {
+        self.top + if self.bordered() { 1 } else { 0 }
+    }
+
+    fn body_top(&self) -> usize {
+        if self.h >= 3 {
+            self.title_row() + if self.bordered() { 2 } else { 1 }
+        } else {
+            self.top
+        }
+    }
+
+    fn footer(&self) -> usize {
+        self.top + self.h.saturating_sub(1 + usize::from(self.bordered()))
+    }
+
+    fn body_height(&self) -> usize {
+        self.footer().saturating_sub(self.body_top())
+    }
+
+    fn scroll_hint(&self, lines: usize) -> &'static str {
+        if self.body_height() != 0 && lines > self.body_height() {
+            "↑↓ Scroll"
+        } else {
+            ""
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &self,
+        frame: &mut Frame,
+        title: &str,
+        title_ink: Style,
+        lines: &[(String, Style)],
+        scroll: &mut usize,
+        back: &str,
+        keys: &str,
+        back_focused: bool,
+    ) {
+        let body = Style::new(INK, PAPER);
+        let footer = Style::new(PAPER_MUTED, PAPER);
+        let rule = Style::new(PAPER_RULE, PAPER);
+        let link = if back_focused {
+            Style::new(PAPER, INK).bold()
+        } else {
+            body.underline()
+        };
+        let x = self.x();
+        let w = self.text_width();
+        frame.hide_cursor();
+        frame.fill(self.left, self.top, self.w, self.h, body);
+        if self.h >= 3 {
+            frame.text(x, self.title_row(), title, w, title_ink);
+        }
+        if self.bordered() {
+            frame.text(x, self.title_row() + 1, &"─".repeat(w), w, rule);
+        }
+        let body_height = self.body_height();
+        *scroll = (*scroll).min(lines.len().saturating_sub(body_height));
+        for (i, (line, style)) in lines.iter().skip(*scroll).take(body_height).enumerate() {
+            let row = self.body_top() + i;
+            frame.fill(x, row, w, 1, *style);
+            frame.text(x, row, line.trim_end(), w, *style);
+        }
+        let row = self.footer();
+        frame.text(x, row, back, w, link);
+        let keys_w = width(keys);
+        if w >= width(back) + keys_w + 2 {
+            frame.text(x + w - keys_w, row, keys, keys_w, footer);
+        }
+    }
 }
 
 pub struct Menu<A> {
-    title: String,
+    title: &'static str,
     pub rows: Vec<(String, Option<A>)>,
     selected: usize,
     offset: usize,
     hits: Vec<(usize, usize)>,
     reveal: bool,
     detail_colors: Vec<Color>,
+    viewport: Option<MenuLayout>,
 }
 
 impl<A: Clone> Menu<A> {
-    pub fn new(title: &str, rows: Vec<(String, Option<A>)>, selected: usize) -> Self {
+    pub fn new(title: &'static str, rows: Vec<(String, Option<A>)>, selected: usize) -> Self {
         Self {
-            title: title.into(),
+            title,
             rows,
             selected,
             offset: 0,
             hits: Vec::new(),
             reveal: true,
             detail_colors: Vec::new(),
+            viewport: None,
         }
+    }
+
+    pub(super) fn title(&self) -> &'static str {
+        self.title
     }
 
     pub fn with_detail_colors(mut self, colors: Vec<Color>) -> Self {
@@ -1023,12 +1072,29 @@ impl<A: Clone> Menu<A> {
             KeyCode::Tab => KeyCode::Down,
             code => code,
         };
-        let end = super::navigate(old, direction, height.min(24).saturating_sub(3), last);
-        let step = if end < old { -1 } else { 1 };
+        let page = self
+            .viewport
+            .map_or(height.min(24), |layout| layout.body_height)
+            .max(1);
+        let end = super::navigate(old, direction, page, last);
+        let step = if matches!(direction, KeyCode::Home | KeyCode::Down | KeyCode::PageDown) {
+            1
+        } else {
+            -1
+        };
         let mut index = end;
         while self.rows[index].1.is_none() {
             let candidate = index.saturating_add_signed(step).min(last);
             if candidate == index {
+                let actionable = if index == last {
+                    (old..=last).rev().find(|&i| self.rows[i].1.is_some())
+                } else {
+                    (0..=old).find(|&i| self.rows[i].1.is_some())
+                };
+                if let Some(i) = actionable {
+                    self.selected = i;
+                    self.reveal = true;
+                }
                 return None;
             }
             index = candidate;
@@ -1044,154 +1110,163 @@ impl<A: Clone> Menu<A> {
     }
 
     pub fn cancel_hit(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
-        let (left, top, w, h) = centered_box(width, height, 48, 24);
-        if height < 6 || y != top + h - 1 {
+        let Some(layout) = self
+            .viewport
+            .filter(|layout| layout.screen == (width, height))
+        else {
             return false;
-        }
-        let label = menu_keys(width);
-        let start = left
-            + w.saturating_sub(super::terminal::width(label) + 9) / 2
-            + super::terminal::width(label);
-        (start..start + 9).contains(&x)
+        };
+        layout.footer == Some(y)
+            && (layout.x..layout.x + layout.inner.min(super::terminal::width(MENU_CLOSE)))
+                .contains(&x)
     }
 
     pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> Option<A> {
-        let (left, _, w, _) = centered_box(width, height, 48, 24);
-        if x < left || x >= left + w {
+        let layout = self
+            .viewport
+            .filter(|layout| layout.screen == (width, height))?;
+        if !(layout.x..layout.x + layout.inner).contains(&x) {
             return None;
         }
         let (_, index) = self.hits.iter().find(|(row, _)| *row == y)?;
         self.rows.get(*index).and_then(|(_, action)| action.clone())
     }
 
-    pub fn render(&mut self, frame: &mut Frame) {
-        let (left, top, w, h) = centered_box(frame.width, frame.height, 48, 24);
-        if w == 0 || h == 0 {
+    pub fn render(&mut self, frame: &mut Frame, progress: f32) {
+        let screen = (frame.width, frame.height);
+        let w = frame.width.min(54);
+        if w == 0 || frame.height == 0 {
             return;
         }
-        let bordered = frame.height >= 6 && w >= 2;
-        let margin = usize::from(bordered);
-        let menu_h = h.saturating_sub(margin);
-        let body_height = menu_h.saturating_sub(margin * 2);
-        let body_w = w.saturating_sub(margin * 2);
-        let normal = Style::new(LIGHT, INPUT_BG);
-        let highlighted = Style::new(rgb(221, 237, 249), rgb(1, 120, 212)).bold();
-        let disabled = Style::new(rgb(121, 121, 121), INPUT_BG);
-        let border = Style::new(ACCENT, INPUT_BG);
-        frame.fill(left, top, w, menu_h, normal);
-        frame.modal_box(&DamageRegion::rect(left, top, w, h));
-        if bordered {
-            let title_max = w.saturating_sub(6);
-            let mut label = String::new();
-            for character in self.title.chars() {
-                if width(&label) + super::terminal::width(&character.to_string()) > title_max {
-                    break;
-                }
-                label.push(character);
-            }
-            let title = format!(
-                "╭─ {label} {}╮",
-                "─".repeat(w.saturating_sub(width(&label) + 5))
-            );
-            frame.text(left, top, &title, w, border);
-            for offset in [1, 2, width(&label) + 4, w - 1] {
-                frame.segment(left + offset, top);
-            }
-            let bottom = top + menu_h - 1;
-            frame.text(left, bottom, &format!("╰{}╯", "─".repeat(w - 2)), w, border);
-            frame.segments(bottom, [left + 1, left + w - 1]);
-            for y in top + 1..bottom {
-                frame.text(left, y, "│", 1, border);
-                frame.text(left + w - 1, y, "│", 1, border);
-                frame.segments(y, [left + 1, left + w - 1]);
-            }
-        }
-
-        let content_lines: Vec<(usize, String, Option<Color>)> = self
+        let bordered = frame.height >= 8 && w >= 26;
+        let inset = if bordered { 2 } else { usize::from(w >= 20) };
+        let inner = w.saturating_sub(2 * inset);
+        let marker_w = if inner >= 12 { 2 } else { 0 };
+        let text_w = inner.saturating_sub(marker_w);
+        let lines: Vec<_> = self
             .rows
             .iter()
             .enumerate()
             .flat_map(|(option, (label, _))| {
-                let (summary, detail) = self
+                let detail = self
                     .detail_colors
                     .get(option)
-                    .and_then(|&color| label.split_once('\n').map(|(a, b)| (a, Some((b, color)))))
-                    .unwrap_or((label, None));
-                wrap_terminal(summary, body_w)
+                    .and_then(|&color| label.split_once('\n').map(|(a, b)| (a, b, color)));
+                let summary = detail.map_or(label.as_str(), |(summary, _, _)| summary);
+                wrap_terminal(summary, text_w)
                     .into_iter()
-                    .map(move |line| (option, line, None))
-                    .chain(detail.into_iter().flat_map(move |(text, color)| {
-                        wrap_terminal(text, body_w)
+                    .enumerate()
+                    .map(move |(i, line)| (option, line, i == 0, None))
+                    .chain(detail.into_iter().flat_map(move |(_, text, color)| {
+                        wrap_terminal(text, text_w)
                             .into_iter()
-                            .map(move |line| (option, line, Some(color)))
+                            .map(move |line| (option, line, false, Some(color)))
                     }))
             })
             .collect();
-        let start = content_lines.partition_point(|(option, _, _)| *option < self.selected);
-        let end = content_lines.partition_point(|(option, _, _)| *option <= self.selected);
-        if self.reveal {
-            self.offset = super::reveal(self.offset, start..end, body_height);
+        let rows = lines.len().max(1);
+        let title = usize::from(frame.height >= 3);
+        let footer = usize::from(frame.height >= 2);
+        let edge = usize::from(bordered);
+        let h = (rows + title + footer + 2 * edge).min(frame.height.min(24));
+        let (left, top, _, _) = centered_box(frame.width, frame.height, w, h);
+        let layout = MenuLayout {
+            screen,
+            x: left + inset,
+            inner,
+            body_height: h.saturating_sub(title + footer + 2 * edge),
+            footer: (footer > 0).then(|| top + h - 1 - edge),
+        };
+        let body_top = top + title + edge;
+        let body_height = layout.body_height;
+        let normal = Style::new(LIGHT, SURFACE);
+        let highlighted = Style::new(MINT, FOCUS).bold();
+        let muted = Style::new(MUTED, SURFACE);
+        frame.hide_cursor();
+        frame.fill(left, top, w, h, normal);
+        if bordered {
+            modal_border(frame, left, top, w, h);
+        }
+        if title > 0 {
+            frame.text(
+                layout.x,
+                top + edge,
+                self.title,
+                inner,
+                modal_heading(LIGHT, SURFACE, progress),
+            );
+        }
+        if self.reveal || self.viewport != Some(layout) {
+            let start = lines.partition_point(|(option, _, _, _)| *option < self.selected);
+            let end = lines.partition_point(|(option, _, _, _)| *option <= self.selected);
+            self.offset = super::reveal(
+                self.offset,
+                start..end.min(start + body_height),
+                body_height,
+            );
             self.reveal = false;
         }
-        self.offset = self
-            .offset
-            .min(content_lines.len().saturating_sub(body_height));
+        self.viewport = Some(layout);
+        self.offset = self.offset.min(lines.len().saturating_sub(body_height));
         self.hits.clear();
-        for (i, (option, text, color)) in content_lines
-            .iter()
-            .skip(self.offset)
-            .take(body_height)
-            .enumerate()
+        for (i, (option, text, first, color)) in
+            lines.iter().skip(self.offset).take(body_height).enumerate()
         {
-            let y = top + margin + i;
-            let style = if *option == self.selected {
+            let y = body_top + i;
+            let selectable = self.rows[*option].1.is_some();
+            let selected = selectable && *option == self.selected;
+            let style = if selected {
                 highlighted
-            } else if self.rows[*option].1.is_none() && self.rows[*option].0 == "Actions" {
-                normal.bold()
-            } else if self.rows[*option].1.is_none() {
-                disabled
-            } else {
+            } else if selectable {
                 normal
-            };
-            frame.fill(left + margin, y, body_w, 1, style);
-            let text_style = if self.detail_colors.get(*option).is_some() {
-                style.bold()
             } else {
-                style
+                muted
             };
+            frame.fill(layout.x, y, inner, 1, style);
+            if *first && selected && marker_w > 0 {
+                frame.text(layout.x, y, "›", 1, style);
+            }
+            let ink = if selected {
+                style
+            } else {
+                color.map_or(style, |fg| Style { fg, ..style })
+            };
+            frame.text(layout.x + marker_w, y, text.trim_end(), text_w, ink);
+            if selectable {
+                self.hits.push((y, *option));
+            }
+        }
+        if let Some(y) = layout.footer {
             frame.text(
-                left + margin,
+                layout.x,
                 y,
-                text,
-                body_w,
-                color.map_or(text_style, |fg| Style { fg, ..text_style }),
+                MENU_CLOSE,
+                inner,
+                Style::new(MINT, SURFACE).underline(),
             );
-            frame.segments(y, [left + margin, left + margin + width(text).min(body_w)]);
-            self.hits.push((y, *option));
+            let keys = menu_keys(inner);
+            let keys_w = width(keys);
+            frame.text(layout.x + inner - keys_w, y, keys, keys_w, muted);
         }
-        let footer_ink = Style::new(PROMPT_TEXT, SURFACE);
-        let columns = left..left + w;
-        if bordered {
-            let y = top + h - 1;
-            let label = menu_keys(frame.width);
-            frame.fill(left, y, w, 1, Style::new(Color::Reset, SURFACE));
-            let x = left + w.saturating_sub(width(label) + 9) / 2;
-            frame.text(x, y, label, w, footer_ink);
-            frame.text(x + width(label), y, "Esc Close", w, footer_ink.underline());
-        }
-        frame.menu_geometry = Some(MenuGeometry {
-            list: DamageRegion::new(columns.clone(), top..top + menu_h),
-            footer: bordered.then(|| DamageRegion::new(columns, top + h - 1..top + h)),
-            footer_ink,
-        });
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MenuLayout {
+    screen: (usize, usize),
+    x: usize,
+    inner: usize,
+    body_height: usize,
+    footer: Option<usize>,
+}
+
+const MENU_CLOSE: &str = "Esc  Close";
+
 fn menu_keys(width: usize) -> &'static str {
     if width >= 36 {
-        "↑↓ Move  Enter Select  "
+        "↑↓ Move  Enter Select"
     } else if width >= 22 {
-        "↑↓  Enter  "
+        "↑↓  Enter"
     } else {
         ""
     }
@@ -1226,6 +1301,87 @@ pub fn read_draft(path: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn compact_prompt_reconciles_keyboard_focus_with_visible_actions() {
+        let mut prompt = Prompt::open();
+        let geometry = prompt.geometry(19, 4);
+        let buttons = prompt.buttons(&geometry);
+        assert!(buttons.cancel_w >= width(buttons.cancel));
+        assert!(buttons.submit_w + 1 + buttons.cancel_w <= geometry.inner());
+        prompt.key(press(KeyCode::Tab), 19, 4);
+        prompt.key(press(KeyCode::Tab), 19, 4);
+        assert_eq!(prompt.focus, 2);
+        prompt.render(&mut Frame::new(7, 2), 1.0);
+        assert_eq!(prompt.focus, 0);
+        assert!(matches!(
+            prompt.key(press(KeyCode::Enter), 7, 2),
+            PromptAction::Submit
+        ));
+        assert!(matches!(
+            prompt.key(press(KeyCode::Esc), 7, 2),
+            PromptAction::Close
+        ));
+    }
+
+    #[test]
+    fn reading_hints_follow_wrapped_content_after_resize() {
+        let (wide, wide_lines) = reading_layout(120, 40, OPEN_INSTRUCTIONS);
+        let (narrow, narrow_lines) = reading_layout(28, 5, OPEN_INSTRUCTIONS);
+        assert_eq!(wide.scroll_hint(wide_lines.len()), "");
+        assert_eq!(narrow.scroll_hint(narrow_lines.len()), "↑↓ Scroll");
+    }
+
+    #[test]
+    fn guide_is_actionable_on_first_paint_and_reveals_focus_after_resize() {
+        let mut guide = Guide::default();
+        guide.render(&mut Frame::new(44, 12), 1.0);
+        assert!(!guide.key(press(KeyCode::Enter), 11));
+        assert_eq!(guide.current, Some(0));
+        assert!(!guide.key(press(KeyCode::Esc), 11));
+        for _ in 0..4 {
+            guide.key(press(KeyCode::Down), 11);
+        }
+        let panel = ReadingPanel::new(32, 4);
+        guide.render(&mut Frame::new(32, 4), 1.0);
+        assert_eq!(guide.focus, Some(4));
+        assert!(guide.offset <= 4 && 4 < guide.offset + panel.body_height());
+        guide.click(panel.x() + 1, panel.body_top() + 4 - guide.offset, 32, 4);
+        assert_eq!(guide.current, Some(4));
+        guide.click(panel.x() + 20, panel.footer(), 32, 4);
+        assert_eq!(guide.current, Some(4));
+        guide.click(panel.x(), panel.footer(), 32, 4);
+        assert_eq!(guide.current, None);
+    }
+
+    #[test]
+    fn narrow_menu_reveals_selected_action_headline_and_skips_headings() {
+        let mut menu = Menu::new(
+            "Actions",
+            vec![
+                ("First".to_owned(), Some(1)),
+                ("Break".to_owned(), None),
+                (
+                    "Selected action with an extended explanation".to_owned(),
+                    Some(3),
+                ),
+                ("Closing information".to_owned(), None),
+            ],
+            0,
+        );
+        menu.render(&mut Frame::new(16, 3), 1.0);
+        assert_eq!(menu.key(press(KeyCode::Down), 3), None);
+        assert_eq!(menu.selected, 2);
+        menu.render(&mut Frame::new(10, 3), 1.0);
+        assert_eq!(menu.offset, 2);
+        assert_eq!(menu.click(2, 1, 10, 3), Some(3));
+        assert_eq!(menu.key(press(KeyCode::End), 3), None);
+        assert_eq!(menu.key(press(KeyCode::Enter), 3), Some(3));
+    }
 
     #[test]
     fn typing_replaces_the_prefilled_price() {

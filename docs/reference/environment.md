@@ -40,7 +40,11 @@ The key for [`opencode-go`](providers.md#opencode-go) writers. See [the writer t
 
 ### `TEXTUAL_ANIMATIONS`
 
-`none` turns off the run screen's fading and blinking. See [the search](../learn/search.md#the-best-text-and-the-archive).
+`none` turns off animated transitions, fading and caret blinking. See [the search](../learn/search.md#the-best-text-and-the-archive).
+
+### `DESLOP_REDUCED_MOTION`
+
+Set to `1`, `true`, or `yes` to use settled frames immediately and keep the caret steady while you follow [the search](../learn/search.md).
 
 ### `XDG_CONFIG_HOME`
 

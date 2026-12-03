@@ -1,9 +1,11 @@
 //! Watch event logs as they are appended. The report and watcher use the same summaries.
 mod terminal;
 
-use std::io;
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -17,7 +19,7 @@ use super::report::{
 use super::{
     array, display, folder_name, folders, items, num, read_events, string, summarize, truth,
 };
-use terminal::Terminal;
+use terminal::{Layout, Terminal, dimensions};
 
 crate::regexes! {
     ROUND = r"^round (\d+): .*; (\d+) tries over";
@@ -25,8 +27,6 @@ crate::regexes! {
     STALL = r"^\s*(?:(part \d+): )?nothing beat the best.*\((\d+)/(\d+)\)";
     BEST = r"^\s*(?:(part \d+): )?new best";
 }
-
-const KEYS: &str = "↑/↓ Select text · f Follow active text · j/k Scroll details · q Close watcher";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
@@ -154,31 +154,38 @@ impl Live {
 
 struct TextRun {
     name: String,
+    directory: PathBuf,
     summary: Value,
     live: Live,
 }
 
 impl TextRun {
-    fn status(&self) -> (&'static str, Style) {
+    fn status(&self) -> (&'static str, &'static str, Style) {
         match self.live.phase {
-            Phase::Queued => ("Waiting to start", Style::White),
-            Phase::Done if self.live.status == "error" => ("Run error", Style::BrightRed),
-            Phase::Done if self.live.status == "stopped" => ("Stopped", Style::BrightYellow),
+            Phase::Queued => ("Queued", "Waiting to start", Style::White),
+            Phase::Done if self.live.status == "error" => ("Error", "Run error", Style::BrightRed),
+            Phase::Done if self.live.status == "stopped" => {
+                ("Stopped", "Stopped", Style::BrightYellow)
+            }
             Phase::Done => match recorded_outcome(&self.summary) {
-                Some("PASS") => ("Passed final validation", Style::BrightGreen),
-                Some("FAIL") => ("Failed final validation", Style::BrightRed),
-                Some("INCOMPLETE") => ("Final validation incomplete", Style::BrightYellow),
-                Some("NO_EDITABLE_CONTENT") => ("No editable content", Style::White),
-                _ => ("Finished", Style::White),
+                Some("PASS") => ("Passed", "Passed final validation", Style::BrightGreen),
+                Some("FAIL") => ("Failed", "Failed final validation", Style::BrightRed),
+                Some("INCOMPLETE") => (
+                    "Incomplete",
+                    "Final validation incomplete",
+                    Style::BrightYellow,
+                ),
+                Some("NO_EDITABLE_CONTENT") => ("No text", "No editable content", Style::White),
+                _ => ("Finished", "Finished", Style::White),
             },
-            _ => ("In progress", Style::BrightCyan),
+            _ => ("Running", "In progress", Style::BrightCyan),
         }
     }
 
     fn detail(&self) -> Lines {
         let s = &self.summary;
         let live = &self.live;
-        let (status, style) = self.status();
+        let (_, status, style) = self.status();
         let mut rows = vec![(Style::Bold, self.name.clone()), (style, status.to_owned())];
         if live.phase == Phase::Queued {
             rows.text("This text has no run events yet. The watcher checks for new events.");
@@ -325,6 +332,44 @@ impl TextRun {
     }
 }
 
+const PREVIEW_BYTES: u64 = 4096;
+
+struct DraftPreview {
+    path: PathBuf,
+    label: &'static str,
+    stamp: Option<(SystemTime, u64)>,
+    text: String,
+    truncated: bool,
+}
+
+impl DraftPreview {
+    fn read(path: PathBuf, label: &'static str, stamp: Option<(SystemTime, u64)>) -> Option<Self> {
+        // A named pipe can appear in a watched directory. Never block the UI on it.
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+            .ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(PREVIEW_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        let truncated = bytes.len() > PREVIEW_BYTES as usize;
+        bytes.truncate(PREVIEW_BYTES as usize);
+        Some(Self {
+            path,
+            label,
+            stamp,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated,
+        })
+    }
+}
+
 struct Watcher<'a> {
     path: &'a Path,
     data: Vec<TextRun>,
@@ -332,6 +377,7 @@ struct Watcher<'a> {
     follow: bool,
     detail_scroll: usize,
     list_scroll: usize,
+    preview: Option<DraftPreview>,
 }
 
 impl<'a> Watcher<'a> {
@@ -343,6 +389,7 @@ impl<'a> Watcher<'a> {
             follow: true,
             detail_scroll: 0,
             list_scroll: 0,
+            preview: None,
         };
         watcher.refresh()?;
         Ok(watcher)
@@ -368,6 +415,7 @@ impl<'a> Watcher<'a> {
             };
             data.push(TextRun {
                 name: folder_name(&folder),
+                directory: folder,
                 summary,
                 live: Live::read(&events, now, finished),
             });
@@ -394,6 +442,7 @@ impl<'a> Watcher<'a> {
         }
         self.selected = next;
         self.data = data;
+        self.refresh_preview();
         Ok(())
     }
 
@@ -404,42 +453,70 @@ impl<'a> Watcher<'a> {
             }
             self.selected = Some(next);
             self.follow = false;
+            self.refresh_preview();
         }
     }
 
-    fn top(&self) -> String {
-        if self.data.is_empty() {
-            "Run watcher".to_owned()
-        } else {
-            let finished = self
-                .data
-                .iter()
-                .filter(|run| run.live.phase == Phase::Done)
-                .count();
-            let passed = self
-                .data
-                .iter()
-                .filter(|run| {
-                    run.live.phase == Phase::Done && recorded_outcome(&run.summary) == Some("PASS")
-                })
-                .count();
-            format!(
-                "{finished} of {} finished · {passed} passed",
-                self.data.len()
-            )
-        }
+    fn scroll(&mut self, delta: isize) -> bool {
+        let previous = self.detail_scroll;
+        self.detail_scroll = self.detail_scroll.saturating_add_signed(delta);
+        self.detail_scroll != previous
     }
 
-    fn follow_text(&self) -> &'static str {
-        if self.follow {
-            "Follow is on"
-        } else {
-            "Follow off. Press f to follow."
+    fn counts(&self) -> (usize, usize) {
+        let mut finished = 0;
+        let mut passed = 0;
+        for run in &self.data {
+            if run.live.phase == Phase::Done {
+                finished += 1;
+                passed += usize::from(recorded_outcome(&run.summary) == Some("PASS"));
+            }
         }
+        (finished, passed)
+    }
+
+    fn current(&self) -> Option<&TextRun> {
+        self.selected.and_then(|index| self.data.get(index))
+    }
+
+    fn refresh_preview(&mut self) {
+        if let Some(run) = self.current() {
+            let complete = run.live.phase == Phase::Done;
+            let choices = [("best.txt", "Saved result"), ("input.txt", "Input draft")];
+            for (file, label) in choices.into_iter().skip(usize::from(!complete)) {
+                let path = run.directory.join(file);
+                let Ok(metadata) = fs::metadata(&path) else {
+                    continue;
+                };
+                if !metadata.is_file() {
+                    continue;
+                }
+                let stamp = metadata.modified().ok().map(|time| (time, metadata.len()));
+                if stamp.is_some()
+                    && self
+                        .preview
+                        .as_ref()
+                        .is_some_and(|old| old.path == path && old.stamp == stamp)
+                {
+                    return;
+                }
+                if let Some(preview) = DraftPreview::read(path, label, stamp) {
+                    self.preview = Some(preview);
+                    return;
+                }
+            }
+        }
+        self.preview = None;
+    }
+
+    fn round_progress(&self) -> Option<(String, u64, u64)> {
+        let live = &self.current()?.live;
+        (live.phase == Phase::Round && live.planned > 0)
+            .then(|| (live.phase_text(), live.finished, live.planned))
     }
 
     fn detail(&self) -> io::Result<Lines> {
-        if let Some(run) = self.selected.and_then(|index| self.data.get(index)) {
+        if let Some(run) = self.current() {
             if !run.summary["best_n_fail"].is_null()
                 && !array(&run.summary["best_failing"]).is_empty()
             {
@@ -464,7 +541,8 @@ impl<'a> Watcher<'a> {
 pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
     let mut watcher = Watcher::new(path)?;
     let mut terminal = Terminal::open()?;
-    terminal.mount(&mut watcher)?;
+    let mut size = dimensions((0, 0));
+    terminal.repaint(&mut watcher, size)?;
     let interval = if every == 0.0 {
         Duration::MAX
     } else if every.is_nan() {
@@ -476,90 +554,104 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
     };
     let mut tick = Instant::now();
     loop {
-        terminal.expire_notice()?;
-        if event::poll(
-            interval
-                .saturating_sub(tick.elapsed())
-                .min(Duration::from_secs(1)),
-        )? {
-            match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                    KeyCode::Char('q')
-                        if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::CONTROL) =>
-                    {
-                        break;
-                    }
-                    KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
-                        terminal.notify_exit()?
-                    }
-                    KeyCode::Char('f') => {
-                        watcher.follow = true;
-                        terminal.refresh(&mut watcher)?;
-                    }
-                    KeyCode::Char('j') | KeyCode::Char('k') => {
-                        terminal.scroll(
-                            &mut watcher,
-                            if key.code == KeyCode::Char('j') {
-                                3
-                            } else {
-                                -3
-                            },
-                        )?;
-                    }
-                    KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Enter
-                    | KeyCode::Home
-                    | KeyCode::End
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown => {
-                        if let Some(current) = watcher.selected {
-                            let last = watcher.data.len() - 1;
-                            let next = match key.code {
-                                KeyCode::Up => current.checked_sub(1).unwrap_or(last),
-                                KeyCode::Down => (current + 1) % watcher.data.len(),
-                                KeyCode::Home => 0,
-                                KeyCode::End => last,
-                                KeyCode::PageUp => current.saturating_sub(terminal.list_height),
-                                KeyCode::PageDown => (current + terminal.list_height).min(last),
-                                _ => current,
-                            };
-                            if next != current || key.code == KeyCode::Enter {
-                                terminal.select(&mut watcher, next)?;
-                            }
+        let mut refresh = false;
+        let until_refresh =
+            (interval != Duration::MAX).then(|| interval.saturating_sub(tick.elapsed()));
+        let until_wake = until_refresh
+            .into_iter()
+            .chain(terminal.time_until_notice_expires())
+            .min();
+        let event = match until_wake {
+            Some(wait) if event::poll(wait.min(Duration::from_secs(1)))? => Some(event::read()?),
+            Some(_) => None,
+            None => Some(event::read()?),
+        };
+        // Pointer and page navigation can arrive before the matching resize event.
+        let reported = match event {
+            Some(Event::Resize(width, height)) => (usize::from(width), usize::from(height)),
+            _ => size,
+        };
+        let measured = dimensions(reported);
+        let mut redraw = measured != size;
+        size = measured;
+        match event {
+            Some(Event::Key(key)) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Char('q')
+                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::CONTROL) =>
+                {
+                    break;
+                }
+                KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
+                    terminal.notify_exit();
+                    redraw = true;
+                }
+                KeyCode::Char('f') => {
+                    watcher.follow = true;
+                    refresh = true;
+                }
+                KeyCode::Char('j' | 'k') => {
+                    redraw |= watcher.scroll(if key.code == KeyCode::Char('j') {
+                        3
+                    } else {
+                        -3
+                    });
+                }
+                KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Enter
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown => {
+                    if let Some(current) = watcher.selected {
+                        let last = watcher.data.len() - 1;
+                        let page = Layout::new(size, watcher.data.len()).list_height().max(1);
+                        let next = match key.code {
+                            KeyCode::Up => current.checked_sub(1).unwrap_or(last),
+                            KeyCode::Down => (current + 1) % watcher.data.len(),
+                            KeyCode::Home => 0,
+                            KeyCode::End => last,
+                            KeyCode::PageUp => current.saturating_sub(page),
+                            KeyCode::PageDown => (current + page).min(last),
+                            _ => current,
+                        };
+                        if next != current || key.code == KeyCode::Enter {
+                            watcher.select(next);
+                            redraw = true;
                         }
-                    }
-                    _ => {}
-                },
-                Event::Mouse(mouse) => {
-                    let y = usize::from(mouse.row);
-                    if y >= terminal.top_height && y < terminal.top_height + terminal.list_height {
-                        let next = watcher.list_scroll + y - terminal.top_height;
-                        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                            && next < watcher.data.len()
-                        {
-                            terminal.select(&mut watcher, next)?;
-                        }
-                    } else if mouse.kind == MouseEventKind::ScrollDown
-                        || mouse.kind == MouseEventKind::ScrollUp
-                    {
-                        terminal.scroll(
-                            &mut watcher,
-                            if mouse.kind == MouseEventKind::ScrollDown {
-                                3
-                            } else {
-                                -3
-                            },
-                        )?;
                     }
                 }
-                Event::Resize(_, _) => terminal.resize(&mut watcher)?,
                 _ => {}
+            },
+            Some(Event::Mouse(mouse)) => {
+                let layout = Layout::new(size, watcher.data.len());
+                let run =
+                    layout.run_at(usize::from(mouse.column), usize::from(mouse.row), &watcher);
+                match mouse.kind {
+                    MouseEventKind::Down(MouseButton::Left) if let Some(run) = run => {
+                        watcher.select(run);
+                        redraw = true;
+                    }
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if run.is_none() => {
+                        redraw |= watcher.scroll(if mouse.kind == MouseEventKind::ScrollDown {
+                            3
+                        } else {
+                            -3
+                        });
+                    }
+                    _ => {}
+                }
             }
+            _ => {}
         }
-        if tick.elapsed() >= interval {
+        if refresh || tick.elapsed() >= interval {
             tick = Instant::now();
-            terminal.refresh(&mut watcher)?;
+            watcher.refresh()?;
+            redraw = true;
+        }
+        redraw |= terminal.expire_notice();
+        if redraw {
+            terminal.repaint(&mut watcher, size)?;
         }
     }
     Ok(())
@@ -598,6 +690,35 @@ mod tests {
     }
 
     #[test]
+    fn preview_uses_a_bounded_opening_and_switches_to_the_saved_result() {
+        let scratch = crate::test_support::Scratch::new("watch-preview");
+        fs::write(scratch.0.join("input.txt"), "Cedar".repeat(2000)).unwrap();
+        fs::write(scratch.0.join("best.txt"), "The edited draft.").unwrap();
+        let events = scratch.0.join("events.jsonl");
+        let start = json!({
+            "kind": "run_start",
+            "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
+            "t": 0,
+            "ts": 100
+        });
+        fs::write(&events, format!("{start}\n")).unwrap();
+
+        let mut watcher = Watcher::new(&scratch.0).unwrap();
+        let preview = watcher.preview.as_ref().unwrap();
+        assert_eq!(preview.label, "Input draft");
+        assert_eq!(preview.text.len(), PREVIEW_BYTES as usize);
+        assert!(preview.truncated);
+        let end = json!({"kind": "run_end", "t": 1, "ts": 101});
+        fs::write(&events, format!("{start}\n{end}\n")).unwrap();
+
+        watcher.refresh().unwrap();
+        let preview = watcher.preview.as_ref().unwrap();
+        assert_eq!(preview.label, "Saved result");
+        assert_eq!(preview.text, "The edited draft.");
+        assert!(!preview.truncated);
+    }
+
+    #[test]
     fn report_and_watcher_render_an_active_run() {
         let events = [
             json!({"kind": "run_start", "t": 0}),
@@ -607,6 +728,7 @@ mod tests {
         ];
         let run = TextRun {
             name: "sample".to_owned(),
+            directory: PathBuf::new(),
             summary: summarize(&events, false),
             live: Live::read(&events, 10.0, false),
         };

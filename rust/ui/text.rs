@@ -32,12 +32,12 @@ pub fn wrap(text: &str, columns: usize) -> Vec<String> {
             if !line.is_empty() {
                 line.push(' ');
             }
-            for character in word.chars() {
-                let cells = UnicodeWidthChar::width(character).unwrap_or(0);
+            for grapheme in word.graphemes(true) {
+                let cells = width(grapheme);
                 if width(&line) + cells > columns && !line.is_empty() {
                     lines.push(std::mem::take(&mut line));
                 }
-                line.push(character);
+                line.push_str(grapheme);
             }
         }
         lines.push(line);
@@ -45,11 +45,10 @@ pub fn wrap(text: &str, columns: usize) -> Vec<String> {
     lines
 }
 
-/// Setup measures individual characters, styled spans use graphemes, and reports
-/// use Rich's display-cell rules. All three preserve the spaces between words.
+/// Styled spans measure graphemes. Reports use Rich's display-cell rules.
+/// Both preserve the spaces between words.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum LineBreaks {
-    Characters,
     Graphemes,
     Report,
 }
@@ -58,14 +57,8 @@ impl LineBreaks {
     pub(super) fn cuts(self, line: &str, columns: usize) -> Vec<usize> {
         crate::regexes! {
             WORD = r"\s*\S+\s*";
-            SETUP_WORD = r"[\s\x1c-\x1f]*[^\s\x1c-\x1f]+[\s\x1c-\x1f]*";
         }
         let columns = columns.max(1);
-        let words = if self == Self::Characters {
-            &*SETUP_WORD
-        } else {
-            &*WORD
-        };
         let measure = if self == Self::Report {
             cell_width
         } else {
@@ -73,15 +66,10 @@ impl LineBreaks {
         };
         let mut cuts = vec![0];
         let mut used = 0;
-        for word in words.find_iter(line) {
+        for word in WORD.find_iter(line) {
             let body = word.as_str();
-            let trimmed = if self == Self::Characters {
-                body.trim_end_matches(crate::preservation::is_space)
-            } else {
-                body.trim_end()
-            };
-            let cells = measure(trimmed);
-            if used + cells <= columns || (self == Self::Characters && cells == 0) {
+            let cells = measure(body.trim_end());
+            if used + cells <= columns {
                 used += measure(body);
             } else if cells <= columns {
                 cuts.push(word.start());
@@ -92,7 +80,6 @@ impl LineBreaks {
                 let mut fold = |offset: usize, cells: usize| {
                     let at = word.start() + offset;
                     let can_split = match self {
-                        Self::Characters => at > start,
                         Self::Graphemes => used > 0,
                         Self::Report => true,
                     };
@@ -106,9 +93,6 @@ impl LineBreaks {
                     used += cells;
                 };
                 match self {
-                    Self::Characters => body
-                        .char_indices()
-                        .for_each(|(at, ch)| fold(at, ch.width().unwrap_or(0))),
                     Self::Graphemes => body
                         .grapheme_indices(true)
                         .for_each(|(at, g)| fold(at, width(g))),
