@@ -398,9 +398,9 @@ impl Prompt {
             columns: g.left..g.left + g.width,
         };
         frame.modal_box(&box_area);
-        frame.prompt_bounds(box_area.clone());
+        frame.prompt_bounds = Some(box_area.clone());
         if std::mem::take(&mut self.validation_changed) {
-            frame.prompt_refresh(box_area.clone());
+            frame.prompt_refresh = Some(box_area.clone());
         }
         if !g.compact {
             let bar = |character: char| format!("█{}█", character.to_string().repeat(g.width - 2));
@@ -503,7 +503,7 @@ impl Prompt {
             if cancel_w > 0 {
                 buttons.push(x + submit_w + 1..x + submit_w + 1 + cancel_w);
             }
-            frame.prompt_mount(PromptMount {
+            frame.prompt_mount = Some(PromptMount {
                 first: box_area,
                 input: DamageRegion {
                     rows: g.title_row()..input_end,
@@ -540,7 +540,7 @@ impl Prompt {
             frame.widget_boundary(x + inner, row);
         }
         if input_rows.end <= frame.height {
-            frame.prompt_input(DamageRegion {
+            frame.prompt_input = Some(DamageRegion {
                 rows: input_rows,
                 columns: x..x + inner,
             });
@@ -621,7 +621,7 @@ impl Prompt {
             };
             let at_cursor = value[value_offset..].chars().next().unwrap_or(' ');
             let length = super::terminal::width(&at_cursor.to_string()).max(1);
-            frame.prompt_blink_at(self.caret_next);
+            frame.prompt_blink_at = Some(self.caret_next);
             if self.reading || self.caret_visible {
                 let style = Style::new(BACKGROUND, LIGHT);
                 frame.save_prompt_caret_underlay(inner_x + cursor, y, length);
@@ -759,7 +759,7 @@ pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mu
     if frame.width >= 21 {
         frame.text(left + 9, y, "  ↑↓ Scroll", w.saturating_sub(9), footer);
     }
-    frame.reading_geometry(ReadingGeometry {
+    frame.reading_geometry = Some(ReadingGeometry {
         frame: GuideGeometry {
             box_region,
             content_region: DamageRegion {
@@ -985,7 +985,7 @@ impl<A: Clone> Menu<A> {
             frame.text(x, y, label, w, footer_ink);
             frame.text(x + width(label), y, "Esc Close", w, footer_ink.underline());
         }
-        frame.menu_geometry(MenuGeometry {
+        frame.menu_geometry = Some(MenuGeometry {
             list: DamageRegion {
                 rows: top..top + menu_h,
                 columns: columns.clone(),

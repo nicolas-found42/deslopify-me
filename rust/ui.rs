@@ -898,17 +898,13 @@ impl<'a> App<'a> {
         if let Some(before_resize) = resized_setup {
             frame.resize_underlay(before_resize);
         }
-        if let Some(pressed) = self.picker_button_press.take() {
-            frame.picker_setup_press(pressed);
-        }
+        frame.picker_setup_press = self.picker_button_press.take().map(Box::new);
         if matches!(self.layer, Layer::Prompt(_)) && self.picker_price {
-            frame.mark_picker_price();
+            frame.picker_price = true;
         } else {
             self.picker_price = false;
         }
-        if std::mem::take(&mut self.accepted_picker_price) {
-            frame.mark_accepted_picker_price();
-        }
+        frame.accepted_picker_price = std::mem::take(&mut self.accepted_picker_price);
         let pending = std::mem::take(&mut self.pending_notices);
         if std::mem::take(&mut self.reused_result) {
             frame.mark_reused_result();
@@ -918,7 +914,7 @@ impl<'a> App<'a> {
                 &mut underlay,
                 &self.notices[..self.notices.len().saturating_sub(pending)],
             );
-            frame.before_notices(underlay);
+            frame.before_notices = Some(Box::new(underlay));
         }
         self.notice_hits = Self::paint_notices(&mut frame, &self.notices);
         frame

@@ -989,7 +989,7 @@ impl Setup {
             } else {
                 Vec::new()
             };
-        frame.setup_geometry(SetupGeometry {
+        frame.setup_geometry = Some(SetupGeometry {
             top: heading,
             occupied_rows: rows.len(),
             default_editor_rows: rows.len() - editor_height + setup_layout::DEFAULT_EDITOR_HEIGHT,

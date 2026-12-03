@@ -659,12 +659,7 @@ fn sdk_retry_after(headers: &std::collections::HashMap<String, String>) -> Optio
     if let Some(seconds) = parse_number(value) {
         return (seconds.is_finite() && seconds >= 0.0).then_some(seconds);
     }
-    let date = httpdate::parse_http_date(value).ok()?;
-    Some(
-        date.duration_since(std::time::SystemTime::now())
-            .unwrap_or_default()
-            .as_secs_f64(),
-    )
+    super::retry_after_date(value)
 }
 
 fn status_error_type(status: u16) -> &'static str {

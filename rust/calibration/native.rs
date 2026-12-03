@@ -12,7 +12,7 @@ use crate::{
         self, NATIVE_SCORER_ORIGIN, Param, ProductionScorer, canonical_digest,
         evaluation::{AnswerOptions, Evaluate, SCHEMA_VERSION, answer_record, evaluate},
     },
-    engine::{AuditRechecks, LOW_CONFIDENCE, Scores, StyleRechecks, StyleScore, StyleStage},
+    engine::{AuditRechecks, LOW_CONFIDENCE, Rechecks, Scores, StyleScore, StyleStage},
     preservation,
     providers::{
         TypedAudit, production_answer_options, production_occurrence_questions,
@@ -491,23 +491,21 @@ fn replay_unit_style(
         .filter(|(initial, _)| initial.stage == "search")
         .ok_or("saved unit lacks its first typed score set")?;
     let mut round = style_scores(initial, params, source, candidate, profile, declared_allow)?;
-    let repeat = |sets: &[&ScoreSet<'_>],
-                  mut rechecks: StyleRechecks,
-                  round: &mut StyleRound|
-     -> Result<()> {
-        for set in sets {
-            if !rechecks.needs_reply() {
-                return Err("saved unit has unexpected repeatability scoring requests".into());
+    let repeat =
+        |sets: &[&ScoreSet<'_>], mut rechecks: Rechecks, round: &mut StyleRound| -> Result<()> {
+            for set in sets {
+                if !rechecks.needs_reply() {
+                    return Err("saved unit has unexpected repeatability scoring requests".into());
+                }
+                let typed = style_scores(set, params, source, candidate, profile, declared_allow)?;
+                rechecks.record(|id| typed.scores[id]);
+                round.low_confidence = typed.low_confidence;
             }
-            let typed = style_scores(set, params, source, candidate, profile, declared_allow)?;
-            rechecks.record(|id| typed.scores[id]);
-            round.low_confidence = typed.low_confidence;
-        }
-        rechecks
-            .finish(|id, value| *round.scores.get_mut(id).unwrap() = value)
-            .ok_or("saved unit repeatability scoring requests are incomplete")?;
-        Ok(())
-    };
+            rechecks
+                .finish(|id, value| *round.scores.get_mut(id).unwrap() = value)
+                .ok_or("saved unit repeatability scoring requests are incomplete")?;
+            Ok(())
+        };
     let search_end = remaining
         .iter()
         .take_while(|set| set.stage == "search_recheck")
@@ -517,12 +515,12 @@ fn replay_unit_style(
         return Err("saved unit mixes repeatability and unrelated style requests".into());
     }
     let search_plan = if source == candidate {
-        StyleRechecks::default()
+        Rechecks::default()
     } else {
-        StyleRechecks::plan(StyleStage::Search, &style_recheck_inputs(&round, params))
+        Rechecks::for_style(StyleStage::Search, &style_recheck_inputs(&round, params))
     };
     repeat(search, search_plan, &mut round)?;
-    let repeatability = StyleRechecks::plan(
+    let repeatability = Rechecks::for_style(
         StyleStage::Repeatability,
         &style_recheck_inputs(&round, params),
     );
@@ -662,7 +660,7 @@ fn fresh_scores(
             Ok((id.clone(), value))
         })
         .collect::<Result<Scores>>()?;
-    let mut rechecks = StyleRechecks::plan(
+    let mut rechecks = Rechecks::for_style(
         StyleStage::Document(&local),
         &style_recheck_inputs(&round, params),
     );

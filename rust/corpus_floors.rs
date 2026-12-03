@@ -345,8 +345,7 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
     if n == 0 {
         return Ok(());
     }
-    let key_value = std::env::var("OPENROUTER_API_KEY")
-        .map_err(|_| "KeyError: 'OPENROUTER_API_KEY'".to_owned())?;
+    let key_value = crate::providers::openrouter_key()?;
     let scorer =
         JevScorer::new(&key_value, DEFAULT_JUDGE, None).map_err(|error| error.to_string())?;
     if scorer.evidence_origin() != NATIVE_SCORER_ORIGIN

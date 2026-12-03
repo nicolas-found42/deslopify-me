@@ -243,7 +243,7 @@ impl<A: EngineApi> Context<'_, A> {
             shuffle_seed,
         };
         let mut scored = self.score(request("final_verification", None)).await?;
-        let mut rechecks = StyleRechecks::plan(
+        let mut rechecks = Rechecks::for_style(
             StyleStage::Document(local),
             &self.style_scores(candidate, &scored),
         );

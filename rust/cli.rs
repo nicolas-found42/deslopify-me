@@ -4,15 +4,13 @@ mod help;
 
 use crate::arguments::{self, Character};
 use indexmap::IndexMap;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
     io::{self, IsTerminal},
     sync::LazyLock,
 };
-#[path = "resources/character_ranges.rs"]
-mod characters;
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
 
 #[derive(Default, Deserialize, PartialEq)]
 enum ActionKind {
@@ -160,19 +158,31 @@ pub fn error(name: &str, message: &str) -> i32 {
 }
 
 fn printable(c: char) -> bool {
-    let code = c as u32;
-    let pos = characters::NONPRINTABLE.partition_point(|&(_, end)| end < code);
-    !characters::NONPRINTABLE
-        .get(pos)
-        .is_some_and(|&(start, _)| start <= code)
+    if c.is_ascii() {
+        return !c.is_ascii_control();
+    }
+    // The CLI representation escapes Unicode separators and all Other categories.
+    static NONPRINTABLE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[\p{Z}\p{C}]").unwrap());
+    !NONPRINTABLE.is_match(c.encode_utf8(&mut [0; 4]))
 }
+
+const DECIMAL_ZERO: &[u32] = &[
+    0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+    0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+    0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
+    0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+    0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50, 0x11d50,
+    0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1d7ce, 0x1d7d8,
+    0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+];
 
 pub(crate) fn decimal(c: char) -> Option<char> {
     let code = c as u32;
-    let pos = characters::DECIMAL_ZERO
+    let pos = DECIMAL_ZERO
         .partition_point(|&n| n <= code)
         .checked_sub(1)?;
-    char::from_digit(code - characters::DECIMAL_ZERO[pos], 10)
+    char::from_digit(code - DECIMAL_ZERO[pos], 10)
 }
 
 fn number_text(raw: &str) -> Option<String> {
@@ -679,6 +689,21 @@ fn parse_arguments(name: &str, args: &[String], include_defaults: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_characters_match_the_cli_contract() {
+        use sha2::{Digest, Sha256};
+        // SHA-256 of one printability byte per Unicode scalar in code point order.
+        // Captured from the original CLI table to detect Unicode dependency drift.
+        let flags: Vec<_> = (0..=0x10ffff)
+            .filter_map(char::from_u32)
+            .map(|c| u8::from(printable(c)))
+            .collect();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(flags)),
+            "80ea579b5ad899e9c1d18c88611616452e274d88481e2bb814caf6d6d72f0338"
+        );
+    }
 
     #[test]
     fn ansi_styles_do_not_add_to_the_usage_width() {

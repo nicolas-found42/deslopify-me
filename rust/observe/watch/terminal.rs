@@ -2,13 +2,13 @@
 //! invalidate independently so changing the selected run does not clear the screen.
 
 use crate::ui::terminal::{
-    ENTER_SCREEN, ScrollRow, ScrollThumb, leave_screen, set_tty_output_flags, tty_attributes,
+    ENTER_SCREEN, ScrollRow, ScrollThumb, cell_prefix, leave_screen, set_tty_output_flags,
+    tty_attributes,
 };
 use std::io::{self, Write as _};
 use std::time::{Duration, Instant};
 
 use crossterm::terminal;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::report::{Style, wrap};
@@ -57,18 +57,6 @@ fn position(y: usize, x: usize) -> String {
 
 fn screen_text(value: &str) -> String {
     value.chars().filter(|ch| !ch.is_control()).collect()
-}
-
-fn clip(text: &str, width: usize) -> &str {
-    let mut remaining = width;
-    for (index, grapheme) in text.grapheme_indices(true) {
-        let cells = grapheme.width();
-        if cells > remaining {
-            return &text[..index];
-        }
-        remaining -= cells;
-    }
-    text
 }
 
 const BAR_WIDTH: usize = 2;
@@ -220,7 +208,7 @@ impl Draw {
     }
 
     fn inner(&self, text: &str, bg: &str, style: Style, width: usize) -> String {
-        let text = clip(text, width);
+        let text = cell_prefix(text, width);
         attribute(
             text,
             matches!(style, Style::Bold),
@@ -393,10 +381,13 @@ fn option(run: &TextRun, width: usize, selected: bool) -> String {
     let label = format!(" · {status}");
     let (name, label) = if original.width() + label.width() > width && width > 0 {
         if original.width() >= width {
-            (format!("{}…", clip(&original, width - 1)), String::new())
+            (
+                format!("{}…", cell_prefix(&original, width - 1)),
+                String::new(),
+            )
         } else {
             let max = width - original.width() - 1;
-            (original, format!("{}…", clip(&label, max)))
+            (original, format!("{}…", cell_prefix(&label, max)))
         }
     } else {
         (original, label)
@@ -514,7 +505,8 @@ impl Terminal {
         self.remember(draw)
     }
 
-    pub(super) fn refresh(&mut self, watcher: &mut Watcher<'_>, _manual: bool) -> io::Result<()> {
+    pub(super) fn refresh(&mut self, watcher: &mut Watcher<'_>) -> io::Result<()> {
+        watcher.refresh()?;
         let draw = self.layout(watcher)?;
         let previous = self.previous.as_ref().expect("watcher has mounted");
         let old_details = previous.details.len();
@@ -533,11 +525,9 @@ impl Terminal {
         self.remember(draw)
     }
 
-    pub(super) fn select(
-        &mut self,
-        watcher: &mut Watcher<'_>,
-        selection_changed: bool,
-    ) -> io::Result<()> {
+    pub(super) fn select(&mut self, watcher: &mut Watcher<'_>, next: usize) -> io::Result<()> {
+        let selection_changed = watcher.selected != Some(next);
+        watcher.select(next);
         let draw = self.layout(watcher)?;
         let previous = self.previous.as_ref().expect("watcher has mounted");
         let old_details = previous.details.len();
@@ -586,7 +576,8 @@ impl Terminal {
         self.remember(draw)
     }
 
-    pub(super) fn scroll(&mut self, watcher: &mut Watcher<'_>) -> io::Result<()> {
+    pub(super) fn scroll(&mut self, watcher: &mut Watcher<'_>, delta: isize) -> io::Result<()> {
+        watcher.detail_scroll = watcher.detail_scroll.saturating_add_signed(delta);
         let draw = self.layout(watcher)?;
         let previous = self.previous.as_ref().expect("watcher has mounted");
         if previous.details != draw.details {

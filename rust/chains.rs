@@ -42,10 +42,7 @@ static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\x1c-\x1f]{2,}").unwrap());
 
 fn capitalize(s: &str) -> String {
-    let mut chars = s.trim_start_matches(preservation::is_space).chars();
-    chars.next().map_or_else(String::new, |first| {
-        format!("{}{}", first.to_uppercase(), chars.as_str())
-    })
+    preservation::capitalize(s.trim_start_matches(preservation::is_space))
 }
 
 fn plain_words(s: &str, allow: &BTreeSet<String>) -> String {

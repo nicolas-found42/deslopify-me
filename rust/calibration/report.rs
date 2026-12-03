@@ -26,36 +26,71 @@ fn errors(count: usize, mistakes: usize, confidence: f64) -> Value {
     })
 }
 
-fn classify(
-    rows: &Records<'_>,
+#[derive(Default)]
+struct ErrorsByFamily<'a> {
+    records: usize,
+    mistakes: usize,
+    families: HashMap<&'a str, bool>,
+}
+
+impl ErrorsByFamily<'_> {
+    fn family_mistakes(&self) -> usize {
+        self.families.values().filter(|&&mistake| mistake).count()
+    }
+
+    fn within_rate(&self, limit: f64) -> bool {
+        !self.families.is_empty()
+            && self.family_mistakes() as f64 / self.families.len() as f64 <= limit
+    }
+}
+
+#[derive(Default)]
+struct Classification<'a> {
+    false_accept: ErrorsByFamily<'a>,
+    false_reject: ErrorsByFamily<'a>,
+}
+
+impl Classification<'_> {
+    fn metrics(&self, confidence: f64) -> Value {
+        let (accept, reject) = (&self.false_accept, &self.false_reject);
+        let families = accept
+            .families
+            .keys()
+            .chain(reject.families.keys())
+            .collect::<HashSet<_>>();
+        json!({
+            "records": accept.records + reject.records,
+            "families": families.len(),
+            "record_false_accept": errors(accept.records, accept.mistakes, confidence),
+            "record_false_reject": errors(reject.records, reject.mistakes, confidence),
+            "family_false_accept": errors(accept.families.len(), accept.family_mistakes(), confidence),
+            "family_false_reject": errors(reject.families.len(), reject.family_mistakes(), confidence),
+        })
+    }
+}
+
+fn classify<'a>(
+    rows: &Records<'a>,
     label: impl Fn(&Value) -> bool,
     predict: impl Fn(&Value) -> bool,
-    confidence: f64,
-) -> Value {
-    let (mut good, mut bad, mut false_accept, mut false_reject) = (0, 0, 0, 0);
-    let mut good_families: HashMap<&str, bool> = HashMap::new();
-    let mut bad_families: HashMap<&str, bool> = HashMap::new();
+) -> Classification<'a> {
+    let mut counts = Classification::default();
     for row in rows {
-        let accepted = predict(row);
-        let family = row["family_id"].as_str().unwrap();
-        if label(row) {
-            good += 1;
-            false_reject += usize::from(!accepted);
-            *good_families.entry(family).or_default() |= !accepted;
+        let good = label(row);
+        let mistake = predict(row) != good;
+        let class = if good {
+            &mut counts.false_reject
         } else {
-            bad += 1;
-            false_accept += usize::from(accepted);
-            *bad_families.entry(family).or_default() |= accepted;
-        }
+            &mut counts.false_accept
+        };
+        class.records += 1;
+        class.mistakes += usize::from(mistake);
+        *class
+            .families
+            .entry(row["family_id"].as_str().unwrap())
+            .or_default() |= mistake;
     }
-    json!({
-        "records": rows.len(),
-        "families": rows.iter().map(|row| row["family_id"].as_str().unwrap()).collect::<HashSet<_>>().len(),
-        "record_false_accept": errors(bad, false_accept, confidence),
-        "record_false_reject": errors(good, false_reject, confidence),
-        "family_false_accept": errors(bad_families.len(), bad_families.values().filter(|v| **v).count(), confidence),
-        "family_false_reject": errors(good_families.len(), good_families.values().filter(|v| **v).count(), confidence),
-    })
+    counts
 }
 
 fn score_passes(row: &Value, pid: &str, floor: f64) -> bool {
@@ -64,12 +99,11 @@ fn score_passes(row: &Value, pid: &str, floor: f64) -> bool {
         .is_some_and(|score| score >= floor)
 }
 
-fn rule_metrics(rows: &Records<'_>, pid: &str, floor: f64, confidence: f64) -> Value {
+fn classify_rule<'a>(rows: &Records<'a>, pid: &str, floor: f64) -> Classification<'a> {
     classify(
         rows,
         |row| row["labels"][pid] == true,
         |row| score_passes(row, pid, floor),
-        confidence,
     )
 }
 
@@ -110,15 +144,10 @@ fn reliability(rows: &Records<'_>, pid: &str) -> Value {
     })
 }
 
-fn within_risk(metrics: &Value, policy: Policy) -> bool {
-    metrics["family_false_accept"]["upper_bound"]
-        .as_f64()
-        .unwrap_or(1.0)
-        <= policy.false_accept
-        && metrics["family_false_reject"]["upper_bound"]
-            .as_f64()
-            .unwrap_or(1.0)
-            <= policy.false_reject
+impl Policy {
+    fn accepts(self, metrics: &Value) -> bool {
+        battery::within_risk(metrics, self.false_accept, self.false_reject)
+    }
 }
 
 fn choose_floor(rows: &Records<'_>, param: &Param, policy: Policy) -> Value {
@@ -139,26 +168,14 @@ fn choose_floor(rows: &Records<'_>, param: &Param, policy: Policy) -> Value {
 
     let mut results = Vec::new();
     for floor in candidates.iter().copied() {
-        let (mut good, mut bad): (HashMap<&str, bool>, HashMap<&str, bool>) =
-            (HashMap::new(), HashMap::new());
-        for row in rows {
-            let accepts = score_passes(row, pid, floor);
-            let label = row["labels"][pid] == true;
-            let target = if label { &mut good } else { &mut bad };
-            *target
-                .entry(row["family_id"].as_str().unwrap())
-                .or_default() |= label != accepts;
-        }
-        if good.is_empty()
-            || bad.is_empty()
-            || bad.values().filter(|v| **v).count() as f64 / bad.len() as f64 > policy.false_accept
-            || good.values().filter(|v| **v).count() as f64 / good.len() as f64
-                > policy.false_reject
+        let counts = classify_rule(rows, pid, floor);
+        if !counts.false_accept.within_rate(policy.false_accept)
+            || !counts.false_reject.within_rate(policy.false_reject)
         {
             continue;
         }
-        let metrics = rule_metrics(rows, pid, floor, policy.confidence);
-        if within_risk(&metrics, policy) {
+        let metrics = counts.metrics(policy.confidence);
+        if policy.accepts(&metrics) {
             let rank = [
                 metrics["family_false_reject"]["rate"].as_f64().unwrap(),
                 metrics["family_false_accept"]["rate"].as_f64().unwrap(),
@@ -189,7 +206,7 @@ fn choose_floor(rows: &Records<'_>, param: &Param, policy: Policy) -> Value {
             "floor": null,
             "provisional_floor": param.threshold,
             "candidates": candidates.len(),
-            "at_provisional_floor": rule_metrics(rows, pid, threshold, policy.confidence),
+            "at_provisional_floor": classify_rule(rows, pid, threshold).metrics(policy.confidence),
         })
     }
 }
@@ -198,7 +215,7 @@ fn evaluate(rows: &Records<'_>, thresholds: &Map<String, Value>, confidence: f64
     let per_parameter: Map<String, Value> = thresholds
         .iter()
         .map(|(pid, floor)| {
-            let mut value = rule_metrics(rows, pid, floor.as_f64().unwrap(), confidence);
+            let mut value = classify_rule(rows, pid, floor.as_f64().unwrap()).metrics(confidence);
             value["reliability"] = reliability(rows, pid);
             (pid.clone(), value)
         })
@@ -213,8 +230,8 @@ fn evaluate(rows: &Records<'_>, thresholds: &Map<String, Value>, confidence: f64
                         .iter()
                         .all(|(pid, floor)| score_passes(row, pid, floor.as_f64().unwrap()))
             },
-            confidence,
         )
+        .metrics(confidence)
     };
     let mut genres: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     let mut lengths: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -291,8 +308,8 @@ pub(super) fn create(
             .as_object()
             .unwrap()
             .values()
-            .all(|metrics| within_risk(metrics, policy))
-        && within_risk(&frozen["mandatory_conjunction"], policy);
+            .all(|metrics| policy.accepts(metrics))
+        && policy.accepts(&frozen["mandatory_conjunction"]);
     let status = if meta["label_source"] != "human" {
         "diagnostic_only"
     } else if sufficient {

@@ -1,7 +1,0 @@
-ACADEMIC EDITING
-Preserve every assertion, attribution, qualification, unit, date, and proposed or completed status.
-Keep necessary uncertainty such as may, approximately, and suggests. Technical terms may stay.
-All criteria are mandatory. Judge sentence structure and punctuation in context; a count alone is not a defect.
-Do not edit quotations, citations, reference entries, headings, tables, links, footnotes, or code.
-Keep citations attached to the same claims. Never invent a source or repair a source's factual content.
-Do not remove an assertion simply to improve a style score. Leave clear passages unchanged.

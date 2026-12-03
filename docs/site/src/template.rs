@@ -1,4 +1,4 @@
-use crate::{Page, REPO, Site, markup::escape, nav::NAV};
+use crate::{Page, REPO, Site, markup::escape};
 use regex::Regex;
 use std::{fmt::Write, sync::LazyLock};
 
@@ -10,15 +10,14 @@ fn navigation(site: &Site, current: &Page, up: &str) -> String {
     let mut output = String::from(
         "<label class=\"filter\"><span class=\"k\">/</span><input id=\"filter\" type=\"search\" placeholder=\"filter pages\" autocomplete=\"off\"></label>",
     );
-    for &(title, sources) in NAV {
+    for pages in site.pages.chunk_by(|a, b| a.section == b.section) {
         write!(
             output,
             "\n<div class=\"group\"><div class=\"gtitle\">{}</div><ul>",
-            escape(title)
+            escape(pages[0].section)
         )
         .unwrap();
-        for source in sources {
-            let page = site.by_source(source.as_ref()).expect("navigation page");
+        for page in pages {
             let (class, mark) = if page.source == current.source {
                 (" class=\"here\" aria-current=\"page\"", "▶")
             } else {

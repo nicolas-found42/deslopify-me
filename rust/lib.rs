@@ -94,6 +94,13 @@ pub(crate) fn expand_home(path: &Path) -> Result<PathBuf, String> {
     Ok(home)
 }
 
+pub(crate) fn wall_time() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
 pub fn workspace() -> PathBuf {
     std::env::current_dir().expect("current working directory")
 }

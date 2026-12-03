@@ -73,6 +73,14 @@ impl Param {
         matches!(self.kind.as_str(), "jev" | "score" | "hybrid")
     }
 
+    pub(crate) fn question(&self) -> &str {
+        if self.kind == "score" {
+            &self.score_q
+        } else {
+            &self.q
+        }
+    }
+
     pub fn floor(&self) -> f64 {
         self.threshold.as_f64().expect("validated probability")
     }
@@ -128,17 +136,30 @@ pub fn installed() -> &'static [Param] {
     active_policy().expect("invalid installed acceptance policy")
 }
 
-fn builtin_ids() -> &'static BTreeSet<String> {
-    static IDS: OnceLock<BTreeSet<String>> = OnceLock::new();
-    IDS.get_or_init(|| {
-        let manifest: Value =
-            serde_json::from_str(MANIFEST).expect("invalid built-in battery JSON");
-        manifest["parameters"]
+struct ManifestSchema {
+    ids: BTreeSet<String>,
+    fields: BTreeSet<String>,
+}
+
+fn builtin_schema() -> &'static ManifestSchema {
+    static SCHEMA: OnceLock<ManifestSchema> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        let document: Value = serde_json::from_str(MANIFEST).expect("built-in battery JSON");
+        let rows = document["parameters"]
             .as_array()
-            .expect("missing built-in parameters")
-            .iter()
-            .map(|row| row["id"].as_str().expect("missing built-in ID").to_owned())
-            .collect()
+            .expect("built-in parameters");
+        ManifestSchema {
+            ids: rows
+                .iter()
+                .map(|row| row["id"].as_str().expect("built-in ID").to_owned())
+                .collect(),
+            fields: rows[0]
+                .as_object()
+                .expect("built-in parameter")
+                .keys()
+                .cloned()
+                .collect(),
+        }
     })
 }
 
@@ -150,9 +171,10 @@ pub fn validate(params: &[Param], require_complete: bool) -> Result<(), String> 
     if ids.len() != params.len() {
         return Err("battery has duplicate parameter IDs".into());
     }
-    if require_complete && &ids != builtin_ids() {
-        let missing: Vec<_> = builtin_ids().difference(&ids).map(String::as_str).collect();
-        let extra: Vec<_> = ids.difference(builtin_ids()).map(String::as_str).collect();
+    if require_complete && ids != builtin_schema().ids {
+        let expected = &builtin_schema().ids;
+        let missing: Vec<_> = expected.difference(&ids).map(String::as_str).collect();
+        let extra: Vec<_> = ids.difference(expected).map(String::as_str).collect();
         return Err(format!(
             "battery IDs differ: missing={}, unexpected={}",
             repr_strings(missing),
@@ -431,16 +453,13 @@ pub fn load_text(input: &str) -> Result<Vec<Param>, String> {
         .as_array()
         .ok_or("parameters must be an array")?;
     // The first built-in row lists all schema fields.
-    let builtin: Value = serde_json::from_str(MANIFEST).expect("built-in battery JSON");
-    let known_fields = builtin["parameters"][0]
-        .as_object()
-        .expect("built-in parameter");
+    let known_fields = &builtin_schema().fields;
     let params = rows
         .iter()
         .map(|row| {
             let fields = row.as_object().filter(|fields| {
                 fields.len() == known_fields.len()
-                    && fields.keys().all(|key| known_fields.contains_key(key))
+                    && fields.keys().all(|key| known_fields.contains(key))
             });
             if fields.is_none() {
                 return Err(
@@ -636,18 +655,27 @@ fn validate_promotion(
         return Err("every mandatory parameter needs a valid calibrated floor".into());
     }
     let frozen = &report["evaluations"]["frozen_test"];
+    let satisfies_policy = |metrics: &Value| {
+        within_risk(
+            metrics,
+            report["policy"]["max_false_accept"]
+                .as_f64()
+                .unwrap_or(f64::NAN),
+            report["policy"]["max_false_reject"]
+                .as_f64()
+                .unwrap_or(f64::NAN),
+        )
+    };
     let metrics = frozen["per_parameter"].as_object().filter(|metrics| {
         metrics.len() == params.len()
-            && params.iter().all(|p| {
-                metrics
-                    .get(&p.id)
-                    .is_some_and(|m| within_risk(m, &report["policy"]))
-            })
+            && params
+                .iter()
+                .all(|p| metrics.get(&p.id).is_some_and(satisfies_policy))
     });
     if metrics.is_none() {
         return Err("frozen-test parameter risk bounds do not satisfy policy".into());
     }
-    if !within_risk(&frozen["mandatory_conjunction"], &report["policy"]) {
+    if !satisfies_policy(&frozen["mandatory_conjunction"]) {
         return Err("complete mandatory-conjunction risk does not satisfy policy".into());
     }
     let scorer = production_scorer(&report["scorer"])?;
@@ -800,42 +828,26 @@ pub fn validate_scoring_context(
 }
 
 fn positive_decimal_integer(text: &str) -> bool {
-    if text.is_ascii() {
-        return text.bytes().all(|digit| digit.is_ascii_digit())
-            && text.bytes().any(|digit| digit != b'0');
-    }
-    static DECIMAL: OnceLock<regex::Regex> = OnceLock::new();
-    let decimal = DECIMAL.get_or_init(|| regex::Regex::new(r"^\p{Nd}$").unwrap());
-    let is_decimal = |digit: char| decimal.is_match(digit.encode_utf8(&mut [0; 4]));
     let mut positive = false;
-    for digit in text.chars() {
-        if !is_decimal(digit) {
+    for ch in text.chars() {
+        let Some(digit) = crate::cli::decimal(ch) else {
             return false;
-        }
-        if !positive {
-            // Unicode decimal sets are ordered runs of ten. Adjacent sets
-            // (such as the mathematical alphabets) can be joined.
-            let preceding = (0..u32::from(digit))
-                .rev()
-                .take_while(|&code| char::from_u32(code).is_some_and(is_decimal))
-                .count();
-            positive = !preceding.is_multiple_of(10);
-        }
+        };
+        positive |= digit != '0';
     }
     positive
 }
 
-fn within_risk(metrics: &Value, policy: &Value) -> bool {
+pub(crate) fn within_risk(metrics: &Value, max_accept: f64, max_reject: f64) -> bool {
     [
-        ("family_false_accept", "max_false_accept"),
-        ("family_false_reject", "max_false_reject"),
+        ("family_false_accept", max_accept),
+        ("family_false_reject", max_reject),
     ]
     .into_iter()
     .all(|(metric, limit)| {
         metrics[metric]["upper_bound"]
             .as_f64()
-            .zip(policy[limit].as_f64())
-            .is_some_and(|(actual, limit)| actual <= limit)
+            .is_some_and(|actual| actual <= limit)
     })
 }
 

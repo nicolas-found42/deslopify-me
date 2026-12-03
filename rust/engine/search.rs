@@ -1,6 +1,6 @@
 use super::{
-    Candidate, Config, EngineApi, EngineError, LOW_CONFIDENCE, RECHECK_BAND, Reply, RunState,
-    ScoreRequest, Scores, StreamSink, StyleRechecks, StyleScore, StyleStage, WriterStats,
+    Candidate, Config, EngineApi, EngineError, LOW_CONFIDENCE, RECHECK_BAND, Rechecks, Reply,
+    RunState, ScoreRequest, Scores, StreamSink, StyleScore, StyleStage, WriterStats,
     archive::{Archive, Entry, Mt19937, failing, mean, n_failing},
     duration_text, prefix,
     report::write_report,
@@ -481,7 +481,7 @@ impl<'a, A: EngineApi> Context<'a, A> {
         island: &Island,
         candidate: &str,
         mut scores: Scores,
-        mut rechecks: StyleRechecks,
+        mut rechecks: Rechecks,
         stage: &str,
         iteration: usize,
     ) -> Result<Scores> {
@@ -786,7 +786,7 @@ impl<A: EngineApi> Context<'_, A> {
                 break;
             }
             let text = entry.text.clone();
-            let rechecks = StyleRechecks::plan(
+            let rechecks = Rechecks::for_style(
                 StyleStage::Repeatability,
                 &self.style_scores(&text, &entry.scores),
             );
@@ -1173,13 +1173,15 @@ impl<A: EngineApi> Context<'_, A> {
                 self.settle(island, reopened, iteration).await?;
             }
             self.publish(&islands)?;
-            if self.config.endless
+            let ready_to_recheck = self.config.endless
                 && reopened
                 && islands.iter().all(|island| island.passing || island.passed)
-                && !failed_finals.contains(&text_hash(&self.assemble(&islands)?))
-            {
+                && !failed_finals.contains(&text_hash(&self.assemble(&islands)?));
+            let all_done = islands.iter().all(|island| island.done);
+            if ready_to_recheck || (all_done && islands.iter().all(|island| island.passed)) {
                 let text = self.finish(&islands, Finish::Verify).await?;
-                if self.state.lock().success
+                if !self.config.endless
+                    || self.state.lock().success
                     || self.state.stop_requested()
                     || self.state.abort_requested()
                 {
@@ -1188,19 +1190,7 @@ impl<A: EngineApi> Context<'_, A> {
                 self.reopen(&mut islands, &mut failed_finals)?;
                 continue;
             }
-            if islands.iter().all(|island| island.done) {
-                if islands.iter().all(|island| island.passed) {
-                    let text = self.finish(&islands, Finish::Verify).await?;
-                    if !self.config.endless
-                        || self.state.lock().success
-                        || self.state.stop_requested()
-                        || self.state.abort_requested()
-                    {
-                        return Ok(text);
-                    }
-                    self.reopen(&mut islands, &mut failed_finals)?;
-                    continue;
-                }
+            if all_done {
                 let reasons = islands
                     .iter()
                     .map(|island| format!("{}{}", island.label(), island.why))

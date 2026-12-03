@@ -355,8 +355,7 @@ fn validate_dataset(
 fn compare_framing(args: &Value) -> Result<()> {
     let (_, records, digest) =
         load_dataset(&path_arg(args, "dataset"), args["diagnostic"] == true)?;
-    let key = std::env::var("OPENROUTER_API_KEY")
-        .map_err(|_| "KeyError: 'OPENROUTER_API_KEY'".to_owned())?;
+    let key = crate::providers::openrouter_key()?;
     use crate::providers::{JevScorer, ScoreRequest};
 
     let threshold = args["threshold"]

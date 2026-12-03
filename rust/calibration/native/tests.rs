@@ -797,7 +797,7 @@ async fn style_replay_matches_live_polarity_and_confidence() {
     for (id, score) in &round.scores {
         assert_eq!(live[id]["score"], *score, "{id}");
     }
-    let rechecks = StyleRechecks::plan(
+    let rechecks = Rechecks::for_style(
         StyleStage::Repeatability,
         &style_recheck_inputs(&round, &params),
     );

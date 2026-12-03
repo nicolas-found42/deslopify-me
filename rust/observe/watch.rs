@@ -4,7 +4,7 @@ mod terminal;
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -401,10 +401,7 @@ impl<'a> Watcher<'a> {
             } else {
                 folders(self.path)?
             };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs_f64();
+        let now = crate::wall_time();
         let selected = self.selected.map(|index| self.data[index].name.clone());
         let mut data = Vec::new();
         for folder in runs {
@@ -526,97 +523,89 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
     let mut tick = Instant::now();
     loop {
         terminal.expire_notice()?;
-        if !event::poll(
+        if event::poll(
             interval
                 .saturating_sub(tick.elapsed())
                 .min(Duration::from_secs(1)),
         )? {
-            if tick.elapsed() >= interval {
-                tick = Instant::now();
-                watcher.refresh()?;
-                terminal.refresh(&mut watcher, false)?;
-            }
-            continue;
-        }
-        match event::read()? {
-            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Char('q')
-                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::CONTROL) =>
-                {
-                    break;
-                }
-                KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
-                    terminal.notify_exit()?
-                }
-                KeyCode::Char('f') => {
-                    watcher.follow = true;
-                    watcher.refresh()?;
-                    terminal.refresh(&mut watcher, true)?;
-                }
-                KeyCode::Char('j') | KeyCode::Char('k') => {
-                    let down = key.code == KeyCode::Char('j');
-                    watcher.detail_scroll = if down {
-                        watcher.detail_scroll.saturating_add(3)
-                    } else {
-                        watcher.detail_scroll.saturating_sub(3)
-                    };
-                    terminal.scroll(&mut watcher)?;
-                }
-                KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Enter
-                | KeyCode::Home
-                | KeyCode::End
-                | KeyCode::PageUp
-                | KeyCode::PageDown => {
-                    if let Some(current) = watcher.selected {
-                        let last = watcher.data.len() - 1;
-                        let next = match key.code {
-                            KeyCode::Up => current.checked_sub(1).unwrap_or(last),
-                            KeyCode::Down => (current + 1) % watcher.data.len(),
-                            KeyCode::Home => 0,
-                            KeyCode::End => last,
-                            KeyCode::PageUp => current.saturating_sub(terminal.list_height),
-                            KeyCode::PageDown => (current + terminal.list_height).min(last),
-                            _ => current,
-                        };
-                        if next != current || key.code == KeyCode::Enter {
-                            watcher.select(next);
-                            terminal.select(&mut watcher, next != current)?;
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                    KeyCode::Char('q')
+                        if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::CONTROL) =>
+                    {
+                        break;
+                    }
+                    KeyCode::Char('c') if key.modifiers == KeyModifiers::CONTROL => {
+                        terminal.notify_exit()?
+                    }
+                    KeyCode::Char('f') => {
+                        watcher.follow = true;
+                        terminal.refresh(&mut watcher)?;
+                    }
+                    KeyCode::Char('j') | KeyCode::Char('k') => {
+                        terminal.scroll(
+                            &mut watcher,
+                            if key.code == KeyCode::Char('j') {
+                                3
+                            } else {
+                                -3
+                            },
+                        )?;
+                    }
+                    KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Enter
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown => {
+                        if let Some(current) = watcher.selected {
+                            let last = watcher.data.len() - 1;
+                            let next = match key.code {
+                                KeyCode::Up => current.checked_sub(1).unwrap_or(last),
+                                KeyCode::Down => (current + 1) % watcher.data.len(),
+                                KeyCode::Home => 0,
+                                KeyCode::End => last,
+                                KeyCode::PageUp => current.saturating_sub(terminal.list_height),
+                                KeyCode::PageDown => (current + terminal.list_height).min(last),
+                                _ => current,
+                            };
+                            if next != current || key.code == KeyCode::Enter {
+                                terminal.select(&mut watcher, next)?;
+                            }
                         }
                     }
-                }
-                _ => {}
-            },
-            Event::Mouse(mouse) => {
-                let y = usize::from(mouse.row);
-                if y >= terminal.top_height && y < terminal.top_height + terminal.list_height {
-                    let next = watcher.list_scroll + y - terminal.top_height;
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                        && next < watcher.data.len()
+                    _ => {}
+                },
+                Event::Mouse(mouse) => {
+                    let y = usize::from(mouse.row);
+                    if y >= terminal.top_height && y < terminal.top_height + terminal.list_height {
+                        let next = watcher.list_scroll + y - terminal.top_height;
+                        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                            && next < watcher.data.len()
+                        {
+                            terminal.select(&mut watcher, next)?;
+                        }
+                    } else if mouse.kind == MouseEventKind::ScrollDown
+                        || mouse.kind == MouseEventKind::ScrollUp
                     {
-                        let changed = watcher.selected != Some(next);
-                        watcher.select(next);
-                        terminal.select(&mut watcher, changed)?;
+                        terminal.scroll(
+                            &mut watcher,
+                            if mouse.kind == MouseEventKind::ScrollDown {
+                                3
+                            } else {
+                                -3
+                            },
+                        )?;
                     }
-                } else if mouse.kind == MouseEventKind::ScrollDown
-                    || mouse.kind == MouseEventKind::ScrollUp
-                {
-                    watcher.detail_scroll = if mouse.kind == MouseEventKind::ScrollDown {
-                        watcher.detail_scroll.saturating_add(3)
-                    } else {
-                        watcher.detail_scroll.saturating_sub(3)
-                    };
-                    terminal.scroll(&mut watcher)?;
                 }
+                Event::Resize(_, _) => terminal.resize(&mut watcher)?,
+                _ => {}
             }
-            Event::Resize(_, _) => terminal.resize(&mut watcher)?,
-            _ => {}
         }
         if tick.elapsed() >= interval {
             tick = Instant::now();
-            watcher.refresh()?;
-            terminal.refresh(&mut watcher, false)?;
+            terminal.refresh(&mut watcher)?;
         }
     }
     Ok(())

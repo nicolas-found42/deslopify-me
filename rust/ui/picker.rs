@@ -921,7 +921,7 @@ impl Picker {
             .visible
             .get(self.row)
             .map(|_| layout.rows_start() + self.row.saturating_sub(self.offset));
-        frame.picker_geometry(Paint {
+        frame.picker_geometry = Some(Paint {
             mount,
             pointer_mount: self.pointer_mount,
             selected: selected
@@ -1470,18 +1470,7 @@ pub(super) fn ellipsis(value: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let mut used = 0;
-    let mut visible = String::new();
-    for letter in unicode_segmentation::UnicodeSegmentation::graphemes(value, true) {
-        let size = cells(letter);
-        if used + size >= width {
-            break;
-        }
-        visible.push_str(letter);
-        used += size;
-    }
-    visible.push('…');
-    visible
+    format!("{}…", super::terminal::cell_prefix(value, width - 1))
 }
 
 fn formatted_context(value: Option<i64>) -> String {

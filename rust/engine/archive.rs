@@ -332,6 +332,16 @@ impl Mt19937 {
     }
 }
 
+pub(crate) fn word_changes(base: &str, draft: &str) -> (usize, usize, usize) {
+    let source: Vec<_> = base.split_whitespace().collect();
+    let target: Vec<_> = draft.split_whitespace().collect();
+    let kept: usize = matching_blocks(&source, &target)
+        .iter()
+        .map(|(_, _, size)| size)
+        .sum();
+    (target.len() - kept, source.len() - kept, source.len())
+}
+
 pub(crate) fn opcodes<T: Eq + Hash>(
     a: &[T],
     b: &[T],

@@ -11,7 +11,6 @@ use std::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -58,12 +57,20 @@ impl Candidate {
         }
     }
 
+    pub(crate) fn in_progress(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "queued" | "generating" | "checking" | "repairing" | "faithful?" | "scoring"
+        )
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.ended.is_none() && self.status != "queued" && self.in_progress()
+    }
+
     pub(crate) fn change_status(&mut self, status: &str) {
         self.status = status.into();
-        if matches!(
-            status,
-            "queued" | "generating" | "checking" | "repairing" | "faithful?" | "scoring"
-        ) {
+        if self.in_progress() {
             self.reached = status.into();
         }
     }
@@ -167,16 +174,9 @@ pub struct RunState {
     shared: Arc<Shared>,
 }
 
-pub(crate) fn wall_time() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
-}
-
 impl RunState {
     pub fn new(cfg: Value, out_dir: Option<PathBuf>, source_text: &str) -> Self {
-        Self::with_clock(cfg, out_dir, source_text, wall_time)
+        Self::with_clock(cfg, out_dir, source_text, crate::wall_time)
     }
 
     pub fn with_clock(

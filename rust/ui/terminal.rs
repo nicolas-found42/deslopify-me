@@ -234,30 +234,30 @@ pub struct PromptMount {
     pub dashboard: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Frame {
     rows: Vec<Vec<Cell>>,
     empty_segments: Vec<Vec<(usize, Style)>>,
     widget_boundaries: Vec<Vec<usize>>,
-    setup_geometry: Option<SetupGeometry>,
+    pub(super) setup_geometry: Option<SetupGeometry>,
     guide_geometry: Option<GuideGeometry>,
-    reading_geometry: Option<ReadingGeometry>,
-    menu_geometry: Option<MenuGeometry>,
+    pub(super) reading_geometry: Option<ReadingGeometry>,
+    pub(super) menu_geometry: Option<MenuGeometry>,
     dashboard: bool,
-    picker_geometry: Option<super::picker::Paint>,
-    picker_setup_press: Option<Box<Frame>>,
-    picker_price: bool,
-    accepted_picker_price: bool,
+    pub(super) picker_geometry: Option<super::picker::Paint>,
+    pub(super) picker_setup_press: Option<Box<Frame>>,
+    pub(super) picker_price: bool,
+    pub(super) accepted_picker_price: bool,
     notices: Vec<DamageRegion>,
-    before_notices: Option<Box<Frame>>,
+    pub(super) before_notices: Option<Box<Frame>>,
     reused_result: bool,
     resize_underlay: Option<Box<Frame>>,
-    prompt_input: Option<DamageRegion>,
-    prompt_blink_at: Option<Instant>,
-    prompt_bounds: Option<DamageRegion>,
-    prompt_refresh: Option<DamageRegion>,
+    pub(super) prompt_input: Option<DamageRegion>,
+    pub(super) prompt_blink_at: Option<Instant>,
+    pub(super) prompt_bounds: Option<DamageRegion>,
+    pub(super) prompt_refresh: Option<DamageRegion>,
     prompt_caret_underlay: Option<(usize, usize, Vec<Cell>)>,
-    prompt_mount: Option<PromptMount>,
+    pub(super) prompt_mount: Option<PromptMount>,
     background_cursor: Option<(usize, usize)>,
     background_setup: Option<SetupGeometry>,
     cursor: Option<(usize, usize)>,
@@ -271,30 +271,9 @@ impl Frame {
             rows: vec![vec![Cell::blank(NORMAL); width]; height],
             empty_segments: vec![Vec::new(); height],
             widget_boundaries: vec![Vec::new(); height],
-            setup_geometry: None,
-            guide_geometry: None,
-            reading_geometry: None,
-            menu_geometry: None,
-            dashboard: false,
-            picker_geometry: None,
-            picker_setup_press: None,
-            picker_price: false,
-            accepted_picker_price: false,
-            notices: Vec::new(),
-            before_notices: None,
-            reused_result: false,
-            resize_underlay: None,
-            prompt_input: None,
-            prompt_blink_at: None,
-            prompt_bounds: None,
-            prompt_refresh: None,
-            prompt_caret_underlay: None,
-            prompt_mount: None,
-            background_cursor: None,
-            background_setup: None,
-            cursor: None,
             width,
             height,
+            ..Self::default()
         }
     }
 
@@ -317,14 +296,9 @@ impl Frame {
         }
     }
 
-    pub fn setup_geometry(&mut self, geometry: SetupGeometry) {
-        self.setup_geometry = Some(geometry);
-    }
-
     pub fn cover_setup(&mut self) {
         self.background_setup = self.setup_geometry.take();
-        self.background_cursor = self.cursor;
-        self.cursor = None;
+        self.background_cursor = self.cursor.take();
     }
 
     pub fn modal_box(&mut self, region: &DamageRegion) {
@@ -347,10 +321,6 @@ impl Frame {
         self.cursor = self.background_cursor;
     }
 
-    pub fn reading_geometry(&mut self, geometry: ReadingGeometry) {
-        self.reading_geometry = Some(geometry);
-    }
-
     pub(super) fn press_fallback_button(&mut self, row: usize, columns: Range<usize>) {
         if let Some(cells) = self.rows.get_mut(row) {
             for cell in cells.iter_mut().skip(columns.start).take(columns.len()) {
@@ -358,26 +328,6 @@ impl Frame {
                 cell.style.bg = rgb(32, 32, 32);
             }
         }
-    }
-
-    pub(super) fn picker_setup_press(&mut self, frame: Frame) {
-        self.picker_setup_press = Some(Box::new(frame));
-    }
-
-    pub(super) fn mark_picker_price(&mut self) {
-        self.picker_price = true;
-    }
-
-    pub(super) fn mark_accepted_picker_price(&mut self) {
-        self.accepted_picker_price = true;
-    }
-
-    pub(super) fn picker_geometry(&mut self, geometry: super::picker::Paint) {
-        self.picker_geometry = Some(geometry);
-    }
-
-    pub fn menu_geometry(&mut self, geometry: MenuGeometry) {
-        self.menu_geometry = Some(geometry);
     }
 
     pub fn dashboard(&mut self, setup: Option<&Frame>) {
@@ -398,12 +348,8 @@ impl Frame {
         self.notices.push(region);
     }
 
-    pub fn before_notices(&mut self, frame: Self) {
-        self.before_notices = Some(Box::new(frame));
-    }
-
     pub fn mark_reused_result(&mut self) {
-        self.before_notices(self.clone());
+        self.before_notices = Some(Box::new(self.clone()));
         self.reused_result = true;
     }
 
@@ -413,18 +359,6 @@ impl Frame {
             frame.copy_region_from(self, bounds);
         }
         self.resize_underlay = Some(Box::new(frame));
-    }
-
-    pub fn prompt_input(&mut self, area: DamageRegion) {
-        self.prompt_input = Some(area);
-    }
-
-    pub fn prompt_blink_at(&mut self, next: Instant) {
-        self.prompt_blink_at = Some(next);
-    }
-
-    pub fn prompt_bounds(&mut self, area: DamageRegion) {
-        self.prompt_bounds = Some(area);
     }
 
     fn copy_region_from(&mut self, source: &Frame, area: &DamageRegion) {
@@ -458,10 +392,6 @@ impl Frame {
         self.height = height;
     }
 
-    pub fn prompt_refresh(&mut self, area: DamageRegion) {
-        self.prompt_refresh = Some(area);
-    }
-
     pub fn save_prompt_caret_underlay(&mut self, x: usize, y: usize, width: usize) {
         if let Some(row) = self.rows.get(y).filter(|row| x < row.len()) {
             let end = (x + width + 1).min(row.len());
@@ -473,10 +403,6 @@ impl Frame {
         if let Some((x, y, cells)) = self.prompt_caret_underlay.take() {
             self.rows[y][x..x + cells.len()].clone_from_slice(&cells);
         }
-    }
-
-    pub fn prompt_mount(&mut self, mount: PromptMount) {
-        self.prompt_mount = Some(mount);
     }
 
     pub fn dim_for_modal(&mut self) {
@@ -846,17 +772,14 @@ impl Terminal {
             .is_some_and(|setup| setup.mounted_scroll)
         {
             paint_full(&mut output, &frame, self.color);
-            if let Some((x, y)) = frame.cursor.or(self.previous_cursor) {
-                move_to(&mut output, x, y);
-            }
+            restore_cursor(&mut output, frame.cursor.or(self.previous_cursor));
         } else if !self.previous_guide
             && let Some(guide) = &frame.guide_geometry
         {
             paint_modal_mount(&mut output, &frame, &frame, guide, self.color);
         } else if self.previous_guide && frame.guide_geometry.is_none() {
             for _ in 0..2 {
-                paint_full(&mut output, &frame, self.color);
-                frame_cursor(&mut output, &frame);
+                repaint_frame(&mut output, &frame, self.color);
             }
         } else if !self.previous_reading
             && let Some(reading) = &frame.reading_geometry
@@ -874,8 +797,7 @@ impl Terminal {
             paint_modal_mount(&mut output, &frame, &initial, &reading.frame, self.color);
         } else if self.previous_reading && frame.reading_geometry.is_none() {
             for _ in 0..2 {
-                paint_full(&mut output, &frame, self.color);
-                frame_cursor(&mut output, &frame);
+                repaint_frame(&mut output, &frame, self.color);
             }
         } else if paint_picker_transition(
             &mut output,
@@ -907,24 +829,16 @@ impl Terminal {
                 .prompt_cursor
                 .map(|(x, y)| (x.min(frame.width - 1), y.min(frame.height - 1)));
             paint_full(&mut output, &clipped, self.color);
-            if let Some((x, y)) = cursor {
-                move_to(&mut output, x, y);
-            }
+            restore_cursor(&mut output, cursor);
             if let Some(underlay) = &frame.resize_underlay {
                 paint_full(&mut output, underlay, self.color);
-                if let Some((x, y)) = cursor {
-                    move_to(&mut output, x, y);
-                }
+                restore_cursor(&mut output, cursor);
                 paint_region(&mut output, &frame, bounds, self.color);
-                if let Some((x, y)) = cursor {
-                    move_to(&mut output, x, y);
-                }
+                restore_cursor(&mut output, cursor);
             }
             for _ in 0..2 {
                 paint_full(&mut output, &frame, self.color);
-                if let Some((x, y)) = cursor {
-                    move_to(&mut output, x, y);
-                }
+                restore_cursor(&mut output, cursor);
             }
         } else if resized
             && let (Some(initial), Some(setup)) = (&frame.resize_underlay, &frame.setup_geometry)
@@ -995,16 +909,12 @@ impl Terminal {
                 move_to(&mut output, x, y);
             }
             paint_full(&mut output, &frame, self.color);
-            if let Some((x, y)) = cursor {
-                move_to(&mut output, x, y);
-            }
+            restore_cursor(&mut output, cursor);
             if let Some(before) = before.filter(|_| file_loaded) {
                 paint_setup_edit(&mut output, &frame, before, after, self.color, true);
             }
             paint_full(&mut output, &frame, self.color);
-            if let Some((x, y)) = cursor {
-                move_to(&mut output, x, y);
-            }
+            restore_cursor(&mut output, cursor);
         } else if let Some(mount) = &frame.prompt_mount {
             if frame.picker_price
                 && let Some(picker) = &self.previous_picker_frame
@@ -1014,7 +924,7 @@ impl Terminal {
                     .and_then(|geometry| geometry.selected.as_ref())
             {
                 paint_region(&mut output, picker, selected, self.color);
-                frame_cursor(&mut output, picker);
+                restore_cursor(&mut output, picker.cursor);
             }
             output.push_str("\x1b]22;default\x07");
             paint_full(&mut output, &mount.unfocused, self.color);
@@ -1038,19 +948,16 @@ impl Terminal {
                 output.push_str("\r\n");
                 paint_region(&mut output, &frame, notice, self.color);
             }
-            frame_cursor(&mut output, &frame);
-            paint_full(&mut output, &frame, self.color);
-            frame_cursor(&mut output, &frame);
+            restore_cursor(&mut output, frame.cursor);
+            repaint_frame(&mut output, &frame, self.color);
             if !frame.notices.is_empty() {
                 paint_notices(&mut output, &frame, self.color);
-                frame_cursor(&mut output, &frame);
+                restore_cursor(&mut output, frame.cursor);
             }
         } else if let Some(area) = &frame.prompt_refresh {
             for _ in 0..2 {
                 paint_region(&mut output, &frame, area, self.color);
-                if let Some((x, y)) = self.prompt_cursor {
-                    move_to(&mut output, x, y);
-                }
+                restore_cursor(&mut output, self.prompt_cursor);
             }
         } else if frame.reused_result
             && let (Some(before), Some(setup)) = (&frame.before_notices, &frame.setup_geometry)
@@ -1063,17 +970,16 @@ impl Terminal {
                 frame.cursor = self.last_input_cursor;
             }
             paint_full(&mut output, before, self.color);
-            frame_cursor(&mut output, &frame);
+            restore_cursor(&mut output, frame.cursor);
             paint_notices(&mut output, &frame, self.color);
-            frame_cursor(&mut output, &frame);
-            paint_full(&mut output, &frame, self.color);
-            frame_cursor(&mut output, &frame);
+            restore_cursor(&mut output, frame.cursor);
+            repaint_frame(&mut output, &frame, self.color);
             if self.previous_menu.is_some() {
                 paint_dashboard_resume(&mut output, &frame, self.color);
             } else {
                 paint_notices(&mut output, &frame, self.color);
             }
-            frame_cursor(&mut output, &frame);
+            restore_cursor(&mut output, frame.cursor);
         } else if let Some(area) = &frame.prompt_input
             && Some(area) == self.previous_prompt_input.as_ref()
             && only_region_changed(&frame, &self.previous, area)
@@ -1092,24 +998,22 @@ impl Terminal {
             && only_region_changed(&frame, &self.previous, &menu.list)
         {
             paint_region(&mut output, &frame, &menu.list, self.color);
-            frame_cursor(&mut output, &frame);
+            restore_cursor(&mut output, frame.cursor);
         } else if (self.previous_menu.is_some() && frame.menu_geometry.is_none())
             || (self.previous_prompt_input.is_some() && frame.prompt_input.is_none())
         {
             if frame.cursor.is_none() {
                 frame.cursor = self.last_input_cursor;
             }
-            paint_full(&mut output, &frame, self.color);
-            frame_cursor(&mut output, &frame);
+            repaint_frame(&mut output, &frame, self.color);
             if self.previous_menu.is_some()
                 && frame.background_setup.is_none()
                 && !frame.notices.is_empty()
             {
                 paint_dashboard_resume(&mut output, &frame, self.color);
-                frame_cursor(&mut output, &frame);
+                restore_cursor(&mut output, frame.cursor);
             }
-            paint_full(&mut output, &frame, self.color);
-            frame_cursor(&mut output, &frame);
+            repaint_frame(&mut output, &frame, self.color);
         } else if paint_picker_update(
             &mut output,
             &mut writes,
@@ -1129,7 +1033,7 @@ impl Terminal {
                     setup.sheet.start + 2..setup.sheet.end.saturating_sub(2),
                     self.color,
                 );
-                frame_cursor(&mut output, &frame);
+                restore_cursor(&mut output, frame.cursor);
             }
             let area = DamageRegion {
                 rows: setup.top..(setup.top + setup.occupied_rows).min(frame.height),
@@ -1137,7 +1041,7 @@ impl Terminal {
             };
             for _ in 0..2 {
                 paint_region(&mut output, &frame, &area, self.color);
-                frame_cursor(&mut output, &frame);
+                restore_cursor(&mut output, frame.cursor);
             }
         } else if !self.previous.is_empty()
             && let (Some(before), Some(after)) = (&self.previous_setup, &frame.setup_geometry)
@@ -1166,7 +1070,7 @@ impl Terminal {
             } else {
                 paint_dashboard_resume(&mut output, &frame, self.color);
             }
-            frame_cursor(&mut output, &frame);
+            restore_cursor(&mut output, frame.cursor);
         } else {
             for (row_index, row) in frame.rows.iter().enumerate() {
                 if Some(row) == self.previous.get(row_index) {
@@ -1313,7 +1217,7 @@ fn paint_menu_mount(output: &mut String, frame: &Frame, menu: &MenuGeometry, col
     }
     output.push_str("\x1b]22;default\x07");
     paint_full(output, &initial, colors);
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
     for attempt in 0..2 {
         paint_region(output, frame, &menu.list, colors);
         if let Some(footer) = &menu.footer {
@@ -1326,10 +1230,9 @@ fn paint_menu_mount(output: &mut String, frame: &Frame, menu: &MenuGeometry, col
                 paint_region(output, frame, notice, colors);
             }
         }
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
     }
-    paint_full(output, frame, colors);
-    frame_cursor(output, frame);
+    repaint_frame(output, frame, colors);
     if !frame.notices.is_empty() {
         for (index, notice) in frame.notices.iter().enumerate() {
             if index > 0 {
@@ -1337,10 +1240,9 @@ fn paint_menu_mount(output: &mut String, frame: &Frame, menu: &MenuGeometry, col
             }
             paint_region(output, frame, notice, colors);
         }
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
         if !frame.dashboard {
-            paint_full(output, frame, colors);
-            frame_cursor(output, frame);
+            repaint_frame(output, frame, colors);
         }
     }
 }
@@ -1393,10 +1295,9 @@ fn paint_dashboard_mount(output: &mut String, frame: &Frame, colors: Palette) {
             output.push_str("\r\n");
         }
     }
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
     for _ in 0..2 {
-        paint_full(output, frame, colors);
-        frame_cursor(output, frame);
+        repaint_frame(output, frame, colors);
     }
 }
 
@@ -1408,7 +1309,7 @@ fn paint_reused_result(
     colors: Palette,
 ) {
     paint_full(output, before, colors);
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
     let editor = DamageRegion {
         rows: setup.editor.clone(),
         columns: setup.sheet.clone(),
@@ -1426,12 +1327,11 @@ fn paint_reused_result(
         output.push_str("\r\n");
         paint_notices(output, frame, colors);
     }
-    frame_cursor(output, frame);
-    paint_full(output, frame, colors);
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
+    repaint_frame(output, frame, colors);
     if !frame.notices.is_empty() {
         paint_notices(output, frame, colors);
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
     }
 }
 
@@ -1507,8 +1407,8 @@ fn paint_setup_resize(
     writes
 }
 
-fn frame_cursor(output: &mut String, frame: &Frame) {
-    if let Some((x, y)) = frame.cursor {
+fn restore_cursor(output: &mut String, cursor: Option<(usize, usize)>) {
+    if let Some((x, y)) = cursor {
         move_to(output, x, y);
     }
 }
@@ -1528,9 +1428,7 @@ fn paint_picker_transition(
     if let Some(mount) = &after.mount {
         if let Some(pressed) = &frame.picker_setup_press {
             paint_full(output, pressed, colors);
-            if let Some((x, y)) = setup_cursor.or(frame.background_cursor) {
-                move_to(output, x, y);
-            }
+            restore_cursor(output, setup_cursor.or(frame.background_cursor));
             writes.push(output.len());
         }
         output.push_str("\x1b]22;default\x07");
@@ -1557,8 +1455,7 @@ fn paint_picker_transition(
         return false;
     }
     if before.provider != after.provider && before.menu.is_some() && after.loading {
-        paint_full(output, frame, colors);
-        frame_cursor(output, frame);
+        repaint_frame(output, frame, colors);
         true
     } else if before.provider == after.provider && before.loading && !after.loading {
         *damage_write = Some(paint_picker_catalog(output, writes, frame, after, colors));
@@ -1595,15 +1492,13 @@ fn paint_picker_catalog(
             }
         }
     }
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
     let damage = start..output.len();
     writes.push(damage.end);
-    paint_full(output, frame, colors);
-    frame_cursor(output, frame);
+    repaint_frame(output, frame, colors);
     if picker.pointer_mount && picker.first_catalog {
         writes.push(output.len());
-        paint_full(output, frame, colors);
-        frame_cursor(output, frame);
+        repaint_frame(output, frame, colors);
     }
     damage
 }
@@ -1616,9 +1511,7 @@ fn paint_picker_price_acceptance(
     colors: Palette,
 ) {
     let position = |output: &mut String| {
-        if let Some((x, y)) = cursor.or(frame.cursor) {
-            move_to(output, x, y);
-        }
+        restore_cursor(output, cursor.or(frame.cursor));
     };
     paint_full(output, frame, colors);
     position(output);
@@ -1667,7 +1560,7 @@ fn paint_picker_update(
     }
     if before.filter != after.filter {
         paint_region(output, frame, &after.input, colors);
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
         let start = output.len();
         writes.push(start);
         for (index, region) in [&after.status, &after.table, &after.shortcuts]
@@ -1680,22 +1573,21 @@ fn paint_picker_update(
             }
             paint_region(output, frame, region, colors);
         }
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
         *damage_write = Some(start..output.len());
         true
     } else if before.results_focus != after.results_focus {
-        paint_full(output, frame, colors);
-        frame_cursor(output, frame);
+        repaint_frame(output, frame, colors);
         let area = DamageRegion {
             rows: after.input.rows.start..after.table.rows.end,
             columns: after.input.columns.clone(),
         };
         paint_region(output, frame, &area, colors);
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
         true
     } else if before.cursor_visible != after.cursor_visible && after.blink_at.is_some() {
         paint_region(output, frame, &after.input, colors);
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
         true
     } else {
         false
@@ -1711,17 +1603,16 @@ fn paint_modal_mount(
 ) {
     output.push_str("\x1b]22;default\x07");
     paint_full(output, initial, colors);
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
     paint_region(output, frame, &geometry.box_region, colors);
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
     if !geometry.content_region.rows.is_empty() {
         paint_region(output, frame, &geometry.content_region, colors);
         output.push_str("\r\n");
     }
     paint_region(output, frame, &geometry.footer_region, colors);
-    frame_cursor(output, frame);
-    paint_full(output, frame, colors);
-    frame_cursor(output, frame);
+    restore_cursor(output, frame.cursor);
+    repaint_frame(output, frame, colors);
 }
 
 fn paint_region(output: &mut String, frame: &Frame, region: &DamageRegion, colors: Palette) {
@@ -1770,6 +1661,11 @@ fn paint_chunk(
     if let Some(style) = style {
         paint(output, &run, style, colors);
     }
+}
+
+fn repaint_frame(output: &mut String, frame: &Frame, colors: Palette) {
+    paint_full(output, frame, colors);
+    restore_cursor(output, frame.cursor);
 }
 
 fn paint_full(output: &mut String, frame: &Frame, colors: Palette) {
@@ -1844,15 +1740,10 @@ fn paint_setup_mount(
         writes.push(output.len());
         paint_full(output, frame, colors);
     }
-    if let Some((x, y)) = frame.cursor {
-        move_to(output, x, y);
-    }
+    restore_cursor(output, frame.cursor);
     writes.push(output.len());
     for _ in 0..2 {
-        paint_full(output, frame, colors);
-        if let Some((x, y)) = frame.cursor {
-            move_to(output, x, y);
-        }
+        repaint_frame(output, frame, colors);
         writes.push(output.len());
     }
 }
@@ -1878,10 +1769,9 @@ fn paint_provisional_setup_mount(
                 output.push_str("\r\n");
             }
         }
-        frame_cursor(output, fallback);
+        restore_cursor(output, fallback.cursor);
         writes.push(output.len());
-        paint_full(output, fallback, colors);
-        frame_cursor(output, fallback);
+        repaint_frame(output, fallback, colors);
         writes.push(output.len());
     }
     let initial = &mount.initial;
@@ -2024,7 +1914,7 @@ fn paint_setup_edit(
         }
     }
     if !coalesced || before.occupied_rows != after.occupied_rows {
-        frame_cursor(output, frame);
+        restore_cursor(output, frame.cursor);
     } else if after.count < frame.height {
         output.push_str("\r\n");
     }
@@ -2043,9 +1933,7 @@ fn paint_setup_edit(
                     }
                 }
             }
-            if let Some((x, y)) = frame.cursor {
-                move_to(output, x, y);
-            }
+            restore_cursor(output, frame.cursor);
         }
     } else {
         let updates: Vec<_> = [after.count]
@@ -2286,6 +2174,17 @@ impl Drop for Terminal {
 
 pub fn width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
+}
+
+pub(crate) fn cell_prefix(s: &str, cells: usize) -> &str {
+    let mut used = 0;
+    for (at, g) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(s, true) {
+        used += width(g);
+        if used > cells {
+            return &s[..at];
+        }
+    }
+    s
 }
 
 /// Break paragraphs on words and split a single long word by its display cells.

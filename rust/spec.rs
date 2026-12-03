@@ -226,7 +226,6 @@ const FILLER_WORDS: &[&str] = &[
     r#"remarkably"#,
     r#"exceptionally"#,
     r#"effortless(?:ly)?"#,
-    r#"truly"#,
     r#"profoundly"#,
     r#"significantly"#,
 ];
@@ -263,9 +262,10 @@ const NEGPAR_TAIL_BODY: &str = r#"\b(?:but|it's|it is|rather|also)$"#;
 static NEGPAR_TAIL: LazyLock<Regex> = LazyLock::new(|| prose_pattern(NEGPAR_TAIL_BODY, false));
 
 static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r#"(?:[\U0001F1E6-\U0001F1FF]{2}|[0-9#*]\ufe0f?\u20e3|(?:[\U0001F300-\U0001FAFF]|[⌚⌛⏩⏪⏫⏬⏰⏳☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➰➿⬛⬜⭐⭕]|[☀☁☂☃☄☎☑☘☝☠☢☣☦☪☮☯☸☹☺♀♂♟♠♣♥♦♨♻⚒⚔⚕⚖⚗⚙⚛⚜⚠⚰⚱⛏⛑⛓⛩⛰⛱⛴⛷⛸⛹✂✈✉✌✍✏✒✔✖✝✡✳✴❄❇❣❤➡]\ufe0f)(?:\ufe0f|[\U0001F3FB-\U0001F3FF])*(?:\u200d(?:[\U0001F300-\U0001FAFF]|[⌚⌛⏩⏪⏫⏬⏰⏳☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➰➿⬛⬜⭐⭕]|[☀☁☂☃☄☎☑☘☝☠☢☣☦☪☮☯☸☹☺♀♂♟♠♣♥♦♨♻⚒⚔⚕⚖⚗⚙⚛⚜⚠⚰⚱⛏⛑⛓⛩⛰⛱⛴⛷⛸⛹✂✈✉✌✍✏✒✔✖✝✡✳✴❄❇❣❤➡]\ufe0f)(?:\ufe0f|[\U0001F3FB-\U0001F3FF])*)*)"#,
-    )
+    let component = r#"(?:[\U0001F300-\U0001FAFF]|[⌚⌛⏩⏪⏫⏬⏰⏳☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➰➿⬛⬜⭐⭕]|[☀☁☂☃☄☎☑☘☝☠☢☣☦☪☮☯☸☹☺♀♂♟♠♣♥♦♨♻⚒⚔⚕⚖⚗⚙⚛⚜⚠⚰⚱⛏⛑⛓⛩⛰⛱⛴⛷⛸⛹✂✈✉✌✍✏✒✔✖✝✡✳✴❄❇❣❤➡]\ufe0f)(?:\ufe0f|[\U0001F3FB-\U0001F3FF])*"#;
+    compile(&format!(
+        r#"(?:[\U0001F1E6-\U0001F1FF]{{2}}|[0-9#*]\ufe0f?\u20e3|{component}(?:\u200d{component})*)"#
+    ))
 });
 
 static DASH: LazyLock<Regex> = LazyLock::new(|| compile(r#"[–—]|\s-{1,2}\s|--"#));
@@ -298,7 +298,6 @@ patterns! {
     TITLE_WORD = r"[A-Za-z][\w'’-]*";
     EXCLAMATION = r"!(?!=)";
     CONTENT_WORD = r"[a-z][a-z'-]{3,}";
-    PY_PRINTABLE = r"[^\p{C}\p{Z}]| ";
 }
 
 static STOP_WORDS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
@@ -437,9 +436,7 @@ pub fn n_exclaim_emoji(text: &str) -> usize {
     found(&EXCLAMATION, &view).count() + found(&EMOJI, &view).count()
 }
 
-pub fn prose_words(text: &str) -> Vec<String> {
-    words(text)
-}
+pub use crate::preservation::words as prose_words;
 
 const LOCATORS: &[(&str, &LazyLock<Regex>, &str)] = &[
     (
@@ -774,7 +771,7 @@ pub fn sentence_report(text: &str, allow: &[String], profile: &str) -> String {
                 row["parameter_id"].as_str().unwrap(),
                 row["start"],
                 row["end"],
-                repr(&fragment),
+                crate::cli::repr(&fragment),
                 row["reason"].as_str().unwrap(),
                 row["observed"],
                 row["screening_limit"]
@@ -782,12 +779,6 @@ pub fn sentence_report(text: &str, allow: &[String], profile: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-pub(crate) fn repr(text: &str) -> String {
-    crate::cli::repr_with(text, |c| {
-        PY_PRINTABLE.is_match(c.encode_utf8(&mut [0; 4])).unwrap()
-    })
 }
 
 pub fn content_words(text: &str) -> BTreeSet<String> {

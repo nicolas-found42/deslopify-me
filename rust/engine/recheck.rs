@@ -19,14 +19,14 @@ pub fn recheck_merge(readings: &[f64], floor: f64) -> (f64, bool) {
 /// The first meaning audit decides which answers can change on a repeat.
 /// All other answers, including the two waiver controls, keep their first value.
 pub(crate) struct AuditRechecks {
-    rows: RecheckRows,
+    rows: Rechecks,
 }
 
 impl AuditRechecks {
     /// A failure below the repeat band rules out repeats for the entire audit.
     /// A passing audit produces an empty set of readings.
     pub(crate) fn start(audit: &Audit) -> Option<Self> {
-        let mut rows = RecheckRows::default();
+        let mut rows = Rechecks::default();
         for (id, value) in audit.checked() {
             if let Some(score) = value.as_f64().filter(|score| *score < AUTO_ACCEPT) {
                 if score < AUTO_ACCEPT - RECHECK_BAND {
@@ -102,12 +102,12 @@ impl Readings {
 }
 
 #[derive(Default)]
-pub(crate) struct StyleRechecks {
-    rows: RecheckRows,
+pub(crate) struct Rechecks {
+    by_id: IndexMap<String, Readings>,
 }
 
-impl StyleRechecks {
-    pub(crate) fn plan(stage: StyleStage<'_>, scores: &[StyleScore<'_>]) -> Self {
+impl Rechecks {
+    pub(crate) fn for_style(stage: StyleStage<'_>, scores: &[StyleScore<'_>]) -> Self {
         let mut plan = Self::default();
         match stage {
             StyleStage::Search => {
@@ -115,13 +115,13 @@ impl StyleRechecks {
                     if !score.uncertain() {
                         return Self::default();
                     }
-                    plan.include(score);
+                    plan.include_style(score);
                 }
             }
             StyleStage::Repeatability => {
                 if scores.iter().all(|s| s.value >= s.floor) {
                     for score in scores.iter().filter(|s| s.uncertain()) {
-                        plan.include(score);
+                        plan.include_style(score);
                     }
                 }
             }
@@ -129,11 +129,11 @@ impl StyleRechecks {
                 // Preserve the editor's receipt order: uncertain readings first,
                 // then newly failing readings that passed on the unit.
                 for score in scores.iter().filter(|s| s.uncertain()) {
-                    plan.include(score);
+                    plan.include_style(score);
                 }
                 for score in scores {
                     if score.judged && score.value < score.floor && score.floor <= local[score.id] {
-                        plan.include(score);
+                        plan.include_style(score);
                     }
                 }
             }
@@ -141,21 +141,12 @@ impl StyleRechecks {
         plan
     }
 
-    fn include(&mut self, score: &StyleScore<'_>) {
-        self.rows
-            .include(score.id.to_owned(), score.value, score.floor);
+    fn include_style(&mut self, score: &StyleScore<'_>) {
+        self.include(score.id.to_owned(), score.value, score.floor);
     }
 
     pub(crate) fn ids(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.rows.by_id.keys().map(String::as_str)
-    }
-
-    pub(crate) fn needs_reply(&self) -> bool {
-        self.rows.needs_reply()
-    }
-
-    pub(crate) fn pending(&mut self) -> impl Iterator<Item = (&str, &mut Readings)> {
-        self.rows.pending()
+        self.by_id.keys().map(String::as_str)
     }
 
     pub(crate) fn record(&mut self, score: impl Fn(&str) -> f64) {
@@ -164,17 +155,6 @@ impl StyleRechecks {
         }
     }
 
-    pub(crate) fn finish(self, apply: impl FnMut(&str, f64)) -> Option<IndexMap<String, Vec<f64>>> {
-        self.rows.finish(apply)
-    }
-}
-
-#[derive(Default)]
-struct RecheckRows {
-    by_id: IndexMap<String, Readings>,
-}
-
-impl RecheckRows {
     fn include(&mut self, id: String, first: f64, floor: f64) {
         self.by_id.entry(id).or_insert_with(|| Readings {
             floor,
@@ -182,18 +162,21 @@ impl RecheckRows {
         });
     }
 
-    fn needs_reply(&self) -> bool {
+    pub(crate) fn needs_reply(&self) -> bool {
         self.by_id.values().any(Readings::needs_reply)
     }
 
-    fn pending(&mut self) -> impl Iterator<Item = (&str, &mut Readings)> {
+    pub(crate) fn pending(&mut self) -> impl Iterator<Item = (&str, &mut Readings)> {
         self.by_id
             .iter_mut()
             .filter(|(_, row)| row.needs_reply())
             .map(|(id, row)| (id.as_str(), row))
     }
 
-    fn finish(self, mut apply: impl FnMut(&str, f64)) -> Option<IndexMap<String, Vec<f64>>> {
+    pub(crate) fn finish(
+        self,
+        mut apply: impl FnMut(&str, f64),
+    ) -> Option<IndexMap<String, Vec<f64>>> {
         if self.needs_reply() {
             return None;
         }

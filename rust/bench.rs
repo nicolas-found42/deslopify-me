@@ -590,8 +590,7 @@ async fn collect_rows(
 }
 
 fn execute(args: &Value) -> Result<(), String> {
-    let key = std::env::var("OPENROUTER_API_KEY")
-        .map_err(|_| "KeyError: 'OPENROUTER_API_KEY'".to_owned())?;
+    let key = crate::providers::openrouter_key()?;
     let settings = Settings::from_args(args)?;
     let cases = cases_for(str_field(args, "set"), str_field(args, "ids"));
     let battery = crate::battery::load_installed()?.into_owned();

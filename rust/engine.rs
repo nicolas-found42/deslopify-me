@@ -27,10 +27,10 @@ pub use live::LiveEngineApi;
 pub use state::{Candidate, RunState, Snapshot, WriterStats};
 
 pub use archive::closeness_lex;
-pub(crate) use archive::{Mt19937, opcodes};
+pub(crate) use archive::{Mt19937, opcodes, word_changes};
 pub use archive::{Objective, RootDiff, objective, root_diff};
 pub use recheck::recheck_merge;
-pub(crate) use recheck::{AuditRechecks, StyleRechecks, StyleScore, StyleStage};
+pub(crate) use recheck::{AuditRechecks, Rechecks, StyleScore, StyleStage};
 pub use search::run;
 
 pub type Scores = IndexMap<String, f64>;
@@ -275,7 +275,7 @@ impl EngineError {
             seconds.and_then(parse).or_else(|| {
                 chrono::DateTime::parse_from_rfc2822(seconds?.as_str()?)
                     .ok()
-                    .map(|date| date.timestamp_millis() as f64 / 1000.0 - state::wall_time())
+                    .map(|date| date.timestamp_millis() as f64 / 1000.0 - crate::wall_time())
             })
         };
         delay

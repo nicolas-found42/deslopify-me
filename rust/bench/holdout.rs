@@ -1,6 +1,5 @@
 use std::sync::{Arc, Mutex};
 
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -11,19 +10,10 @@ use crate::providers::{DEFAULT_JUDGE, JevClient, noul, score};
 
 use super::{round, sum_with_finite_correction};
 
-const CANDIDATES: &str = include_str!("candidates.json");
 const FIDELITY: [&str; 2] = [
     "Does `rewrite` say the same things as `original`, with the same facts, numbers and names?",
     "Would a reader of `rewrite` come away with the same information as a reader of `original`?",
 ];
-
-#[derive(Deserialize)]
-struct Candidate {
-    kind: String,
-    phrasings: Vec<String>,
-    #[serde(default)]
-    levels: Vec<String>,
-}
 
 #[derive(Clone)]
 struct Question {
@@ -34,32 +24,25 @@ struct Question {
 type Questions = indexmap::IndexMap<String, Question>;
 
 fn style_questions(battery: &[Param]) -> Questions {
-    let candidates: indexmap::IndexMap<String, Candidate> =
-        serde_json::from_str(CANDIDATES).expect("benchmark candidate question data");
+    // The bundled rubric supplies the reference phrasing even when the installed
+    // policy uses a different question or different Score levels.
     let mut questions = Questions::new();
-    for (id, candidate) in candidates {
-        let Some(active) = battery.iter().find(|p| p.id == id) else {
+    for reference in crate::battery::bundled() {
+        let Some(active) = battery.iter().find(|p| p.id == reference.id) else {
             continue;
         };
-        let active_question = if active.kind == "score" {
-            &active.score_q
-        } else {
-            &active.q
-        };
-        for (index, phrasing) in candidate.phrasings.into_iter().enumerate() {
-            if &phrasing == active_question {
-                continue;
-            }
-            let request = if candidate.kind == "score" {
-                score(json!(phrasing), json!(candidate.levels))
+        let phrasing = reference.question();
+        if active.question() != phrasing {
+            let request = if reference.kind == "score" {
+                score(json!(phrasing), json!(reference.levels))
             } else {
                 noul(json!(phrasing), Value::Null)
             };
             questions.insert(
-                format!("{id}#{index}"),
+                format!("{}#0", reference.id),
                 Question {
                     request,
-                    levels: candidate.levels.clone(),
+                    levels: reference.levels.clone(),
                 },
             );
         }
@@ -236,4 +219,30 @@ pub(super) async fn extend(
             .extend(extra.as_object().expect("holdout result").clone());
     }
     Ok(round(*lab.cost.lock().expect("holdout cost"), 4))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holdout_uses_the_reference_questions_in_order_for_modified_policies() {
+        let mut active = crate::battery::bundled().to_vec();
+        assert!(style_questions(&active).is_empty());
+        active.reverse();
+        for param in &mut active {
+            param.q = "Different question".into();
+            param.score_q = "Different score question".into();
+        }
+        let questions = style_questions(&active);
+        let payloads: Vec<_> = questions
+            .iter()
+            .map(|(id, question)| (id, &question.request, &question.levels))
+            .collect();
+        // Fingerprint of the ordered benchmark requests, including the Score levels.
+        assert_eq!(
+            crate::battery::canonical_digest(&json!(payloads)),
+            "32764cfbdf7cebe71753b28c32cfb04d4ddd926d4082812b90f72208f3cbf9fd"
+        );
+    }
 }

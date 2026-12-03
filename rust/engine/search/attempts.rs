@@ -495,8 +495,7 @@ impl<A: EngineApi> Context<'_, A> {
             },
         };
         if let Some(found) = target.as_ref().filter(|_| slot.label == chains::LOCAL) {
-            let normalized = spec::normalize(&new, &self.config.profile);
-            let mut local = normalized.trim().to_owned();
+            let mut local = new.trim().to_owned();
             if local
                 .trim_matches(['"', '\'', ' ', '.'])
                 .eq_ignore_ascii_case(chains::DELETE)
@@ -507,10 +506,7 @@ impl<A: EngineApi> Context<'_, A> {
             new = chains::splice(&parent.text, start, end, &local);
             sentence = Some(local);
         }
-        new = spec::restore_edges(
-            &spec::normalize(&new, &self.config.profile),
-            &island.source.text,
-        );
+        new = spec::restore_edges(&new, &island.source.text);
         set_fields(
             &mut task.record,
             json!({
@@ -533,10 +529,7 @@ impl<A: EngineApi> Context<'_, A> {
                     if let Some(writer) = self.state.lock().model_stats.get_mut(&slot.model) {
                         writer.repaired += 1;
                     }
-                    new = spec::restore_edges(
-                        &spec::normalize(&reply.text, &self.config.profile),
-                        &island.source.text,
-                    );
+                    new = spec::restore_edges(&reply.text, &island.source.text);
                     if !reply.change.is_empty() {
                         change = reply.change;
                     }
@@ -769,7 +762,7 @@ impl<A: EngineApi> Context<'_, A> {
         task.status("scoring");
         let mut scores = self.full_score(island, &new, faith, "search", None).await?;
         task.lap("score");
-        let rechecks = StyleRechecks::plan(StyleStage::Search, &self.style_scores(&new, &scores));
+        let rechecks = Rechecks::for_style(StyleStage::Search, &self.style_scores(&new, &scores));
         if rechecks.needs_reply() {
             scores = self
                 .recheck(

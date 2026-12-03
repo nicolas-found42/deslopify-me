@@ -117,6 +117,15 @@ pub(crate) fn classify_error(kind: &str, status: Option<u16>, message: &str) -> 
     }
 }
 
+fn retry_after_date(value: &str) -> Option<f64> {
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(
+        date.duration_since(std::time::SystemTime::now())
+            .unwrap_or_default()
+            .as_secs_f64(),
+    )
+}
+
 impl ProviderError {
     pub(super) fn new(name: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -146,15 +155,7 @@ impl ProviderError {
             .parse::<f64>()
             .ok()
             .map(|delay| delay.max(0.0))
-            .or_else(|| {
-                let deadline = httpdate::parse_http_date(value).ok()?;
-                Some(
-                    deadline
-                        .duration_since(std::time::SystemTime::now())
-                        .unwrap_or_default()
-                        .as_secs_f64(),
-                )
-            })
+            .or_else(|| retry_after_date(value))
     }
 
     pub(super) fn transport(
@@ -203,6 +204,10 @@ pub struct Provider {
     pub concurrency: Option<usize>,
     pub note: &'static str,
     pub session_header: Option<&'static str>,
+}
+
+pub(crate) fn openrouter_key() -> Result<String, String> {
+    std::env::var("OPENROUTER_API_KEY").map_err(|_| "KeyError: 'OPENROUTER_API_KEY'".to_owned())
 }
 
 impl Provider {
