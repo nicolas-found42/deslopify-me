@@ -1,0 +1,799 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+mod chat;
+mod http;
+mod jev;
+mod scorer;
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) use crate::cli::repr as python_repr;
+pub use chat::{ChatGenerator, Reply, Timing, WriterSpec, writer_spec};
+pub use jev::{DEFAULT_JUDGE, JevClient, JevResponse, choice, noul, score};
+pub use scorer::{JevScorer, ScoreRequest};
+
+/// Synchronous setup and calibration commands own no ambient async runtime.
+fn blocking<T>(operation: impl std::future::Future<Output = T>) -> T {
+    static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("provider runtime")
+    });
+    RUNTIME.block_on(operation)
+}
+
+const NATIVE_CLIENT: &str = concat!("deslopify-me-rust/", env!("CARGO_PKG_VERSION"));
+
+pub const OPENROUTER: &str = "openrouter";
+pub const DEFAULT_WRITERS: &[&str] = &["deepseek/deepseek-v4-flash", "mistralai/mistral-nemo"];
+
+#[derive(Clone, Debug, Default)]
+pub struct ProviderError {
+    pub name: &'static str,
+    pub message: String,
+    pub(super) http_message: Option<String>,
+    pub status_code: Option<u16>,
+    pub rate_headers: HashMap<String, String>,
+    pub raw_chars: Option<usize>,
+    pub finish_reason: Option<String>,
+    pub tokens: Option<i64>,
+    pub latency: Option<f64>,
+    pub head: Option<String>,
+    pub tail: Option<String>,
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+impl ProviderError {
+    pub(super) fn new(name: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            name,
+            message: message.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn breaker_kind(&self) -> &'static str {
+        let message = self
+            .http_message
+            .as_deref()
+            .unwrap_or(&self.message)
+            .to_lowercase();
+        let fatal = [
+            "insufficient balance",
+            "insufficient_quota",
+            "no resource package",
+            "recharge",
+            "billing issue",
+            "billing_not_configured",
+            "subscription plan",
+            "invalid api key",
+            "incorrect api key",
+            "unauthorized",
+            "model_not_found",
+            "does not exist",
+        ];
+        if matches!(self.status_code, Some(401 | 402 | 403 | 404))
+            || fatal.iter().any(|phrase| message.contains(phrase))
+        {
+            "fatal"
+        } else if matches!(
+            self.name,
+            "RateLimitError"
+                | "APIConnectionError"
+                | "APITimeoutError"
+                | "InternalServerError"
+                | "ServiceUnavailableError"
+                | "ConnectError"
+                | "ReadTimeout"
+                | "TimeoutError"
+        ) {
+            "transient"
+        } else {
+            "other"
+        }
+    }
+
+    pub fn retry_after_seconds(&self) -> Option<f64> {
+        if let Some(value) = self.rate_headers.get("retry-after-ms") {
+            return value
+                .parse::<f64>()
+                .ok()
+                .map(|delay| (delay / 1000.0).max(0.0));
+        }
+        let value = self.rate_headers.get("retry-after")?;
+        value
+            .parse::<f64>()
+            .ok()
+            .map(|delay| delay.max(0.0))
+            .or_else(|| {
+                let deadline = httpdate::parse_http_date(value).ok()?;
+                Some(
+                    deadline
+                        .duration_since(std::time::SystemTime::now())
+                        .unwrap_or_default()
+                        .as_secs_f64(),
+                )
+            })
+    }
+
+    pub(super) fn transport(
+        err: reqwest::Error,
+        connect_name: &'static str,
+        timeout_name: &'static str,
+    ) -> Self {
+        if err.is_timeout() {
+            Self::new(timeout_name, "Request timed out.")
+        } else {
+            Self::new(connect_name, "Connection error.")
+        }
+    }
+
+    pub(super) fn from_http(
+        status: u16,
+        headers: &reqwest::header::HeaderMap,
+        name: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        const RATE_HEADERS: &[&str] = &[
+            "retry-after",
+            "retry-after-ms",
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-reset-requests",
+            "x-ratelimit-limit-tokens",
+            "x-ratelimit-remaining-tokens",
+            "x-ratelimit-reset-tokens",
+            "x-ratelimit-reset",
+        ];
+        let rate_headers = RATE_HEADERS
+            .iter()
+            .filter_map(|&header| {
+                Some((
+                    header.to_owned(),
+                    headers.get(header)?.to_str().ok()?.to_owned(),
+                ))
+            })
+            .collect();
+        Self {
+            status_code: Some(status),
+            rate_headers,
+            ..Self::new(name, message)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Provider {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub env: &'static [&'static str],
+    pub base_url: &'static str,
+    pub models_url: &'static str,
+    pub billing: &'static str,
+    pub concurrency: Option<usize>,
+    pub note: &'static str,
+    pub session_header: Option<&'static str>,
+}
+
+impl Provider {
+    pub fn key(&self) -> Option<String> {
+        self.env.iter().find_map(|name| {
+            let value = std::env::var(name).ok()?;
+            let stripped = value.trim();
+            (!stripped.is_empty()).then(|| stripped.to_owned())
+        })
+    }
+
+    pub fn env_hint(&self) -> &'static str {
+        self.env[0]
+    }
+}
+
+pub static PROVIDERS: &[Provider] = &[
+    Provider {
+        id: OPENROUTER,
+        label: "OpenRouter",
+        env: &["OPENROUTER_API_KEY"],
+        base_url: "https://openrouter.ai/api/v1",
+        models_url: "https://openrouter.ai/api/v1/models",
+        billing: "reported",
+        concurrency: None,
+        note: "also hosts the Jev judge",
+        session_header: None,
+    },
+    Provider {
+        id: "groq",
+        label: "Groq",
+        env: &["GROQ_API_KEY"],
+        base_url: "https://api.groq.com/openai/v1",
+        models_url: "https://api.groq.com/openai/v1/models",
+        billing: "metered",
+        concurrency: Some(4),
+        note: "",
+        session_header: None,
+    },
+    Provider {
+        id: "zai",
+        label: "Z.ai",
+        env: &["ZAI_API_KEY"],
+        base_url: "https://api.z.ai/api/paas/v4",
+        models_url: "https://api.z.ai/api/paas/v4/models",
+        billing: "metered",
+        concurrency: Some(3),
+        note: "pay-as-you-go API; needs a balance",
+        session_header: None,
+    },
+    Provider {
+        id: "zai-coding",
+        label: "Z.ai Coding Plan",
+        env: &["ZAI_API_KEY"],
+        base_url: "https://api.z.ai/api/coding/paas/v4",
+        models_url: "https://api.z.ai/api/coding/paas/v4/models",
+        billing: "flat",
+        concurrency: Some(2),
+        note: "subscription; Z.ai licenses it for coding tools, so check its terms before using it for other work",
+        session_header: None,
+    },
+    Provider {
+        id: "ollama",
+        label: "Ollama Cloud",
+        env: &["OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEY"],
+        base_url: "https://ollama.com/v1",
+        models_url: "https://ollama.com/v1/models",
+        billing: "flat",
+        concurrency: Some(2),
+        note: "",
+        session_header: None,
+    },
+    Provider {
+        id: "meta",
+        label: "Meta Model API",
+        env: &["META_MUSE_API_KEY", "MODEL_API_KEY"],
+        base_url: "https://api.meta.ai/v1",
+        models_url: "https://api.meta.ai/v1/models",
+        billing: "metered",
+        concurrency: Some(4),
+        note: "",
+        session_header: None,
+    },
+    Provider {
+        id: "opencode-go",
+        label: "OpenCode Go",
+        env: &["OPENCODE_API_KEY"],
+        base_url: "https://opencode.ai/inference/go/openai/v1",
+        models_url: "https://opencode.ai/inference/go/openai/v1/models",
+        billing: "flat",
+        concurrency: Some(4),
+        session_header: Some("x-opencode-session"),
+        note: "subscription with 5-hour, weekly and monthly usage limits; each writer sends its own stable session ID",
+    },
+];
+
+pub fn provider(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
+
+/// Use a local fixture for byte comparisons through the normal CLI entry point.
+#[cfg(feature = "parity-fixtures")]
+fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
+    let value = match std::env::var("DESLOP_TEST_OPENROUTER_BASE") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(_) => {
+            return Err(ProviderError::new(
+                "ValueError",
+                "DESLOP_TEST_OPENROUTER_BASE must be UTF-8",
+            ));
+        }
+    };
+    let invalid = || {
+        ProviderError::new(
+            "ValueError",
+            "DESLOP_TEST_OPENROUTER_BASE must be a loopback HTTP or HTTPS URL",
+        )
+    };
+    let url = reqwest::Url::parse(&value).map_err(|_| invalid())?;
+    let host: std::net::IpAddr = url
+        .host_str()
+        .ok_or_else(invalid)?
+        .trim_matches(['[', ']'])
+        .parse()
+        .map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !host.is_loopback()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
+}
+
+#[cfg(not(feature = "parity-fixtures"))]
+fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
+    Ok(None)
+}
+
+pub fn provider_status() -> Vec<(&'static Provider, bool)> {
+    PROVIDERS.iter().map(|p| (p, p.key().is_some())).collect()
+}
+
+pub fn static_price(provider: &str, model: &str) -> Option<(f64, f64)> {
+    Some(match (provider, model) {
+        ("zai", "glm-4.5" | "glm-4.6" | "glm-4.7") => (0.6, 2.2),
+        ("zai", "glm-4.5-air") => (0.2, 1.1),
+        ("zai", "glm-5") => (1.0, 3.2),
+        ("zai", "glm-5.1" | "glm-5.2" | "glm-5.3") => (1.4, 4.4),
+        ("zai", "glm-5.3-flash") => (0.15, 0.5),
+        ("zai", "glm-5.3-flashx" | "glm-5.3-flashx-legal") => (0.37, 1.25),
+        ("zai", "glm-4.5-flash" | "glm-4.7-flash") => (0.0, 0.0),
+        ("meta", "muse-ember-1.0") => (0.10, 0.50),
+        ("meta", "muse-spark-1.3") => (1.25, 4.25),
+        ("meta", "muse-spark-1.3-contributor") => (0.10, 0.20),
+        ("meta", "muse-wonder-1.0") => (4.0, 20.0),
+        _ => return None,
+    })
+}
+
+pub fn parse_spec(spec: &str) -> (&str, &str) {
+    let spec = spec.trim();
+    match spec.split_once(':') {
+        Some((head, rest)) if provider(head).is_some() && !rest.is_empty() => (head, rest),
+        _ => (OPENROUTER, spec),
+    }
+}
+
+pub fn canonical(spec: &str) -> String {
+    let (name, model) = parse_spec(spec);
+    format!("{name}:{model}")
+}
+
+pub fn short(spec: &str) -> String {
+    let (provider, model) = parse_spec(spec);
+    let name = model.rsplit('/').next().unwrap_or(model);
+    if provider == OPENROUTER {
+        name.to_owned()
+    } else {
+        format!("{name}@{provider}")
+    }
+}
+
+pub type PriceOverride = (Option<f64>, Option<f64>, bool);
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Member {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub price_in: Option<f64>,
+    #[serde(default)]
+    pub price_out: Option<f64>,
+    #[serde(default)]
+    pub unmetered: bool,
+}
+
+impl Member {
+    fn from_parts(
+        provider_id: &str,
+        model: &str,
+        price_in: Option<f64>,
+        price_out: Option<f64>,
+    ) -> Self {
+        let (price_in, price_out) = if provider(provider_id).map(|p| p.billing) == Some("metered")
+            && (price_in.is_none() || price_out.is_none())
+        {
+            static_price(provider_id, model).map_or((None, None), |(a, b)| (Some(a), Some(b)))
+        } else {
+            (price_in, price_out)
+        };
+        Self {
+            provider: provider_id.to_owned(),
+            model: model.to_owned(),
+            price_in,
+            price_out,
+            unmetered: false,
+        }
+    }
+
+    pub fn from_spec(spec: &str) -> Self {
+        let (id, model) = parse_spec(spec);
+        Self::from_parts(id, model, None, None)
+    }
+
+    pub fn from_model(info: &ModelInfo) -> Self {
+        Self::from_parts(&info.provider, &info.id, info.price_in, info.price_out)
+    }
+
+    pub fn spec(&self) -> String {
+        format!("{}:{}", self.provider, self.model)
+    }
+
+    pub fn billing(&self) -> &'static str {
+        match provider(&self.provider).map(|p| p.billing) {
+            Some("reported") => "reported",
+            Some("flat") => "flat",
+            _ if self.price_in.is_some() && self.price_out.is_some() => "tokens",
+            _ if self.unmetered => "unmetered",
+            _ => "unpriced",
+        }
+    }
+
+    pub fn problem(&self) -> Option<String> {
+        if provider(&self.provider).is_none() {
+            return Some(format!("unknown writer provider {}", self.provider));
+        }
+        (self.billing() == "unpriced").then(|| {
+            format!(
+                "no known price for {}; set one, or choose not to count its spend",
+                self.spec()
+            )
+        })
+    }
+
+    pub fn with_price(
+        &self,
+        price_in: Option<f64>,
+        price_out: Option<f64>,
+        unmetered: bool,
+    ) -> Self {
+        Self {
+            price_in,
+            price_out,
+            unmetered,
+            ..self.clone()
+        }
+    }
+}
+
+pub fn parse_price(text: &str) -> Result<PriceOverride, String> {
+    let text = text.trim().to_lowercase();
+    match text.as_str() {
+        "skip" | "unmetered" | "none" => return Ok((None, None, true)),
+        "free" | "0" => return Ok((Some(0.0), Some(0.0), false)),
+        _ => {}
+    }
+    let cleaned = text.replace('$', "");
+    let parts: Vec<_> = cleaned
+        .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect();
+    let [input, output] = parts.as_slice() else {
+        return Err("write the input and output price per million tokens, like 0.10,0.50 (or 'free', or 'skip')".into());
+    };
+    let parse = |value: &str| {
+        python_float(value)
+            .ok_or_else(|| format!("could not convert string to float: {}", python_repr(value)))
+    };
+    let (input, output) = (parse(input)?, parse(output)?);
+    if !input.is_finite() || !output.is_finite() || input < 0.0 || output < 0.0 {
+        return Err("prices must be zero or more".into());
+    }
+    Ok((Some(input), Some(output), false))
+}
+
+pub(super) fn python_float(value: &str) -> Option<f64> {
+    let value = value.trim();
+    if value.contains('_') {
+        let bytes = value.as_bytes();
+        for (index, _) in value.match_indices('_') {
+            if index == 0
+                || index + 1 == bytes.len()
+                || !bytes[index - 1].is_ascii_digit()
+                || !bytes[index + 1].is_ascii_digit()
+            {
+                return None;
+            }
+        }
+        return value.replace('_', "").parse().ok();
+    }
+    value.parse().ok()
+}
+
+pub(super) fn numeric(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| python_float(value.as_str()?))
+}
+
+pub(super) fn python_str(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::String(text) => text.clone(),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(python_value_repr)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(fields) => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(k, v)| { format!("{}: {}", python_repr(k), python_value_repr(v)) })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Number(num) if num.is_f64() => crate::json::float(num.as_f64().unwrap()),
+        Value::Number(num) => num.to_string(),
+    }
+}
+
+fn python_value_repr(value: &Value) -> String {
+    match value {
+        Value::String(text) => python_repr(text),
+        _ => python_str(value),
+    }
+}
+
+pub(super) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(yes) => *yes,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    pub context: Option<i64>,
+    pub price_in: Option<f64>,
+    pub price_out: Option<f64>,
+}
+
+impl ModelInfo {
+    pub fn spec(&self) -> String {
+        format!("{}:{}", self.provider, self.id)
+    }
+
+    fn new(provider: &str, id: String) -> Self {
+        Self {
+            provider: provider.to_owned(),
+            id,
+            name: String::new(),
+            context: None,
+            price_in: None,
+            price_out: None,
+        }
+    }
+}
+
+fn per_million(value: &Value) -> Option<f64> {
+    let unit = numeric(value).or_else(|| value.as_bool().map(|n| if n { 1.0 } else { 0.0 }))? * 1e6;
+    (unit.is_finite() && unit >= 0.0)
+        .then(|| format!("{unit:.6}").parse::<f64>().expect("decimal price"))
+}
+
+pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
+    let list = if payload.is_object() {
+        &payload["data"]
+    } else {
+        payload
+    };
+    let mut models: Vec<_> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            if !truthy(&model["id"]) {
+                return None;
+            }
+            let mut info = ModelInfo::new(provider.id, python_str(&model["id"]));
+            match provider.id {
+                OPENROUTER | "groq" => {
+                    let outputs = if provider.id == OPENROUTER {
+                        &model["architecture"]["output_modalities"]
+                    } else {
+                        &model["output_modalities"]
+                    };
+                    if let Some(outputs) = outputs.as_array().filter(|outputs| !outputs.is_empty())
+                    {
+                        let text = Value::String("text".into());
+                        if !outputs.contains(&text) || (provider.id == "groq" && outputs.len() != 1)
+                        {
+                            return None;
+                        }
+                    }
+                    if (provider.id == OPENROUTER && info.id.ends_with(":batch"))
+                        || (provider.id == "groq"
+                            && ["guard", "whisper", "orpheus"]
+                                .iter()
+                                .any(|word| info.id.contains(word)))
+                    {
+                        return None;
+                    }
+                    if truthy(&model["name"]) {
+                        info.name = python_str(&model["name"]);
+                    }
+                    info.context = if provider.id == "groq" && truthy(&model["context_window"]) {
+                        model["context_window"].as_i64()
+                    } else {
+                        model["context_length"].as_i64()
+                    };
+                    info.price_in = per_million(&model["pricing"]["prompt"]);
+                    info.price_out = per_million(&model["pricing"]["completion"]);
+                }
+                "meta" => {
+                    let name = info.id.strip_prefix("muse-")?;
+                    if name.starts_with("image") || name.starts_with("voice") {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+            Some(info)
+        })
+        .collect();
+    if provider.id == "zai" {
+        for id in ["glm-4.7-flash", "glm-4.5-flash"] {
+            if !models.iter().any(|info| info.id == id) {
+                models.push(ModelInfo::new(provider.id, id.into()));
+            }
+        }
+    }
+    if provider.billing == "metered" {
+        for info in &mut models {
+            if (info.price_in.is_none() || info.price_out.is_none())
+                && let Some((input, output)) =
+                    static_price(provider.id.trim_end_matches("-coding"), &info.id)
+            {
+                info.price_in = Some(input);
+                info.price_out = Some(output);
+            }
+        }
+    }
+    models.sort_by_cached_key(|info| info.id.to_lowercase());
+    models
+}
+
+type ListingCache = HashMap<&'static str, (Instant, Vec<ModelInfo>)>;
+static CACHE: LazyLock<Mutex<ListingCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, ProviderError> {
+    let provider = provider(provider_id).ok_or_else(|| {
+        ProviderError::new("ProviderError", format!("unknown provider {provider_id}"))
+    })?;
+    if !refresh
+        && let Some((cached_at, models)) = CACHE.lock().unwrap().get(provider.id)
+        && cached_at.elapsed() < Duration::from_secs(600)
+    {
+        return Ok(models.clone());
+    }
+    let key = provider.key().ok_or_else(|| {
+        ProviderError::new(
+            "ProviderError",
+            format!(
+                "{} is not set (it is exported by ~/.zshenv, so start the app under zsh)",
+                provider.env_hint()
+            ),
+        )
+    })?;
+    let fixture_url = if provider.id == OPENROUTER {
+        fixture_openrouter_base()?
+    } else {
+        None
+    }
+    .map(|base| format!("{base}/v1/models"));
+    let models = list_models_at(
+        provider,
+        fixture_url.as_deref().unwrap_or(provider.models_url),
+        &key,
+    )?;
+    CACHE
+        .lock()
+        .unwrap()
+        .insert(provider.id, (Instant::now(), models.clone()));
+    Ok(models)
+}
+
+pub fn list_models_at(
+    provider: &Provider,
+    url: &str,
+    key: &str,
+) -> Result<Vec<ModelInfo>, ProviderError> {
+    let target = reqwest::Url::parse(url)
+        .map_err(|_| ProviderError::new("ProviderError", "Invalid models URL"))?;
+    let host = target.host_str().unwrap_or_default();
+    let host = target
+        .port()
+        .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+    let unreachable = |error: reqwest::Error| {
+        let reason = if error.is_timeout() {
+            "timed out".into()
+        } else if let Some(io_error) = http::io_cause(&error)
+            && let Some(errno) = io_error.raw_os_error()
+        {
+            format!("[Errno {errno}] {}", crate::os_reason(io_error))
+        } else {
+            "Connection error.".into()
+        };
+        ProviderError::new("ProviderError", format!("cannot reach {host}: {reason}"))
+    };
+    // urllib makes one identity-coded request and explicitly closes its socket.
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(20))
+        .http1_only()
+        .http1_title_case_headers()
+        .pool_max_idle_per_host(0)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .retry(reqwest::retry::never());
+    if let Some(roots) = http::custom_roots(true)? {
+        builder = builder.tls_built_in_root_certs(false);
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+    }
+    let client = builder.build().map_err(unreachable)?;
+    let mut request = client
+        .get(target)
+        .header("Accept-Encoding", "identity")
+        .header("User-Agent", "deslopify-me")
+        .header("Accept", "application/json")
+        .header("Connection", "close");
+    if !key.is_empty() {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().map_err(unreachable)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(ProviderError::new(
+            "ProviderError",
+            format!("HTTP {} from {host}", status.as_u16()),
+        ));
+    }
+    let bytes = response.bytes().map_err(unreachable)?;
+    let payload = serde_json::from_str(&String::from_utf8_lossy(&bytes))
+        .map_err(|_| ProviderError::new("ProviderError", format!("{host} did not return JSON")))?;
+    Ok(parse_models(provider, &payload))
+}
+
+pub fn resolve_members(
+    specs: &[String],
+    overrides: &HashMap<String, PriceOverride>,
+) -> Vec<Member> {
+    specs
+        .iter()
+        .map(|spec| {
+            let mut member = Member::from_spec(spec);
+            if member.provider == "groq"
+                && member.billing() == "unpriced"
+                && let Ok(models) = list_models("groq", false)
+                && let Some(found) = models.iter().find(|model| model.id == member.model)
+            {
+                member = Member::from_model(found);
+            }
+            if let Some(&(input, output, unmetered)) = overrides.get(&member.spec()) {
+                member = member.with_price(input, output, unmetered);
+            }
+            member
+        })
+        .collect()
+}

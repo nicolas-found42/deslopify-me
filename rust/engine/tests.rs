@@ -1,0 +1,443 @@
+use super::*;
+use crate::preservation::{Audit, audit_request};
+use std::{fs, io, sync::Mutex};
+
+const SOURCE: &str = "It is important to note that the valve keeps the tank cool.";
+const REWRITE: &str = "The valve keeps the tank cool.";
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    AcceptSource,
+    AcceptEdit,
+    Repair,
+    BrokenNumbers,
+    ChangedMeaning,
+    UncertainMeaning,
+    FailedDocument,
+    ContradictsUnit,
+    WrongScoreBinding,
+    Unpriced,
+}
+
+struct Fixture {
+    scenario: Scenario,
+    calls: Mutex<Vec<String>>,
+}
+
+impl Fixture {
+    fn new(scenario: Scenario) -> Self {
+        Self {
+            scenario,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn called(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn record(&self, message: String) {
+        self.calls.lock().unwrap().push(message);
+    }
+}
+
+#[async_trait]
+impl EngineApi for Fixture {
+    async fn score(&self, request: ScoreRequest<'_>) -> Result<ScoreResponse, EngineError> {
+        self.record(format!("score:{}:{}", request.stage, request.text));
+        let mut scores: Scores = battery::installed()
+            .iter()
+            .filter(|param| matches!(param.kind.as_str(), "jev" | "score" | "hybrid"))
+            .map(|param| (param.id.clone(), 0.999))
+            .collect();
+        if !matches!(self.scenario, Scenario::AcceptSource) && request.text == SOURCE
+            || matches!(self.scenario, Scenario::ContradictsUnit)
+                && matches!(request.stage, "final_verification" | "final_recheck")
+        {
+            scores.insert("voice".into(), 0.2);
+        }
+        let records =
+            matches!(self.scenario, Scenario::WrongScoreBinding).then(|| {
+                scores.iter().map(|(id, score)| (id.clone(), json!({
+                "parameter": id, "score": score, "candidate_hash": "other candidate",
+                "original_hash": battery::text_hash(request.original)
+            }))).collect()
+            });
+        Ok(ScoreResponse {
+            scores,
+            cost: 0.001,
+            records,
+        })
+    }
+
+    async fn audit(
+        &self,
+        original: &str,
+        rewrite: &str,
+        scope: &str,
+    ) -> Result<(Audit, f64), EngineError> {
+        self.record(format!("audit:{scope}:{rewrite}"));
+        let (_, questions) = audit_request(original, rewrite, scope).unwrap();
+        let mut probabilities: Map<_, _> = questions
+            .keys()
+            .map(|id| (id.clone(), json!(0.95)))
+            .collect();
+        let is_first = self
+            .called()
+            .iter()
+            .filter(|item| item.starts_with("audit:"))
+            .count()
+            == 1;
+        let low = match self.scenario {
+            Scenario::ChangedMeaning => Some(0.1),
+            Scenario::UncertainMeaning if is_first => Some(0.54),
+            Scenario::FailedDocument if !is_first => Some(0.1),
+            _ => None,
+        };
+        if let Some(low) = low {
+            let keys: Vec<_> = probabilities.keys().cloned().collect();
+            let key = keys.iter().find(|id| !id.contains('_')).unwrap_or(&keys[0]);
+            probabilities.insert(key.clone(), json!(low));
+        }
+        for (key, value) in &mut probabilities {
+            if key.starts_with("content_free_") || key.starts_with("deletable_") {
+                *value = json!(0.03);
+            }
+        }
+        Ok((
+            Audit {
+                probabilities,
+                expected: questions.keys().cloned().collect(),
+            },
+            0.001,
+        ))
+    }
+
+    async fn rewrite(
+        &self,
+        model: &str,
+        prompt: &str,
+        _temperature: f64,
+        sink: StreamSink,
+    ) -> Result<Reply, EngineError> {
+        let repair = prompt.contains("YOUR LAST ATTEMPT:");
+        self.record(format!(
+            "write:{model}:{}",
+            if repair { "repair" } else { "first" }
+        ));
+        let rewritten = match self.scenario {
+            Scenario::BrokenNumbers => "The valve keeps 6 tanks cool.",
+            Scenario::Repair if !repair => "The valve keeps 6 tanks cool.",
+            _ => REWRITE,
+        };
+        sink(rewritten);
+        Ok(Reply {
+            text: rewritten.into(),
+            change: "Removed filler.".into(),
+            cost: if matches!(self.scenario, Scenario::Unpriced) {
+                f64::NAN
+            } else {
+                0.001
+            },
+            timing: None,
+        })
+    }
+}
+
+fn setup(source: &str) -> (Config, RunState) {
+    let config = Config {
+        writers: vec!["fixture:solo".into()],
+        k: 1,
+        patience: 1,
+        max_iters: Some(3),
+        budget: None,
+        contrast_share: 0.0,
+        backoff: 0.0,
+        ..Config::default()
+    };
+    let state = RunState::with_clock(config.state_metadata(), None, source, || 100.0);
+    (config, state)
+}
+
+#[test]
+fn python_random_uses_the_same_temperature_and_parent_sequence() {
+    let mut rng = PythonRandom::new(7);
+    let mut parents = [0, 1, 0, 2, 0, 1, 3, 0, 2, 4];
+    rng.shuffle(&mut parents);
+    assert_eq!(parents, [2, 2, 1, 0, 0, 0, 4, 3, 0, 1]);
+    let readings = [
+        0.4729112189429307,
+        0.2644094542506985,
+        0.2257841701067515,
+        0.32545164541122784,
+    ];
+    assert_eq!(readings, readings.map(|_| rng.uniform(0.2, 0.5)));
+}
+
+#[tokio::test]
+async fn acceptable_source_is_retained_and_needs_fresh_document_evidence() {
+    let (config, state) = setup(SOURCE);
+    let fixture = Fixture::new(Scenario::AcceptSource);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        SOURCE
+    );
+    let final_state = state.snapshot();
+    assert_eq!(final_state.outcome_code, "PASS");
+    assert!(final_state.success);
+    assert_eq!(final_state.iteration, 0);
+    assert_eq!(
+        fixture.called(),
+        [
+            format!("score:search:{SOURCE}"),
+            format!("audit:full:{SOURCE}"),
+            format!("score:final_verification:{SOURCE}"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("deslop-engine-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&path)?;
+    let (config, _) = setup(SOURCE);
+    let state = RunState::with_clock(config.state_metadata(), Some(path.clone()), SOURCE, || {
+        100.0
+    });
+    let fixture = Fixture::new(Scenario::AcceptEdit);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        REWRITE
+    );
+    assert_eq!(fs::read(path.join("best.txt"))?, REWRITE.as_bytes());
+    let log = fs::read_to_string(path.join("events.jsonl"))?;
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .filter(|kind| *kind != "log")
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "run_start",
+            "jev_call",
+            "round",
+            "jev_call",
+            "semantic_audit",
+            "jev_call",
+            "candidate",
+            "try",
+            "round",
+            "jev_call",
+            "semantic_audit",
+            "jev_call",
+            "final_validation",
+            "run_end"
+        ]
+    );
+    let validation = events
+        .iter()
+        .find(|event| event["kind"] == "final_validation")
+        .unwrap();
+    assert_eq!(validation["candidate_hash"], battery::text_hash(REWRITE));
+    assert_eq!(validation["passed"], true);
+    assert_eq!(
+        fixture.called(),
+        [
+            format!("score:search:{SOURCE}"),
+            "write:fixture:solo:first".into(),
+            format!("audit:full:{REWRITE}"),
+            format!("score:search:{REWRITE}"),
+            format!("audit:full:{REWRITE}"),
+            format!("score:final_verification:{REWRITE}"),
+        ]
+    );
+    assert!(fs::read_to_string(path.join("report.md"))?.contains("The valve keeps the tank cool."));
+    assert!(path.join("history.json").is_file() && path.join("evaluation.json").is_file());
+    fs::remove_dir_all(path)
+}
+
+#[tokio::test]
+async fn content_gates_try_one_repair_and_deny_a_broken_result() {
+    for (scenario, wanted, status) in [
+        (Scenario::Repair, REWRITE, "PASS"),
+        (Scenario::BrokenNumbers, SOURCE, "INCOMPLETE"),
+    ] {
+        let (config, state) = setup(SOURCE);
+        let fixture = Fixture::new(scenario);
+        assert_eq!(
+            run(&config, &state, &fixture, SOURCE).await.unwrap(),
+            wanted
+        );
+        assert_eq!(state.snapshot().outcome_code, status);
+        let calls = fixture.called();
+        assert_eq!(
+            &calls[1..3],
+            ["write:fixture:solo:first", "write:fixture:solo:repair"]
+        );
+        if wanted == SOURCE {
+            assert_eq!(calls.len(), 3);
+            assert_eq!(state.snapshot().funnel["content_passed"], 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn semantic_rejection_protects_original_and_uncertainty_uses_three_readings() {
+    let (config, state) = setup(SOURCE);
+    let rejected = Fixture::new(Scenario::ChangedMeaning);
+    assert_eq!(
+        run(&config, &state, &rejected, SOURCE).await.unwrap(),
+        SOURCE
+    );
+    assert_eq!(state.snapshot().outcome_code, "INCOMPLETE");
+    assert_eq!(rejected.called().len(), 3);
+    assert_eq!(state.snapshot().funnel["semantic"], 1);
+
+    let (config, state) = setup(SOURCE);
+    let uncertain = Fixture::new(Scenario::UncertainMeaning);
+    assert_eq!(
+        run(&config, &state, &uncertain, SOURCE).await.unwrap(),
+        REWRITE
+    );
+    assert_eq!(state.snapshot().outcome_code, "PASS");
+    assert_eq!(
+        uncertain
+            .called()
+            .iter()
+            .filter(|call| call.starts_with("audit:"))
+            .count(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn failed_global_verification_cannot_inherit_unit_acceptance() {
+    let (config, state) = setup(SOURCE);
+    let fixture = Fixture::new(Scenario::FailedDocument);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        SOURCE
+    );
+    assert_eq!(state.snapshot().outcome_code, "FAIL");
+    assert!(state.snapshot().outcome.contains("meaning preservation"));
+    assert_eq!(fixture.called().len(), 5);
+
+    let (config, state) = setup(SOURCE);
+    let fixture = Fixture::new(Scenario::ContradictsUnit);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        REWRITE
+    );
+    assert_eq!(state.snapshot().outcome_code, "FAIL");
+    assert_eq!(
+        fixture.called().last().unwrap(),
+        &format!("score:final_recheck:{REWRITE}")
+    );
+}
+
+#[tokio::test]
+async fn invalid_bound_evidence_or_missing_cost_fails_closed() {
+    for (scenario, kind) in [
+        (Scenario::WrongScoreBinding, "EvaluationError"),
+        (Scenario::Unpriced, "CostUnavailable"),
+    ] {
+        let (config, state) = setup(SOURCE);
+        let fixture = Fixture::new(scenario);
+        assert_eq!(
+            run(&config, &state, &fixture, SOURCE)
+                .await
+                .unwrap_err()
+                .kind,
+            kind
+        );
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.status, "error");
+        assert_eq!(snapshot.text, SOURCE);
+        assert_eq!(snapshot.outcome_code, "INCOMPLETE");
+        assert!(!snapshot.success);
+    }
+}
+
+#[tokio::test]
+async fn fully_protected_input_never_calls_an_adapter() {
+    let text = "# Results\n\n```text\nRelease 24\n```\n";
+    let (config, state) = setup(text);
+    let fixture = Fixture::new(Scenario::AcceptSource);
+    assert_eq!(run(&config, &state, &fixture, text).await.unwrap(), text);
+    assert!(fixture.called().is_empty());
+    assert_eq!(state.snapshot().outcome_code, "NO_EDITABLE_CONTENT");
+    assert!(!state.snapshot().success);
+}
+
+struct PausedCandidate {
+    fixture: Fixture,
+    audit_started: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl EngineApi for PausedCandidate {
+    async fn score(&self, request: ScoreRequest<'_>) -> Result<ScoreResponse, EngineError> {
+        self.fixture.score(request).await
+    }
+
+    async fn audit(&self, _: &str, _: &str, _: &str) -> Result<(Audit, f64), EngineError> {
+        self.audit_started.notify_one();
+        std::future::pending().await
+    }
+
+    async fn rewrite(
+        &self,
+        model: &str,
+        prompt: &str,
+        temperature: f64,
+        sink: StreamSink,
+    ) -> Result<Reply, EngineError> {
+        self.fixture.rewrite(model, prompt, temperature, sink).await
+    }
+}
+
+#[tokio::test]
+async fn abort_cancels_active_audit_and_retains_source() -> io::Result<()> {
+    let path = std::env::temp_dir().join(format!("deslop-engine-abort-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&path)?;
+    let (config, _) = setup(SOURCE);
+    let state = RunState::new(config.state_metadata(), Some(path.clone()), SOURCE);
+    let adapter = PausedCandidate {
+        fixture: Fixture::new(Scenario::AcceptEdit),
+        audit_started: tokio::sync::Notify::new(),
+    };
+    let editing = async {
+        let (result, ()) = tokio::join!(run(&config, &state, &adapter, SOURCE), async {
+            adapter.audit_started.notified().await;
+            state.request_abort();
+        });
+        result
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), editing)
+        .await
+        .expect("active audit should be cancelled promptly")
+        .unwrap();
+    assert_eq!(result, SOURCE);
+    assert_eq!(
+        state.snapshot().outcome,
+        "Stopped by you (in-flight tries dropped)."
+    );
+    let events: Vec<Value> = fs::read_to_string(path.join("events.jsonl"))?
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(events.iter().any(|event| event["kind"] == "jev_call"
+        && event["op"] == "audit"
+        && event["failed"]["error"] == "CancelledError"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "try" && event["outcome"] == "cancelled")
+    );
+    fs::remove_dir_all(path)
+}

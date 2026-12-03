@@ -1,0 +1,242 @@
+{
+ "rounds": [
+  {
+   "iteration": 0,
+   "n_fail": 1,
+   "mean": 0.9652,
+   "accepted": true,
+   "valid": 1,
+   "units": {
+    "u0": 1
+   }
+  },
+  {
+   "iteration": 1,
+   "n_fail": 0,
+   "mean": 0.989,
+   "accepted": true,
+   "valid": 1,
+   "units": {
+    "u0": 0
+   }
+  }
+ ],
+ "final_scores": {
+  "rule_of_three": 0.99,
+  "list_overuse": 0.99,
+  "paragraph_uniformity": 0.99,
+  "opener_repetition": 0.99,
+  "bold_leadin": 0.99,
+  "bold_emphasis": 0.99,
+  "heading_style": 0.99,
+  "format_mismatch": 0.99,
+  "stock": 0.99,
+  "plain": 1.0,
+  "copula_avoid": 0.99,
+  "participle": 0.99,
+  "both_sides": 0.99,
+  "challenges_formula": 0.99,
+  "enumeration_scaffold": 0.99,
+  "transition_overuse": 0.99,
+  "urgency_frame": 0.99,
+  "reader_address": 0.99,
+  "positive_skew": 0.99,
+  "generic_content": 0.99,
+  "chatbot": 0.99,
+  "ai_disclosure": 0.99,
+  "meta": 0.99,
+  "throat": 0.99,
+  "closer": 0.99,
+  "section_summary": 0.99,
+  "paragraph_wrapup": 0.99,
+  "puffery": 0.99,
+  "pep": 0.99,
+  "voice": 0.99,
+  "faithful": 0.95
+ },
+ "baseline": {
+  "rule_of_three": 0.99,
+  "list_overuse": 0.99,
+  "paragraph_uniformity": 0.99,
+  "opener_repetition": 0.99,
+  "bold_leadin": 0.99,
+  "bold_emphasis": 0.99,
+  "heading_style": 0.99,
+  "format_mismatch": 0.99,
+  "stock": 0.99,
+  "plain": 1.0,
+  "copula_avoid": 0.99,
+  "participle": 0.99,
+  "both_sides": 0.99,
+  "challenges_formula": 0.99,
+  "enumeration_scaffold": 0.99,
+  "transition_overuse": 0.99,
+  "urgency_frame": 0.99,
+  "reader_address": 0.99,
+  "positive_skew": 0.99,
+  "generic_content": 0.99,
+  "chatbot": 0.99,
+  "ai_disclosure": 0.99,
+  "meta": 0.99,
+  "throat": 0.99,
+  "closer": 0.99,
+  "section_summary": 0.99,
+  "paragraph_wrapup": 0.99,
+  "puffery": 0.99,
+  "pep": 0.99,
+  "voice": 0.2,
+  "faithful": 1.0
+ },
+ "best_seen": {
+  "rule_of_three": 0.99,
+  "list_overuse": 0.99,
+  "paragraph_uniformity": 0.99,
+  "opener_repetition": 0.99,
+  "bold_leadin": 0.99,
+  "bold_emphasis": 0.99,
+  "heading_style": 0.99,
+  "format_mismatch": 0.99,
+  "stock": 0.99,
+  "plain": 1.0,
+  "copula_avoid": 0.99,
+  "participle": 0.99,
+  "both_sides": 0.99,
+  "challenges_formula": 0.99,
+  "enumeration_scaffold": 0.99,
+  "transition_overuse": 0.99,
+  "urgency_frame": 0.99,
+  "reader_address": 0.99,
+  "positive_skew": 0.99,
+  "generic_content": 0.99,
+  "chatbot": 0.99,
+  "ai_disclosure": 0.99,
+  "meta": 0.99,
+  "throat": 0.99,
+  "closer": 0.99,
+  "section_summary": 0.99,
+  "paragraph_wrapup": 0.99,
+  "puffery": 0.99,
+  "pep": 0.99,
+  "voice": 0.99,
+  "faithful": 1.0
+ },
+ "model_stats": {
+  "fixture/editor": {
+   "tries": 1,
+   "valid": 1,
+   "elite": 1,
+   "wins": 1,
+   "errors": 0,
+   "tripped": false,
+   "cost": 0.03125,
+   "repaired": 0,
+   "timed": 1,
+   "ttft_s": 0.125,
+   "lat_s": 0.25,
+   "lat_max": 0.25,
+   "tok": 20,
+   "gen_s": 0.125,
+   "billing": "reported"
+  }
+ },
+ "archive": [
+  {
+   "text": "The team measured 24 samples at 4 \u00b0C.\n",
+   "n_fail": 0,
+   "mean": 0.989,
+   "origin": "fixture/editor"
+  },
+  {
+   "text": "The team measured 24 samples at 4 \u00b0C in total.\n",
+   "n_fail": 1,
+   "mean": 0.9652,
+   "origin": "start"
+  }
+ ],
+ "units": [
+  {
+   "key": "u0",
+   "name": "",
+   "text": "The team measured 24 samples at 4 \u00b0C.\n",
+   "source": "The team measured 24 samples at 4 \u00b0C in total.\n",
+   "scores": {
+    "ai_disclosure": 0.99,
+    "bold_emphasis": 0.99,
+    "bold_leadin": 0.99,
+    "both_sides": 0.99,
+    "challenges_formula": 0.99,
+    "chatbot": 0.99,
+    "closer": 0.99,
+    "copula_avoid": 0.99,
+    "enumeration_scaffold": 0.99,
+    "faithful": 0.95,
+    "format_mismatch": 0.99,
+    "generic_content": 0.99,
+    "heading_style": 0.99,
+    "list_overuse": 0.99,
+    "meta": 0.99,
+    "opener_repetition": 0.99,
+    "paragraph_uniformity": 0.99,
+    "paragraph_wrapup": 0.99,
+    "participle": 0.99,
+    "pep": 0.99,
+    "plain": 1.0,
+    "positive_skew": 0.99,
+    "puffery": 0.99,
+    "reader_address": 0.99,
+    "rule_of_three": 0.99,
+    "section_summary": 0.99,
+    "stock": 0.99,
+    "throat": 0.99,
+    "transition_overuse": 0.99,
+    "urgency_frame": 0.99,
+    "voice": 0.99
+   },
+   "n_fail": 0,
+   "mean": 0.989,
+   "done": true,
+   "passed": true,
+   "why": "all 31 mandatory floors hold after the near-floor re-check",
+   "stagnant": 0,
+   "wins": 1,
+   "words": 8,
+   "history": [
+    [
+     1,
+     0.9652
+    ],
+    [
+     0,
+     0.989
+    ]
+   ],
+   "confirmed": true,
+   "prev_text": "The team measured 24 samples at 4 \u00b0C in total.\n",
+   "changed_at": 1770000000.875,
+   "change": "Removed redundant wording.",
+   "archive": [
+    {
+     "text": "The team measured 24 samples at 4 \u00b0C.\n",
+     "n_fail": 0,
+     "mean": 0.989,
+     "origin": "fixture/editor"
+    },
+    {
+     "text": "The team measured 24 samples at 4 \u00b0C in total.\n",
+     "n_fail": 1,
+     "mean": 0.9652,
+     "origin": "start"
+    }
+   ]
+  }
+ ],
+ "funnel": {
+  "planned": 1,
+  "written": 1,
+  "content_passed": 1,
+  "meaning_passed": 1,
+  "tries": 1,
+  "scored": 1,
+  "elite": 1
+ }
+}

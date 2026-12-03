@@ -1,8 +1,6 @@
-"""Install the application and its locked dependencies into a new directory."""
+"""Install the six native Rust commands into a new directory."""
 
 import argparse
-import os
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,37 +22,22 @@ def install(destination: Path) -> None:
         raise ValueError("Choose an installation directory outside the source tree.")
     destination.mkdir(parents=True, exist_ok=False)
     try:
-        venv = destination / ".venv"
-        env = os.environ.copy()
-        env.pop("VIRTUAL_ENV", None)
-        env["UV_PROJECT_ENVIRONMENT"] = str(venv)
         subprocess.run(
             [
-                "uv",
-                "sync",
+                "cargo",
+                "install",
                 "--locked",
-                "--no-default-groups",
-                "--no-install-project",
-                "--project",
+                "--quiet",
+                "--path",
                 str(ROOT),
+                "--root",
+                str(destination),
             ],
-            env=env,
             check=True,
         )
-        shutil.copytree(
-            ROOT / "src",
-            destination / "src",
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
+        resources = Path("src/policy/resources")
+        shutil.copytree(ROOT / resources, destination / resources)
         bin_dir = destination / "bin"
-        bin_dir.mkdir()
-        for name, script in COMMANDS.items():
-            command = shlex.join(
-                [str(venv / "bin/python"), "-EsB", str(destination / "src" / script)]
-            )
-            launcher = bin_dir / name
-            launcher.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
-            launcher.chmod(0o755)
     except BaseException:
         # Only this invocation can own the newly created directory.
         shutil.rmtree(destination)

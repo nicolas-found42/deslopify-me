@@ -22,15 +22,14 @@ Read [Calibration](docs/learn/calibration.md) to see how the project tests the f
 
 ## Install a command you can run anywhere
 
-From the checkout on macOS or Linux, choose a new installation directory. The installer copies the source and creates a private environment with the locked runtime dependencies.
+Install Rust and Cargo, then run the following command from this checkout. Cargo builds six native executables. They embed the default policy, run in the directory where you launch them, and require no Python runtime.
 
 ```sh
-uv run --locked python tools/install.py "$HOME/.local/share/deslopify-me"
-export PATH="$HOME/.local/share/deslopify-me/bin:$PATH"
+cargo install --locked --path .
 deslop --help
 ```
 
-Add the `export PATH` line to your shell profile to keep the commands available in new terminals. The installed app works independently of the checkout and saves new runs under `runs/` in the directory where you launch it. Existing checkout commands, including `uv run deslop.py` and `watch.command`, still use the checkout's run folder.
+To run directly from this checkout, use `cargo run --locked --bin deslop -- --here`. The historical `uv run deslop.py` and related checkout script names also launch the Rust commands and retain the original checkout run directory. The Python source in `src/` supplies the reference for the differential tests. See the [Rust port verification note](docs/notes/rust-port.md) for measured coverage and outstanding differences.
 
 | Checkout script | Installed command |
 |---|---|
@@ -44,6 +43,9 @@ Add the `export PATH` line to your shell profile to keep the commands available 
 ## Develop
 
 ```sh
+cargo test --locked
+cargo build --locked --bins
+uv run --locked python tools/check_rust_parity.py target/debug
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked ty check                         # evaluation, provider, path and install code
@@ -63,7 +65,8 @@ With an approved API budget, `uv run --locked python tools/live/live_academic.py
 
 | Location | Responsibility |
 |---|---|
-| [src/](src/) | CLI and tool entry points, run settings and state, search engine, providers and reporting |
+| [rust/](rust/) | Native commands, editor, terminal UI, policy, providers, run observer, benchmark and calibration |
+| [src/](src/) | Python reference implementation and versioned policy resources used in parity checks |
 | [src/ui/](src/ui/) | Textual setup, dashboard, help and run watcher |
 | [src/policy/](src/policy/) | Versioned battery and floors, evaluation, preservation and text units |
 | [src/benchmarks/](src/benchmarks/) | Benchmark CLI, corpus and shared lab helpers |

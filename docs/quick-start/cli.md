@@ -4,12 +4,12 @@ Run one command to edit a text file. The command saves the result to a new file.
 
 ## Install
 
-Follow the [install and key setup steps](app.md#install). Run the next command from the `deslopify-me` folder in the same terminal.
+Follow the [install and key setup steps](app.md#install). Run the next command from the folder containing your draft.
 
 ## Edit a file
 
 ```sh
-uv run deslop.py draft.md -o edited.md --budget 0.10
+deslop draft.md -o edited.md --budget 0.10
 ```
 
 Use the name of your input file in place of `draft.md`. Start with a short text that you can share with the judge and writer providers. The run folder also stores the input and the result on your computer.
@@ -32,7 +32,7 @@ report: runs/20261202-141503/report.md  cost: $0.0412
 ## Pipe text through it
 
 ```sh
-pbpaste | uv run deslop.py - | pbcopy
+pbpaste | deslop - | pbcopy
 ```
 
 On macOS, use this command to edit the text on your clipboard. The `-` option reads the text from the pipe.

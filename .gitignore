@@ -4,7 +4,7 @@ __pycache__/
 *.pyc
 runs/
 lab/
-bench/
+/bench/
 # Independent research clones; keep their manifest and README in the parent project.
 reference-projects/*/
 
@@ -23,3 +23,6 @@ _site/
 .ruff_cache/
 .coverage
 .coverage.*
+
+# Cargo build products
+/target/

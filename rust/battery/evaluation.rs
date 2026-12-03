@@ -1,0 +1,491 @@
+//! Fail-closed scoring records and certification.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Map, Value, json};
+
+use super::{canonical_digest, python_repr, repr_strings, text_hash};
+
+pub const SCHEMA_VERSION: &str = "deslop-evaluation-v2";
+const SCORE_ROUNDING_UNIT: f64 = 0.005;
+
+pub fn probability(value: &Value, label: &str) -> Result<f64, String> {
+    let value = value.as_f64().ok_or_else(|| {
+        let kind = match value {
+            Value::Null => "NoneType",
+            Value::Bool(_) => "bool",
+            Value::String(_) => "str",
+            Value::Array(_) => "list",
+            Value::Object(_) => "dict",
+            Value::Number(_) => "int",
+        };
+        format!("{label}: expected a numeric probability, not {kind}")
+    })?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err(format!("{label}: probability must be finite and in [0, 1]"));
+    }
+    Ok(value)
+}
+
+pub fn validate_scores<'a>(
+    scores: &Value,
+    expected: impl IntoIterator<Item = &'a str>,
+) -> Result<Map<String, Value>, String> {
+    let Some(scores) = scores.as_object() else {
+        return Err("Scores must be a mapping keyed by every parameter ID".into());
+    };
+    let ids: BTreeSet<_> = expected.into_iter().collect();
+    if ids.is_empty() {
+        return Err("An empty scoring manifest cannot certify text".into());
+    }
+    let present: BTreeSet<_> = scores.keys().map(String::as_str).collect();
+    if ids != present {
+        return Err(format!(
+            "Score IDs differ from the manifest; missing={}, unexpected={}",
+            repr_strings(ids.difference(&present).copied().collect()),
+            repr_strings(present.difference(&ids).copied().collect())
+        ));
+    }
+    ids.into_iter()
+        .map(|id| probability(&scores[id], id).map(|value| (id.to_owned(), value.into())))
+        .collect()
+}
+
+pub struct AnswerOptions<'a> {
+    pub kind: &'a str,
+    pub levels: &'a [String],
+    pub acceptable_levels: &'a [usize],
+    pub candidate: &'a str,
+    pub original: &'a str,
+    pub context: &'a Value,
+    pub stage: &'a str,
+    pub model: &'a str,
+    pub request_id: &'a str,
+    pub rubric_version: &'a str,
+    pub calibration_status: &'a str,
+    pub evidence: &'a [Value],
+    pub invert: bool,
+}
+
+impl Default for AnswerOptions<'_> {
+    fn default() -> Self {
+        Self {
+            kind: "",
+            levels: &[],
+            acceptable_levels: &[],
+            candidate: "",
+            original: "",
+            context: &Value::Null,
+            stage: "search",
+            model: "",
+            request_id: "",
+            rubric_version: "",
+            calibration_status: "provisional",
+            evidence: &[],
+            invert: false,
+        }
+    }
+}
+
+struct Normalized {
+    score: f64,
+    probabilities: Value,
+    legend: Value,
+    expected_level: Value,
+    confidence: Value,
+    normalization: Value,
+}
+
+pub fn answer_record(pid: &str, raw: &Value, options: AnswerOptions<'_>) -> Result<Value, String> {
+    if !raw.is_object() {
+        return Err(format!("{pid}: missing typed answer"));
+    }
+    let expected = if options.kind == "score" {
+        "score"
+    } else {
+        "noul"
+    };
+    if raw["type"] != expected {
+        let received = match &raw["type"] {
+            Value::String(s) => python_repr(s),
+            Value::Null => "None".into(),
+            Value::Bool(true) => "True".into(),
+            Value::Bool(false) => "False".into(),
+            value => value.to_string(),
+        };
+        return Err(format!(
+            "{pid}: expected {expected} answer, received {received}"
+        ));
+    }
+    let record = if expected == "score" {
+        normalize_score(pid, raw, options.levels, options.acceptable_levels)?
+    } else {
+        let value = probability(&raw["noul"], pid)?;
+        let (score, normalization) = if options.invert {
+            (
+                1.0 - value,
+                json!({
+                    "polarity": "defect_present",
+                    "defect_probability": value,
+                    "score": "1 - defect_probability"
+                }),
+            )
+        } else {
+            (value, json!({}))
+        };
+        Normalized {
+            score,
+            probabilities: json!({}),
+            legend: json!({}),
+            expected_level: Value::Null,
+            confidence: Value::Null,
+            normalization,
+        }
+    };
+    Ok(json!({
+        "parameter": pid,
+        "score": record.score,
+        "kind": options.kind,
+        "candidate_hash": text_hash(options.candidate),
+        "original_hash": text_hash(options.original),
+        "context_hash": canonical_digest(options.context),
+        "stage": options.stage,
+        "model": options.model,
+        "request_id": options.request_id,
+        "rubric_version": options.rubric_version,
+        "calibration_status": options.calibration_status,
+        "expected_level": record.expected_level,
+        "probabilities": record.probabilities,
+        "legend": record.legend,
+        "confidence": record.confidence,
+        "evidence": options.evidence,
+        "raw": raw,
+        "normalization": record.normalization,
+    }))
+}
+
+fn normalize_score(
+    pid: &str,
+    raw: &Value,
+    levels: &[String],
+    acceptable_levels: &[usize],
+) -> Result<Normalized, String> {
+    let err = |message: &str| Err(format!("{pid}: {message}"));
+    if levels.len() < 2
+        || acceptable_levels.is_empty()
+        || acceptable_levels.iter().any(|i| *i >= levels.len())
+    {
+        return err("Score rubric requires explicit valid acceptable levels");
+    }
+    let (Some(probabilities), Some(legend)) =
+        (raw["probabilities"].as_object(), raw["legend"].as_object())
+    else {
+        return err("complete Score probabilities and legend are required");
+    };
+    let probabilities: Map<String, Value> = probabilities
+        .iter()
+        .map(|(key, value)| {
+            probability(value, &format!("{pid}.probabilities.{key}"))
+                .map(|p| (key.clone(), p.into()))
+        })
+        .collect::<Result<_, _>>()?;
+    let size = levels.len();
+    let keys: Vec<_> = (0..size).map(|i| i.to_string()).collect();
+    if probabilities.len() != size
+        || legend.len() != size
+        || !keys
+            .iter()
+            .all(|key| probabilities.contains_key(key) && legend.contains_key(key))
+    {
+        return err("Score distribution/legend does not cover exactly the declared levels");
+    }
+    let total = accurate_sum(probabilities.values().map(as_probability));
+    let sum_tolerance = size as f64 * SCORE_ROUNDING_UNIT + 1e-9;
+    if total <= 0.0 || (total - 1.0).abs() > sum_tolerance {
+        return err("Score probability sum exceeds the documented serialization-rounding bound");
+    }
+    if keys
+        .iter()
+        .zip(levels)
+        .any(|(key, level)| legend[key] != level.as_str())
+    {
+        return err("returned Score legend differs from the requested rubric");
+    }
+    let Some(expectation) = raw["score"]
+        .as_f64()
+        .filter(|val| (0.0..=(size - 1) as f64).contains(val))
+    else {
+        return err("invalid expected rubric level");
+    };
+    let expectation_tolerance = ((0..size).sum::<usize>() + 1) as f64 * SCORE_ROUNDING_UNIT + 1e-9;
+    let distribution_expectation = accurate_sum(
+        probabilities
+            .iter()
+            .map(|(key, p)| key.parse::<f64>().expect("valid level index") * as_probability(p)),
+    );
+    if (expectation - distribution_expectation).abs() > expectation_tolerance {
+        return err("expected level disagrees with its probability distribution");
+    }
+    let confidence = probability(&raw["confidence"], &format!("{pid}.confidence"))?;
+    let accepted_mass = accurate_sum(
+        acceptable_levels
+            .iter()
+            .map(|i| as_probability(&probabilities[&keys[*i]])),
+    );
+    let normalized_mass = accepted_mass / total;
+    Ok(Normalized {
+        score: 1.0_f64.min(accepted_mass).min(normalized_mass),
+        probabilities: Value::Object(probabilities),
+        legend: Value::Object(legend.clone()),
+        expected_level: raw["score"].clone(),
+        confidence: confidence.into(),
+        normalization: json!({
+            "raw_probability_sum": total,
+            "raw_acceptable_mass": accepted_mass,
+            "normalized_acceptable_mass": normalized_mass,
+            "acceptance_method": "min(raw_mass, normalized_mass)",
+            "probability_sum_rounding_bound": sum_tolerance,
+            "expectation_rounding_bound": expectation_tolerance,
+        }),
+    })
+}
+
+fn as_probability(value: &Value) -> f64 {
+    value.as_f64().expect("validated score probability")
+}
+
+fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    // Match Python's compensated sum for floating-point scores.
+    let (sum, error) = values
+        .into_iter()
+        .fold((0.0_f64, 0.0), |(sum, error), value| {
+            let next = sum + value;
+            let rounding = if sum.abs() >= value.abs() {
+                (sum - next) + value
+            } else {
+                (value - next) + sum
+            };
+            (next, error + rounding)
+        });
+    sum + error
+}
+
+#[derive(Default)]
+pub struct Evaluate<'a> {
+    pub candidate: &'a str,
+    pub policy: &'a str,
+    pub exact: bool,
+    pub semantic: bool,
+    pub repeated: bool,
+    pub final_verified: bool,
+    pub bound_hash: Option<&'a str>,
+    pub extra_errors: &'a [String],
+}
+
+pub fn evaluate(scores: &Value, floors: &Value, options: Evaluate<'_>) -> Value {
+    let mut errors = options.extra_errors.to_vec();
+    let mut parameters = Map::new();
+    let empty = Map::new();
+    let floors = floors.as_object().unwrap_or(&empty);
+    let checked = match validate_scores(scores, floors.keys().map(String::as_str)) {
+        Ok(checked) => !checked.is_empty(),
+        Err(error) => {
+            errors.push(error);
+            false
+        }
+    };
+    if floors.is_empty() {
+        errors.push("No mandatory criteria configured".into());
+    }
+    for (pid, floor) in floors {
+        let assessment = probability(floor, &format!("{pid}.floor")).and_then(|floor| {
+            if floor <= 0.0 {
+                return Err(format!(
+                    "{pid}.floor: a mandatory acceptance floor must be greater than zero"
+                ));
+            }
+            let score = probability(&scores[pid], pid)?;
+            let passed = score >= floor;
+            Ok(json!({
+                "score": score,
+                "floor": floor,
+                "passed": passed,
+                "status": if passed { "PASS" } else { "FAIL" },
+                "margin": score - floor,
+            }))
+        });
+        let assessment = assessment.unwrap_or_else(|error| {
+            errors.push(error);
+            json!({
+                "score": null,
+                "floor": if floor.is_number() || floor.is_boolean() { floor } else { &Value::Null },
+                "passed": false,
+                "status": "INCOMPLETE",
+                "margin": null,
+            })
+        });
+        parameters.insert(pid.clone(), assessment);
+    }
+    let candidate_hash = text_hash(options.candidate);
+    if options
+        .bound_hash
+        .is_some_and(|bound| bound != candidate_hash)
+    {
+        errors.push("Evaluation evidence belongs to a different candidate hash".into());
+    }
+    let complete = checked && errors.is_empty();
+    let passed = complete
+        && parameters
+            .values()
+            .all(|parameter| parameter["passed"] == true)
+        && options.exact
+        && options.semantic
+        && options.repeated
+        && options.final_verified;
+    let status = if passed {
+        "PASS"
+    } else if !complete || !options.repeated || !options.final_verified {
+        "INCOMPLETE"
+    } else {
+        "FAIL"
+    };
+    let mut seen = BTreeSet::new();
+    errors.retain(|err| seen.insert(err.clone()));
+    json!({
+        "candidate_hash": candidate_hash,
+        "policy_hash": options.policy,
+        "status": status,
+        "complete": complete,
+        "passed": passed,
+        "parameters": parameters,
+        "errors": errors,
+        "exact_preservation": options.exact,
+        "semantic_preservation": options.semantic,
+        "repeatability_checked": options.repeated,
+        "final_verifier_checked": options.final_verified,
+        "schema_version": SCHEMA_VERSION,
+    })
+}
+
+pub fn estimated_tokens(value: &Value) -> usize {
+    // ceil(bytes / 2.5), allowing room for longer tokens and JSON delimiters.
+    (crate::json::compact(value, false).len() * 2).div_ceil(5)
+}
+
+pub fn question_batches(
+    state: &Value,
+    questions: &Map<String, Value>,
+    max_request_tokens: usize,
+    max_state_question_tokens: usize,
+) -> Result<Vec<Value>, String> {
+    if questions.is_empty() {
+        return Ok(Vec::new());
+    }
+    if max_request_tokens == 0 || max_state_question_tokens == 0 {
+        return Err("Evaluator context budgets must be positive".into());
+    }
+    let state_size = estimated_tokens(&json!({"state": state})) + 256;
+    let mut size = state_size;
+    let mut batches = Vec::new();
+    let mut batch = Map::new();
+    for (key, question) in questions {
+        let cost = estimated_tokens(&json!({key: question})) + 32;
+        if state_size + cost > max_request_tokens.min(max_state_question_tokens) {
+            return Err(format!(
+                "Complete state and question {} exceed the configured context budget; no content was truncated",
+                python_repr(key)
+            ));
+        }
+        if !batch.is_empty() && size + cost > max_request_tokens {
+            batches.push(Value::Object(std::mem::take(&mut batch)));
+            size = state_size;
+        }
+        batch.insert(key.clone(), question.clone());
+        size += cost;
+    }
+    batches.push(Value::Object(batch));
+    Ok(batches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn score_rounding_can_lower_but_never_raise_acceptance_mass() {
+        let levels: Vec<_> = ["Weak", "Acceptable", "Clear"].map(str::to_owned).into();
+        let options = || AnswerOptions {
+            kind: "score",
+            levels: &levels,
+            acceptable_levels: &[1, 2],
+            ..Default::default()
+        };
+        let mut raw = json!({
+            "type": "score",
+            "score": 0.21,
+            "confidence": 0.9,
+            "legend": {"0": "Weak", "1": "Acceptable", "2": "Clear"},
+            "probabilities": {"0": 0.8, "1": 0.2, "2": 0.01},
+        });
+        let over = answer_record("plain", &raw, options()).unwrap();
+        assert!(over["score"].as_f64().unwrap() < 0.21);
+        raw["probabilities"]["1"] = json!(0.18);
+        raw["score"] = json!(0.20);
+        let under = answer_record("plain", &raw, options()).unwrap();
+        assert_eq!(
+            under["score"],
+            under["normalization"]["raw_acceptable_mass"]
+        );
+        raw["probabilities"]["1"] = json!(true);
+        assert_eq!(
+            answer_record("plain", &raw, options()).unwrap_err(),
+            "plain.probabilities.1: expected a numeric probability, not bool"
+        );
+    }
+
+    #[test]
+    fn each_required_floor_and_final_evidence_can_block_certification() {
+        let parameters = crate::battery::installed();
+        let scores: Map<_, _> = parameters
+            .iter()
+            .map(|p| (p.id.clone(), json!(0.99)))
+            .collect();
+        let floors: Map<_, _> = parameters
+            .iter()
+            .map(|p| (p.id.clone(), json!(p.threshold)))
+            .collect();
+        let floors = Value::Object(floors);
+        let options = || Evaluate {
+            candidate: "Candidate.",
+            exact: true,
+            semantic: true,
+            repeated: true,
+            final_verified: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            evaluate(&Value::Object(scores.clone()), &floors, options())["status"],
+            "PASS"
+        );
+        for p in parameters {
+            let mut scores = scores.clone();
+            scores.insert(p.id.clone(), json!(p.floor() - 0.001));
+            let evaluated = evaluate(&Value::Object(scores), &floors, options());
+            assert_eq!(evaluated["status"], "FAIL", "{}", p.id);
+            assert_eq!(evaluated["parameters"][&p.id]["status"], "FAIL", "{}", p.id);
+        }
+        let stale = evaluate(
+            &Value::Object(scores),
+            &floors,
+            Evaluate {
+                bound_hash: Some("different"),
+                ..options()
+            },
+        );
+        assert_eq!(stale["status"], "INCOMPLETE");
+        assert_eq!(
+            stale["errors"],
+            json!(["Evaluation evidence belongs to a different candidate hash"])
+        );
+    }
+}

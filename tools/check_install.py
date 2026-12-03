@@ -1,50 +1,35 @@
 """Exercise the installed commands and UI from a directory outside the checkout."""
 
 import argparse
-import asyncio
 import json
-import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from unittest.mock import patch
 
 from install import COMMANDS, ROOT, install
 
 
-def check_ui(source: Path) -> None:
-    # Run this probe with the installed interpreter. Only the copied source is visible.
-    sys.path.insert(0, str(source))
-    import providers
-    import runner
-    from policy import battery
-    from ui.app import DeslopApp, GuideScreen, SetupScreen
+def check_ui(binary: Path, work: Path) -> None:
+    from check_rust_tui import Step, environment, open_terminal
 
-    assert runner.HERE == Path.cwd()
-    assert battery.BATTERY_FILE.is_relative_to(source)
-    assert len(battery.load()) == 31
-    assert (
-        battery.manifest_hash()
-        == json.loads(battery.BATTERY_FILE.read_text())["meta"]["manifest_hash"]
-    )
-
-    async def open_help():
-        app = DeslopApp(runner.Settings())
-        async with app.run_test() as pilot:
-            assert isinstance(app.screen, SetupScreen)
-            await pilot.press("f1")
-            assert isinstance(app.screen, GuideScreen)
-
-    with patch.object(providers, "list_models", return_value=[]):
-        asyncio.run(open_help())
+    with open_terminal([str(binary), "--here"], work, environment(work)) as term:
+        term.step(Step("setup", marker=b"Text to edit"))
+        draft = b"An offline terminal draft."
+        term.step(
+            Step("enter draft", b"\x1b[200~" + draft + b"\x1b[201~", marker=draft)
+        )
+        term.step(Step("offline help", b"\x1bOP", marker=b"Connect a provider"))
+        # Only the rectangle previously covered by the guide gets repainted.
+        term.step(Step("close help", b"\x1b", marker=b"4 words"))
+        term.step(Step("quit", b"\x11", exits=True))
 
 
 def check_commands(prefix: Path, work: Path) -> None:
     work.mkdir()
     # Do not propagate provider credentials, user config, or a local Python import path.
     env = {
-        "PATH": os.defpath,
+        "PATH": str(work / "empty-path"),
         "HOME": str(work),
         "XDG_CONFIG_HOME": str(work / "config"),
     }
@@ -56,10 +41,12 @@ def check_commands(prefix: Path, work: Path) -> None:
         assert result.returncode == code, (args, result.stdout, result.stderr)
         return result
 
+    Path(env["PATH"]).mkdir()
+
     for name, script in COMMANDS.items():
         result = run([prefix / "bin" / name, "--help"])
         assert "usage:" in result.stdout
-        assert "usage:" in run([sys.executable, ROOT / script, "--help"]).stdout
+        assert "usage:" in run([sys.executable, ROOT / "src" / script, "--help"]).stdout
 
     deslop = prefix / "bin/deslop"
     (work / "original.txt").write_text("The sample had 24 participants.")
@@ -69,7 +56,7 @@ def check_commands(prefix: Path, work: Path) -> None:
         )
         args = ["candidate.txt", "--check-against", "original.txt"]
         result = run([deslop, *args], code=code)
-        legacy = run([sys.executable, ROOT / "deslop.py", *args], code=code)
+        legacy = run([sys.executable, ROOT / "src/deslop.py", *args], code=code)
         assert result.stdout == legacy.stdout and result.stderr == legacy.stderr
         assert json.loads(result.stdout)["deterministic_checks_passed"] == (code == 0)
 
@@ -86,37 +73,24 @@ def check_commands(prefix: Path, work: Path) -> None:
     report = run([prefix / "bin/deslop-observe", "report", prior, "--json"])
     assert json.loads(report.stdout)[prior.name]["outcome_code"] == "PASS"
 
-    run(
-        [
-            prefix / ".venv/bin/python",
-            "-EsB",
-            Path(__file__).resolve(),
-            "--ui",
-            prefix / "src",
-        ]
-    )
+    assert not any(prefix.rglob("*.py")), "the installation contains Python source"
+    check_ui(deslop, work)
     print(
-        "All six launchers, offline exit codes, policy rebuild, saved run and Textual setup/help passed."
+        "All six launchers, offline exit codes, policy rebuild, saved run and native setup/help passed."
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ui", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--installed", type=Path, help="check an existing source installation"
     )
     args = parser.parse_args()
-    if args.ui:
-        check_ui(args.ui)
-    else:
-        with tempfile.TemporaryDirectory(prefix="deslop external ") as directory:
-            temp = Path(directory).resolve()
-            if temp.is_relative_to(ROOT):
-                parser.error("Set TMPDIR to a directory outside the checkout.")
-            prefix = (
-                args.installed.resolve() if args.installed else temp / "installed app"
-            )
-            if not args.installed:
-                install(prefix)
-            check_commands(prefix, temp / "separate working directory")
+    with tempfile.TemporaryDirectory(prefix="deslop external ") as directory:
+        temp = Path(directory).resolve()
+        if temp.is_relative_to(ROOT):
+            parser.error("Set TMPDIR to a directory outside the checkout.")
+        prefix = args.installed.resolve() if args.installed else temp / "installed app"
+        if not args.installed:
+            install(prefix)
+        check_commands(prefix, temp / "separate working directory")

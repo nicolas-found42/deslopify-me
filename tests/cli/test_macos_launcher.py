@@ -16,11 +16,13 @@ def test_finder_launcher_reads_input_and_preserves_arguments(tmp_path, use_clipb
     root = Path(__file__).resolve().parents[2]
     source = tmp_path / "a draft with spaces.txt"
     source.write_text("input from file")
-    for name, body in {
-        "pbpaste": 'printf "input from clipboard"',
-        "uv": 'printf "%s\\n" "$PWD" "$1" "$2" "$3" "$5" "$6"; cat "$4"',
-    }.items():
-        command = tmp_path / name
+    target = tmp_path / "cargo output"
+    (target / "debug").mkdir(parents=True)
+    for command, body in [
+        (tmp_path / "pbpaste", 'printf "input from clipboard"'),
+        (tmp_path / "cargo", 'printf "%s\\n" "$@"'),
+        (target / "debug/deslop", 'printf "%s\\n" "$PWD" "$2" "$3"; cat "$1"'),
+    ]:
         command.write_text("#!/bin/sh\n" + body + "\n")
         command.chmod(0o755)
     args = [] if use_clipboard else [str(source)]
@@ -30,13 +32,21 @@ def test_finder_launcher_reads_input_and_preserves_arguments(tmp_path, use_clipb
         check=True,
         capture_output=True,
         text=True,
-        env={"PATH": f"{tmp_path}:{os.defpath}", "TMPDIR": str(tmp_path)},
+        env={
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "TMPDIR": str(tmp_path),
+            "CARGO_TARGET_DIR": str(target),
+        },
     )
     assert result.stdout.splitlines() == [
-        str(root),
-        "run",
+        "build",
         "--quiet",
-        "deslop.py",
+        "--locked",
+        "--bin",
+        "deslop",
+        "--target-dir",
+        str(target),
+        str(root),
         "--tui",
         "--copy",
         "input from clipboard" if use_clipboard else "input from file",

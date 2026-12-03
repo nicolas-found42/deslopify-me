@@ -9,6 +9,29 @@ permissions:
   contents: read
 
 jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: '3.14'
+          enable-cache: true
+      - run: uv sync --locked
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked
+      - run: cargo build --locked --bins --features parity-fixtures
+      - name: Compare command output and files with the original
+        run: uv run --locked python tools/check_rust_parity.py target/debug
+      - name: Compare editor outcomes and provider request bodies on loopback
+        run: uv run --locked python tools/check_rust_edit.py target/debug/deslop --check-outcomes --show 1
+      - name: Compare seeded benchmark results on loopback
+        run: uv run --locked python tools/check_rust_bench.py target/debug/deslop-bench
+      - name: Compare setup and watcher terminal bytes
+        run: |
+          uv run --locked python tools/check_rust_tui.py --suite setup --bin-dir target/debug
+          uv run --locked python tools/check_rust_tui.py --suite watch --bin-dir target/debug
+
   test:
     runs-on: ubuntu-latest
     strategy:

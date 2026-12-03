@@ -1,0 +1,19 @@
+clean
+Run verdict · VALID · No writer calls were recorded.
+Outcome PASS
+PASS: all 31 mandatory floors and preservation checks passed final document verification.
+0 rounds · 0 tries · 0 of 0 writer calls succeeded
+Time since start 0.4s
+Recorded cost $0.0469
+
+Judge requests by operation
+score:search
+1 requests · 0 failed · 0.1s active · 0.0s waiting · recorded cost $0.0156
+audit:final_verification
+1 requests · 0 failed · 0.1s active · 0.0s waiting · recorded cost $0.0156
+score:final_verification
+1 requests · 0 failed · 0.1s active · 0.0s waiting · recorded cost $0.0156
+
+Rounds
+Input check · started at 0.1s · took 0.1s
+0 parameter failures

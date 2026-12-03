@@ -109,6 +109,7 @@ CROSSLINKED = (
     "guides/",
 )  # pages whose entry mentions must link to the entry
 SHELL_OK = {
+    "cargo",
     "uv",
     "git",
     "cd",
@@ -678,8 +679,8 @@ def script_parsers() -> dict[str, Path]:
     """Map installed, checkout, and maintenance command names to their real parsers."""
     commands = runpy.run_path(str(ROOT / "tools/install.py"))["COMMANDS"]
     scripts = {name: ROOT / "src" / script for name, script in commands.items()}
+    scripts.update({script: ROOT / "src" / script for script in commands.values()})
     for name in (
-        *commands.values(),
         "docs/build.py",
         "tools/install.py",
         "tools/live/live_academic.py",
@@ -954,7 +955,9 @@ def expected_surface() -> dict[str, set[str]]:
         "corpus_floors.py",
     ):
         for argv in probes.get(script, [[]]):
-            tools |= {f"{script} {x}" for x in tool_surface(ROOT / script, argv)}
+            tools |= {
+                f"{script} {x}" for x in tool_surface(ROOT / "src" / script, argv)
+            }
     return {
         "reference/cli.md": flags,
         "reference/keys.md": keys,

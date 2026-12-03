@@ -4,23 +4,16 @@ Paste a short text into the terminal app. Follow the changes and copy or save th
 
 ## Install
 
-Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). The app uses Python 3.11 or later. uv can install a compatible version when you set up the project.
+Install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install). From a terminal, build and install the six native commands.
 
 ```sh
 git clone https://github.com/nicolas-found42/deslopify-me
 cd deslopify-me
-uv sync --locked
-```
-
-To run the app outside this checkout on macOS or Linux, install it into a new directory and add its commands to your shell path.
-
-```sh
-uv run --locked python tools/install.py "$HOME/.local/share/deslopify-me"
-export PATH="$HOME/.local/share/deslopify-me/bin:$PATH"
+cargo install --locked --path .
 deslop --help
 ```
 
-Use `deslop` in place of `uv run deslop.py` with this installation. New run folders go under the current working directory.
+Cargo normally installs the executables in `~/.cargo/bin`. Run `deslop` from your working directory to keep the new run folders there. The checkout also supports the older `uv run deslop.py` spelling.
 
 Sign in to [OpenRouter API keys](https://openrouter.ai/settings/keys) and create a key. OpenRouter lets you set a credit limit for a key. Keep the key private. In a zsh or bash terminal, run the next command. It waits for your key. Paste it and press Enter. The terminal hides the key as you paste it.
 
@@ -33,7 +26,7 @@ Use the same terminal for the next command. If you open another terminal later, 
 ## Open the app
 
 ```sh
-uv run deslop.py --here
+deslop --here
 ```
 
 [`--here`](../reference/cli.md#--here) opens Setup in the same terminal. On macOS, the app can open in a new Ghostty window when you leave out this option. Choose **How to use the app** or press [**F1**](../reference/keys.md#app-help) for help.

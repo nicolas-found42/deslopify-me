@@ -4,4 +4,6 @@
 cd "$(dirname "$0")"
 in="${1:-$(mktemp -t deslop-in)}"
 [ -z "$1" ] && pbpaste > "$in"
-exec uv run --quiet deslop.py "$in" --tui --copy
+build_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+cargo build --quiet --locked --bin deslop --target-dir "$build_dir" || exit $?
+exec -a "$PWD/deslop.py" "$build_dir/debug/deslop" "$in" --tui --copy
