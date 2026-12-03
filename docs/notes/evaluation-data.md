@@ -4,7 +4,7 @@ Downloaded corpora live in `data/external/` (git-ignored, checkout-local). Nothi
 
 | Job | What the corpus gives | What it cannot give |
 |---|---|---|
-| Clean-text false positives | Human-written passages across genres, so each parameter's false-positive rate on text that should pass can be measured at the scale `calibration.py plan` asks for (~1,600 clean passages for a 0.19% budget). | Proof that every human passage is slop-free; humans write stock phrases too. Treat "human" as a strong prior, not a label. |
+| Clean-text false positives | Human-written passages across genres, so each parameter's false-positive rate on text that should pass can be measured at the scale `deslop-calibrate plan` asks for (~1,600 clean passages for a 0.19% budget). | Proof that every human passage is slop-free; humans write stock phrases too. Treat "human" as a strong prior, not a label. |
 | Meaning-audit and writer tests | AI text paired with expert human edits: realistic "acceptable rewrite" cases. Meaning-breaking cases are generated from them (dropped claim, changed number, reversed stance), as in the contrast set. | Pure style edits: some expert edits also correct facts, so a pair is not automatically meaning-equivalent. |
 | Writer benchmarks | Thousands of AI outputs to de-slop, across task types. | A pass/fail answer key. |
 
@@ -18,7 +18,7 @@ The [DAIGT v4 metadata](../../data/provenance/daigt-v4.json) records the source 
 - Categories: Generation 585, Rewrite 525, Open QA 483, Summarize 389, Closed QA 205. Median `model_output` length 141 words.
 - Use: `model_output` is AI text to de-slop; `human_edits` is an expert's edit of it; `human_output` is a separately human-written answer to the same prompt (clean-text candidates).
 
-Reading it needs `pyarrow`, which is not a project dependency: `uv run --no-project --with pyarrow python ...`.
+The native [corpus scorer](../reference/tools.md#deslop-corpus-floors-score) reads Parquet directly.
 
 ## MAGE (DeepfakeTextDetect)
 

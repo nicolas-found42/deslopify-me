@@ -13,7 +13,7 @@ cargo install --locked --path .
 deslop --help
 ```
 
-Cargo normally installs the executables in `~/.cargo/bin`. Run `deslop` from your working directory to keep the new run folders there. The checkout also supports the older `uv run deslop.py` spelling.
+Cargo normally installs the executables in `~/.cargo/bin`. Run `deslop` from your working directory to keep the new run folders there.
 
 Sign in to [OpenRouter API keys](https://openrouter.ai/settings/keys) and create a key. OpenRouter lets you set a credit limit for a key. Keep the key private. In a zsh or bash terminal, run the next command. It waits for your key. Paste it and press Enter. The terminal hides the key as you paste it.
 

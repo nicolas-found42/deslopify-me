@@ -32,8 +32,8 @@ fn float_field(row: &Value, field: &str) -> f64 {
     row[field].as_f64().unwrap_or(f64::NAN)
 }
 
-// CPython uses a compensated float sum, including in the report's means.
-fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+// Compensated addition reduces rounding error in report totals and means.
+fn compensated_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     let (mut sum, mut correction) = (0.0_f64, 0.0_f64);
     for value in values {
         let next = sum + value;
@@ -52,7 +52,7 @@ fn python_sum(values: impl IntoIterator<Item = f64>) -> f64 {
 }
 
 fn mean(rows: &[&Value], field: &str) -> f64 {
-    python_sum(rows.iter().map(|row| float_field(row, field))) / rows.len() as f64
+    compensated_sum(rows.iter().map(|row| float_field(row, field))) / rows.len() as f64
 }
 
 fn precise(value: f64, decimals: usize) -> String {
@@ -63,17 +63,17 @@ fn precise(value: f64, decimals: usize) -> String {
     }
 }
 
-fn python_repr(value: &Value) -> String {
+fn value_repr(value: &Value) -> String {
     match value {
         Value::String(s) => repr_string(s),
         Value::Array(array) => format!(
             "[{}]",
-            array.iter().map(python_repr).collect::<Vec<_>>().join(", ")
+            array.iter().map(value_repr).collect::<Vec<_>>().join(", ")
         ),
         Value::Object(map) => format!(
             "{{{}}}",
             map.iter()
-                .map(|(key, value)| format!("{}: {}", repr_string(key), python_repr(value)))
+                .map(|(key, value)| format!("{}: {}", repr_string(key), value_repr(value)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -89,9 +89,9 @@ fn format_meta(meta: &Value) -> String {
         .as_str()
         .and_then(|budget| budget.parse::<f64>().ok())
     else {
-        return python_repr(meta);
+        return value_repr(meta);
     };
-    let expected = format!("'budget': {}", python_repr(&meta["budget"]));
+    let expected = format!("'budget': {}", value_repr(&meta["budget"]));
     let budget = if nonfinite_budget.is_nan() {
         "nan"
     } else if nonfinite_budget.is_sign_negative() {
@@ -99,13 +99,13 @@ fn format_meta(meta: &Value) -> String {
     } else {
         "inf"
     };
-    python_repr(meta).replacen(&expected, &format!("'budget': {budget}"), 1)
+    value_repr(meta).replacen(&expected, &format!("'budget': {budget}"), 1)
 }
 
 fn metric_repr(row: &Value, key: &str) -> String {
     match row.get(key) {
         Some(Value::Null) => "nan".into(),
-        Some(value) => python_repr(value),
+        Some(value) => value_repr(value),
         None => "None".into(),
     }
 }
@@ -137,15 +137,15 @@ pub fn summarize(rows: &[Value], meta: &Value) -> String {
             str_field(row, "id"),
             str_field(row, "genre"),
             row["verdict"].as_str().unwrap_or("?"),
-            row.get("writer_ok").map(python_repr).unwrap_or_else(|| "?".into()),
-            row.get("writer_calls").map(python_repr).unwrap_or_else(|| "?".into()),
+            row.get("writer_ok").map(value_repr).unwrap_or_else(|| "?".into()),
+            row.get("writer_calls").map(value_repr).unwrap_or_else(|| "?".into()),
             if row["success"] == true { "yes" } else { "no" },
             if row["unchanged"] == true { " (unchanged)" } else { "" },
             row["req_in"], row["req_out"], row["n_req"],
-            python_repr(&row["mean_in"]), python_repr(&row["mean_out"]),
+            value_repr(&row["mean_in"]), value_repr(&row["mean_out"]),
             metric_repr(row, "holdout_slop_in"), metric_repr(row, "holdout_slop_out"),
             metric_repr(row, "holdout_faith"), row["words_in"], row["words_out"],
-            python_repr(&row["kept"]), row["rounds"], python_repr(&row["seconds"]),
+            value_repr(&row["kept"]), row["rounds"], value_repr(&row["seconds"]),
             precise(float_field(row, "cost"), 4),
             if failing.is_empty() { "-" } else { &failing },
         ));
@@ -153,7 +153,7 @@ pub fn summarize(rows: &[Value], meta: &Value) -> String {
 
     lines.extend([
         String::new(),
-        "**Run** is the run's validity (observe.py) and writer calls that succeeded. A text whose writers never got through reports".into(),
+        "**Run** is the run's validity (`deslop-observe`) and writer calls that succeeded. A text whose writers never got through reports".into(),
         "\"unchanged\" without measuring the deslopper.".into(),
         String::new(),
     ]);
@@ -192,7 +192,7 @@ pub fn summarize(rows: &[Value], meta: &Value) -> String {
         .iter()
         .filter(|row| row["expect"] == "deslop")
         .collect();
-    let total = python_sum(rows.iter().map(|row| float_field(row, "cost")));
+    let total = compensated_sum(rows.iter().map(|row| float_field(row, "cost")));
     lines.push(format!(
         "**Passing:** {}/{}. **Total cost:** ${}. **Mean seconds per text:** {}.",
         rows.iter().filter(passes).count(),
@@ -230,7 +230,7 @@ pub fn summarize(rows: &[Value], meta: &Value) -> String {
             "**{} ({}):** unchanged={}, kept {}% of its words, holdout faithfulness {}.",
             str_field(row, "id"),
             str_field(row, "expect"),
-            python_repr(&row["unchanged"]),
+            value_repr(&row["unchanged"]),
             precise(float_field(row, "kept") * 100.0, 0),
             metric_repr(row, "holdout_faith"),
         ));
@@ -260,8 +260,8 @@ pub fn summarize(rows: &[Value], meta: &Value) -> String {
 fn write_results(path: &Path, meta: Value, rows: Vec<Value>) -> Result<(), String> {
     let document = json!({"meta":meta,"rows":rows});
     let data = crate::json::dumps(&document, Some(1), false);
-    // serde_json uses null for nonfinite floats. Legacy JSON emits NaN when
-    // there is no alternate rubric question and for undefined holdout means.
+    // Benchmark results use NaN for undefined holdout means and missing alternate questions.
+    // serde_json emits null for nonfinite floats.
     let data = ["holdout_slop_in", "holdout_slop_out", "holdout_faith"]
         .iter()
         .fold(data, |text, key| {
@@ -295,7 +295,7 @@ fn write_results(path: &Path, meta: Value, rows: Vec<Value>) -> Result<(), Strin
     if rows.iter().any(|row| {
         row["expect"] == "deslop" && (row["mean_in"].is_null() || row["mean_out"].is_null())
     }) {
-        return Err("TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'".into());
+        return Err("Benchmark row lacks a required input or output mean".into());
     }
     let summary = summarize(rows, &document["meta"]);
     fs::write(path.join("summary.md"), &summary).map_err(file_error)?;
@@ -336,7 +336,7 @@ impl Settings {
         let temperatures = temp
             .split(',')
             .map(|t| {
-                crate::cli::python_float(t).ok_or_else(|| {
+                crate::cli::parse_float(t).ok_or_else(|| {
                     format!(
                         "ValueError: could not convert string to float: {}",
                         repr_string(t)

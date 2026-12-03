@@ -4,7 +4,7 @@ Research of 2026-12-02. The goal is that a run ending `INCOMPLETE` is rare, with
 
 Two investigations fed this note:
 
-- **Local evidence.** Every `events.jsonl` and `history.json` under `bench/20261201-171430-fix-round2b` through `bench/20261202-152832-fix-round9`, plus `runs/20261202-180704`. They were read offline with `observe.py report` and read-only scripts. The engine code paths behind each failure were traced.
+- **Local evidence.** Every `events.jsonl` and `history.json` under `bench/20261201-171430-fix-round2b` through `bench/20261202-152832-fix-round9`, plus `runs/20261202-180704`. The analysis read the records offline. The same record layout is used by [`deslop-observe report`](../reference/tools.md#deslop-observe-report). The engine code paths behind each failure were traced.
 - **Outside methods.** Paper abstracts and official docs, listed under [Outside evidence](#outside-evidence). Only abstracts were read, so their numbers are each paper's headline result on its own task.
 
 No published work tests a rewrite against 31 simultaneous style floors with a calibrated judge. Every mapping onto deslopify-me below is a transfer to be tested, not a measured result.
@@ -28,7 +28,7 @@ In the 11 `INCOMPLETE` runs of 2026-12-02, duplicates took 59.6% of try-seconds.
 **Duplicates grow with the round, not with temperature.**
 - The duplicate rate rises from 0.50 in round 1 to about 0.87 from round 7.
 - It is flat across temperature: 0.75 at 0.2 and 0.71 at 0.5.
-- It is highest for contrast tries (0.81). Their prompt is identical for every try on the same parent: `fixable_targets` is cached per unit and text (`engine.py:1560–1582`), and the sibling is a `max(...)` (`engine.py:1825`).
+- It is highest for contrast tries (0.81). Their prompt is identical for every try on the same parent: `fixable_targets` is cached per unit and text, and the sibling is a `max(...)`.
 - `docs/notes/parameter-selection.md` records that two prompt-only countermeasures did not change the rate.
 
 **Some parameters are never fixed by any scored try.** These counts cover runs where the input failed the parameter and at least 30 tries targeted it:
@@ -56,15 +56,15 @@ The passage with the run's real numbers accounted for 18. Only one rejection sat
 The closing-line waiver of commit `0d1d757` is the precedent. The climate essay was `INCOMPLETE` in bench rounds 3–6 and `PASS` in rounds 7–9 after it. That change was not isolated from other changes.
 
 **Writers get thin feedback after a meaning rejection.**
-- The note names question IDs without the passage text (`engine.py:1941`).
-- All tries share one five-entry note queue (`engine.py:1211`).
+- The note names question IDs without the passage text.
+- All tries share one five-entry note queue.
 - A rejected try's style gains are discarded.
 
-**Patience counts rounds that audited nothing.** In 114 of 220 non-winning unit-rounds (52%), no try reached the audit or scoring, yet patience was spent (`engine.py:2066`). Late wins after three or more stagnant rounds were rare: 6 events, 2 reaching 0 failing. That count is survivorship-biased.
+**Patience counts rounds that audited nothing.** In 114 of 220 non-winning unit-rounds (52%), no try reached the audit or scoring, yet patience was spent. Late wins after three or more stagnant rounds were rare: 6 events, 2 reaching 0 failing. That count is survivorship-biased.
 
 **Rate-limited writers keep their slots.** Transient errors never trip the breaker, so a writer returning 429 keeps its share every round. In `runs/20261202-180704`, Groq made 24 failed calls out of 28.
 
-**Four FAILs were near misses at final validation.** Each failed by a hair on the assembled document, then returned the original without resuming the search (`engine.py:1735–1750`).
+**Four FAILs were near misses at final validation.** Each failed by a hair on the assembled document, then returned the original without resuming the search.
 
 **Measured cost of the audit.** In `runs/20261202-180704`, `audit:candidate` cost $0.0514 of the $0.0796 total (65%).
 
@@ -155,7 +155,7 @@ Each change names the failure it addresses and its risk to meaning. None lowers 
 
 ## Built on 2026-12-02
 
-The content-free passage waiver (change 1, without the per-unit cache yet), and six chained Jev steps in `chains.py`:
+The content-free passage waiver (change 1, without the per-unit cache yet), and six chained Jev steps using the [chaining policy](../../rust/chains.rs):
 
 1. sentence triage, from the existing span diagnosis;
 2. one-sentence writer edits spliced back in code (change 2, without the regression guard);

@@ -1,4 +1,4 @@
-// Python 3.14 Unicode data used for argument values and error messages.
+// Unicode character ranges used for argument values and error messages.
 pub const NONPRINTABLE: &[(u32, u32)] = &[
     (0x0, 0x1f),
     (0x7f, 0xa0),

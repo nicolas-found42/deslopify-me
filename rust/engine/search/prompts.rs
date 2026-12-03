@@ -1,5 +1,5 @@
-use super::{Config, EngineError, Entry, Island, Param, PythonRandom, Value, spec};
-use crate::{chains, cli::repr as python_repr, json::dumps, preservation};
+use super::{Config, EngineError, Entry, Island, Mt19937, Param, Value, spec};
+use crate::{chains, cli::repr, json::dumps, preservation};
 
 const FOCI: [(&str, &str); 10] = [
     (
@@ -63,26 +63,17 @@ pub(super) fn plan_slots(
     k: usize,
     iteration: usize,
     archive_size: usize,
-    rng: &mut PythonRandom,
+    rng: &mut Mt19937,
     contrast_share: f64,
     temperatures: &[f64],
 ) -> Result<Vec<Slot>, EngineError> {
     let temperature = match temperatures {
         [] => None,
         [low, high] => Some((*low, *high)),
-        [_] => {
+        values => {
             return Err(EngineError::new(
                 "TypeError",
-                "Random.uniform() missing 1 required positional argument: 'b'",
-            ));
-        }
-        _ => {
-            return Err(EngineError::new(
-                "TypeError",
-                format!(
-                    "Random.uniform() takes 3 positional arguments but {} were given",
-                    temperatures.len() + 1,
-                ),
+                format!("Temperature range needs two bounds, got {}", values.len()),
             ));
         }
     };
@@ -169,7 +160,7 @@ pub(super) fn prompt(
                 string(&item, "parameter_id"),
                 item["start"],
                 item["end"],
-                python_repr(string(&item, "text")),
+                repr(string(&item, "text")),
                 string(&item, "reason")
             ));
         }
@@ -185,7 +176,7 @@ pub(super) fn prompt(
                 string(item, "parameter_id"),
                 item["start"],
                 item["end"],
-                python_repr(string(item, "text")),
+                repr(string(item, "text")),
                 string(item, "reason")
             ));
         }

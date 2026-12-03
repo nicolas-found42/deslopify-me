@@ -30,7 +30,7 @@ The scores of every round, the final and baseline scores, the archive of best te
 
 ### `events.jsonl`
 
-One [event](events.md) per line, for every step of the run. [`observe.py report`](tools.md#observe.py-report) reads it. See [events](../learn/run-records.md#events).
+One [event](events.md) per line, for every step of the run. [`deslop-observe report`](tools.md#deslop-observe-report) reads it. See [events](../learn/run-records.md#events).
 
 ### `requests`
 

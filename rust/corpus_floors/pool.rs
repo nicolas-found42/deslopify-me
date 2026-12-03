@@ -7,8 +7,8 @@ use parquet::{
 use serde_json::{Value, json};
 
 use crate::{
-    calibration::{python_whitespace, word_count},
-    engine::PythonRandom,
+    calibration::{calibration_whitespace, word_count},
+    engine::Mt19937,
 };
 
 pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> {
@@ -39,7 +39,7 @@ pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> 
             }
         }
     }
-    let mut rng = PythonRandom::new(20_261_201);
+    let mut rng = Mt19937::new(20_261_201);
     let mut items = Vec::new();
     for (domain, texts) in by_domain {
         let mut rows: Vec<_> = texts.into_iter().collect();
@@ -80,7 +80,8 @@ pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> 
         }
         if (120..=260).contains(&word_count(output))
             && (80..=300).contains(&word_count(edit))
-            && output.trim_matches(python_whitespace) != edit.trim_matches(python_whitespace)
+            && output.trim_matches(calibration_whitespace)
+                != edit.trim_matches(calibration_whitespace)
         {
             items.push(json!({"kind": "ai", "group": category, "pair": id, "text": output}));
             items.push(json!({"kind": "edited", "group": category, "pair": id, "text": edit, "source": output}));
@@ -91,11 +92,11 @@ pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> 
 
 #[cfg(test)]
 mod tests {
-    use super::PythonRandom;
+    use super::Mt19937;
 
     #[test]
-    fn shuffle_matches_python_random_across_domains() {
-        let mut rng = PythonRandom::new(20_261_201);
+    fn shuffle_is_stable_across_domains() {
+        let mut rng = Mt19937::new(20_261_201);
         let mut first = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         let mut second = [0, 1, 2, 3, 4, 5, 6];
         rng.shuffle(&mut first);

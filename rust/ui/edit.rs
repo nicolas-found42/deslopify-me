@@ -60,7 +60,7 @@ impl Editor {
     pub fn pointer(&mut self, kind: MouseEventKind, target: usize) -> bool {
         match kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                // Textual starts a new selection even for a modified click.
+                // Start a new selection even for a modified click.
                 self.move_to(target, false);
                 self.selecting_with_mouse = true;
             }
@@ -509,7 +509,7 @@ impl Editor {
 fn word_boundaries(text: &str, starts_only: bool) -> impl Iterator<Item = usize> + '_ {
     let mut previous = None;
     text.char_indices().filter_map(move |(offset, character)| {
-        // Python's regex word class is letters, numbers and underscore.
+        // Treat letters, numbers, and underscores as word characters.
         // Rust's Alphabetic property also includes combining marks.
         static WORD: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{N}_]$").unwrap());

@@ -17,7 +17,7 @@ pub use crate::battery::{
     DEFAULT_JUDGE, NATIVE_SCORER_ORIGIN as TRUSTED_JEV_ORIGIN,
     NATIVE_SCORER_VERSION as NATIVE_EVALUATOR_VERSION,
 };
-pub(crate) use crate::cli::repr as python_repr;
+pub(crate) use crate::cli::repr as quoted_text;
 pub use chat::{ChatGenerator, Reply, Timing, WriterSpec, writer_spec};
 pub use jev::{
     DIAGNOSTIC_JEV_ORIGIN, FIXTURE_JEV_ORIGIN, JevClient, JevResponse, NATIVE_EVALUATOR_ADAPTER,
@@ -498,8 +498,8 @@ pub fn parse_price(text: &str) -> Result<PriceOverride, String> {
         return Err("write the input and output price per million tokens, like 0.10,0.50 (or 'free', or 'skip')".into());
     };
     let parse = |value: &str| {
-        python_float(value)
-            .ok_or_else(|| format!("could not convert string to float: {}", python_repr(value)))
+        parse_numeric_string(value)
+            .ok_or_else(|| format!("could not convert string to float: {}", quoted_text(value)))
     };
     let (input, output) = (parse(input)?, parse(output)?);
     if !input.is_finite() || !output.is_finite() || input < 0.0 || output < 0.0 {
@@ -508,7 +508,7 @@ pub fn parse_price(text: &str) -> Result<PriceOverride, String> {
     Ok((Some(input), Some(output), false))
 }
 
-pub(super) fn python_float(value: &str) -> Option<f64> {
+pub(super) fn parse_numeric_string(value: &str) -> Option<f64> {
     let value = value.trim();
     if value.contains('_') {
         let bytes = value.as_bytes();
@@ -527,10 +527,12 @@ pub(super) fn python_float(value: &str) -> Option<f64> {
 }
 
 pub(super) fn numeric(value: &Value) -> Option<f64> {
-    value.as_f64().or_else(|| python_float(value.as_str()?))
+    value
+        .as_f64()
+        .or_else(|| parse_numeric_string(value.as_str()?))
 }
 
-pub(super) fn python_str(value: &Value) -> String {
+pub(super) fn value_text(value: &Value) -> String {
     match value {
         Value::Null => "None".into(),
         Value::Bool(true) => "True".into(),
@@ -540,7 +542,7 @@ pub(super) fn python_str(value: &Value) -> String {
             "[{}]",
             values
                 .iter()
-                .map(python_value_repr)
+                .map(display_value)
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -548,7 +550,7 @@ pub(super) fn python_str(value: &Value) -> String {
             "{{{}}}",
             fields
                 .iter()
-                .map(|(k, v)| { format!("{}: {}", python_repr(k), python_value_repr(v)) })
+                .map(|(k, v)| { format!("{}: {}", quoted_text(k), display_value(v)) })
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
@@ -557,10 +559,10 @@ pub(super) fn python_str(value: &Value) -> String {
     }
 }
 
-fn python_value_repr(value: &Value) -> String {
+fn display_value(value: &Value) -> String {
     match value {
-        Value::String(text) => python_repr(text),
-        _ => python_str(value),
+        Value::String(text) => quoted_text(text),
+        _ => value_text(value),
     }
 }
 
@@ -622,7 +624,7 @@ pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
             if !truthy(&model["id"]) {
                 return None;
             }
-            let mut info = ModelInfo::new(provider.id, python_str(&model["id"]));
+            let mut info = ModelInfo::new(provider.id, value_text(&model["id"]));
             match provider.id {
                 OPENROUTER | "groq" => {
                     let outputs = if provider.id == OPENROUTER {
@@ -647,7 +649,7 @@ pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
                         return None;
                     }
                     if truthy(&model["name"]) {
-                        info.name = python_str(&model["name"]);
+                        info.name = value_text(&model["name"]);
                     }
                     info.context = if provider.id == "groq" && truthy(&model["context_window"]) {
                         model["context_window"].as_i64()

@@ -113,7 +113,7 @@ pub(crate) fn is_blank(text: &str) -> bool {
     trim(text).is_empty()
 }
 
-/// Lines with their original endings, using the reference's str.splitlines boundaries.
+/// Lines with their original endings, including Unicode line separators.
 pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
     std::iter::from_fn(move || {
@@ -481,9 +481,9 @@ pub fn mask(text: &str) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Sentence {
-    /// Python-compatible character offset into the source.
+    /// Unicode scalar offset into the source.
     pub start: usize,
-    /// Exclusive Python-compatible character offset into the source.
+    /// Exclusive Unicode scalar offset into the source.
     pub end: usize,
     pub text: String,
     pub block: usize,

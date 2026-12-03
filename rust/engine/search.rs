@@ -1,7 +1,7 @@
 use super::{
     Candidate, Config, EngineApi, EngineError, LOW_CONFIDENCE, RECHECK_BAND, Reply, RunState,
     ScoreRequest, Scores, StreamSink, WriterStats,
-    archive::{Archive, Entry, PythonRandom, failing, mean, n_failing},
+    archive::{Archive, Entry, Mt19937, failing, mean, n_failing},
     duration_text, prefix,
     report::write_report,
     round,
@@ -1195,7 +1195,7 @@ pub async fn run(
 
 impl<A: EngineApi> Context<'_, A> {
     async fn rounds(&self, mut islands: Vec<Island>, models: Vec<String>) -> Result<String> {
-        let mut rng = PythonRandom::new(self.config.seed);
+        let mut rng = Mt19937::new(self.config.seed);
         let mut failed_finals = HashSet::new();
         let mut iteration = 0;
         let mut dead = 0;

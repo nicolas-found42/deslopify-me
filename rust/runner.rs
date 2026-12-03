@@ -95,7 +95,7 @@ pub fn load_settings() -> Value {
 fn settings_document(text: &str) -> Option<Value> {
     let mut fields = serde_json::Map::new();
     for (name, raw) in json::object_members(text)? {
-        // Python rejects an integer with more than 4,300 digits while reading
+        // Reject integers with more than 4,300 digits while reading
         // the document, even when the field itself would later be ignored.
         let digits = raw.strip_prefix('-').unwrap_or(raw);
         if digits.len() > 4300 && digits.bytes().all(|c| c.is_ascii_digit()) {
@@ -139,7 +139,7 @@ pub fn save_settings(settings: &Value) {
 pub fn temperature(input: &str) -> Result<(f64, f64), String> {
     let parsed = input
         .split_once(',')
-        .and_then(|(a, b)| Some((cli::python_float(a)?, cli::python_float(b)?)));
+        .and_then(|(a, b)| Some((cli::parse_float(a)?, cli::parse_float(b)?)));
     parsed.filter(|(a,b)| *a>=0. && a<=b && *b<=2.).ok_or_else(|| "Temperature needs two numbers from 0 to 2, with the lower number first. Example 0.2, 0.5.".into())
 }
 
@@ -151,7 +151,7 @@ pub fn duration(input: &str) -> Result<f64, String> {
         Some('h') => (&s[..s.len() - 1], 3600.),
         _ => (s.as_str(), 1.),
     };
-    let n = cli::python_float(amount).ok_or_else(|| {
+    let n = cli::parse_float(amount).ok_or_else(|| {
         format!(
             "cannot read {} as a duration; write 90s, 5m or 1h",
             cli::repr_arg(input)
@@ -247,7 +247,7 @@ fn escalation(s: &Value) -> Option<Member> {
     serde_json::from_value(s["escalate"].clone()).ok()
 }
 
-// argparse accepts arbitrary precision integers. Any nonnegative argument
+// The command parser accepts arbitrary precision integers. Any nonnegative argument
 // larger than the machine counter exceeds every realizable document length
 // and round count, while still satisfying the minimum on startup.
 pub(crate) fn count(value: &Value) -> Option<usize> {
@@ -520,8 +520,7 @@ pub(crate) fn reserve_unencodable_input(
     out_dir: Option<&Path>,
 ) -> Result<(), String> {
     validate_run(settings, text)?;
-    // Python opens input.txt exclusively before its UTF-8 encoder rejects
-    // the write, leaving the same empty file and never starting a worker.
+    // Reserve the run and its empty input file without starting a worker.
     reserve("", out_dir)?;
     Ok(())
 }
@@ -607,31 +606,19 @@ pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run
 }
 
 pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
-    try_deliver(run, options).map_err(|error| error.cause.to_string())
-}
-
-pub(crate) struct DeliveryError {
-    pub cause: engine::EngineError,
-    pub opening: bool,
-}
-
-pub(crate) fn try_deliver(run: &Run, options: &Value) -> Result<bool, DeliveryError> {
     let snap = run.state.snapshot();
     let output = run.output();
     if run.alive() || !matches!(snap.status.as_str(), "done" | "stopped") || output.is_empty() {
         return Ok(false);
     }
     if let Some(path) = options["output"].as_str() {
-        let path = crate::arguments::path(path);
-        let mut file = fs::File::create(&path).map_err(|error| DeliveryError {
-            cause: engine::file_failure(&path, error),
-            opening: true,
+        fs::write(crate::arguments::path(path), output.as_bytes()).map_err(|error| {
+            format!(
+                "Cannot write output to {}: {}",
+                crate::arguments::backslash_replace(path),
+                crate::os_reason(&error)
+            )
         })?;
-        file.write_all(output.as_bytes())
-            .map_err(|error| DeliveryError {
-                cause: engine::file_failure(&path, error),
-                opening: false,
-            })?;
     }
     if options["copy"] == true {
         crate::arguments::print_stderr(format_args!(

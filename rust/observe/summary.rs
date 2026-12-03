@@ -169,12 +169,12 @@ fn percentile(values: &[&Value], quantile: f64) -> Value {
     }
 }
 
-// Fixed decimal formatting rounds the binary float, including ties, as Python's round does.
+// Fixed decimal formatting rounds the binary float directly, with ties to even.
 fn round(value: f64, digits: usize) -> f64 {
     format!("{value:.digits$}").parse().unwrap_or(value)
 }
 
-// Python 3.12+ uses compensated floating-point summation in sum().
+// Compensated summation retains precision for totals across runs.
 fn sum(values: impl Iterator<Item = f64>) -> f64 {
     let (mut high, mut low) = (0.0_f64, 0.0_f64);
     for value in values {

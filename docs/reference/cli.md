@@ -234,7 +234,7 @@ Stops after this long, cutting the round in progress. Takes `90s`, `5m` or `1h`.
 deslop draft.md --tolerance 0
 ```
 
-Kept for old scripts. Only 0 is valid, because every parameter is mandatory. See [floors](../learn/parameters.md#floors).
+Accepted for compatibility. Only 0 is valid, because every parameter is mandatory. See [floors](../learn/parameters.md#floors).
 
 ### `--threshold`
 

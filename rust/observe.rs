@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-pub(crate) use report::wrap as rich_wrap;
+pub(crate) use report::wrap as wrap_terminal;
 pub use report::{render, render_built};
 pub use summary::summarize;
 
@@ -159,7 +159,7 @@ fn read_benchmark_results(input: &str) -> serde_json::Result<Value> {
 }
 
 fn folder_name(path: &Path) -> String {
-    // pathlib keeps explicit '..' in absolute paths, without resolving symlinks.
+    // Keep explicit '..' in absolute paths without resolving symlinks.
     if path.as_os_str().is_empty() || path == Path::new(".") {
         return crate::arguments::from_os(
             std::env::current_dir()
@@ -205,12 +205,12 @@ pub fn run(args: &[String]) -> i32 {
     let result = if is_watch {
         let interval = parsed["every"]
             .as_f64()
-            .or_else(|| parsed["every"].as_str().and_then(crate::cli::python_float))
+            .or_else(|| parsed["every"].as_str().and_then(crate::cli::parse_float))
             .unwrap_or(1.0);
         watch::run(&path, interval)
     } else {
         build(&path).and_then(|(single, summaries)| {
-            // The reference builds the display before choosing JSON output.
+            // Validate the active policy for both display and JSON output.
             if summaries
                 .values()
                 .any(|summary| truth(&summary["parameters"]))
@@ -231,7 +231,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 1,
         Err(error) => {
-            crate::arguments::print_stderr(format_args!("observe.py: {error}"));
+            crate::arguments::print_stderr(format_args!("deslop-observe: {error}"));
             1
         }
     }

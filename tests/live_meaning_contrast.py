@@ -1,1 +1,0 @@
-../tools/live/live_meaning_contrast.py

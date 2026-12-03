@@ -1012,7 +1012,7 @@ pub(super) fn verify_row(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(super) fn replay_fixture_receipt(root: &Path) -> Result<()> {
     use crate::providers::FIXTURE_JEV_ORIGIN;
     use std::net::IpAddr;

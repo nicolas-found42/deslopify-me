@@ -4,14 +4,14 @@ use crate::battery::Param;
 use crate::engine::{Scores, Snapshot};
 use crate::{preservation, spec};
 
-use super::{Case, python_sum};
+use super::{Case, compensated_sum};
 
 pub(super) use crate::engine::round as rounded;
 
 fn average(scores: &Scores) -> Option<f64> {
     (!scores.is_empty()).then(|| {
         rounded(
-            python_sum(scores.values().copied()) / scores.len() as f64,
+            compensated_sum(scores.values().copied()) / scores.len() as f64,
             3,
         )
     })

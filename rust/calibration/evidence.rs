@@ -64,7 +64,7 @@ fn legacy_score_provenance(root: &Path, metadata: &Value, context: &Value) -> Re
         .into_iter()
         .any(|field| request.get(field).is_some())
         {
-            return Err("native wire receipts cannot be relabeled as Python SDK evidence".into());
+            return Err("native wire receipts cannot be relabeled as legacy SDK evidence".into());
         }
         let response = read_json(&response_path)?;
         if request["model"] != context["model"] {

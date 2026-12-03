@@ -2,7 +2,7 @@
 
 use super::policy::{Parameter, parameters};
 use super::terminal::width;
-use crate::{engine::Snapshot, observe::rich_wrap, preservation::word_count};
+use crate::{engine::Snapshot, observe::wrap_terminal, preservation::word_count};
 use std::{
     env,
     io::{self, IsTerminal, Write},
@@ -77,7 +77,7 @@ impl Console {
         }
         out.push('\n');
         let inner = w.saturating_sub(4);
-        for line in rich_wrap(content, inner) {
+        for line in wrap_terminal(content, inner) {
             let used = width(&line).min(inner);
             out.push_str(&self.styled("│", "", border));
             if inner > 0 {
@@ -94,7 +94,7 @@ impl Console {
     }
 
     fn lines(&self, out: &mut String, text: &str, style: &str) {
-        for line in rich_wrap(text, self.width) {
+        for line in wrap_terminal(text, self.width) {
             out.push_str(&self.styled(&line, style, ""));
             out.push('\n');
         }
@@ -105,7 +105,7 @@ impl Console {
             regex::Regex::new(r"(?<time>[0-9]{2}:[0-9]{2})|(?<number>[+-]?[0-9]+(?:\.[0-9]+)?)")
                 .expect("valid console highlights")
         });
-        for line in rich_wrap(text, self.width) {
+        for line in wrap_terminal(text, self.width) {
             let mut last = 0;
             for found in HIGHLIGHTS.captures_iter(&line) {
                 let matched = found.get(0).expect("matched range");
@@ -161,7 +161,7 @@ impl Console {
             let lines: Vec<Vec<String>> = row
                 .iter()
                 .zip(widths)
-                .map(|(cell, w)| rich_wrap(cell, w))
+                .map(|(cell, w)| wrap_terminal(cell, w))
                 .collect();
             let count = lines.iter().map(Vec::len).max().unwrap_or(1);
             let mods = if index == 0 { "1" } else { "" };

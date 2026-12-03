@@ -1,7 +1,7 @@
 use super::{
     JevClient, JevResponse, ProviderError,
     jev::{ScoreBinding, evaluation_error},
-    noul, python_repr, score, truthy,
+    noul, quoted_text, score, truthy,
 };
 use crate::battery::evaluation::{AnswerOptions, answer_record, validate_scores};
 use crate::{battery, preservation, spec};
@@ -551,7 +551,7 @@ fn parameter<'a>(
     params
         .iter()
         .find(|param| param.id == pid)
-        .ok_or_else(|| ProviderError::new("KeyError", python_repr(pid)))
+        .ok_or_else(|| ProviderError::new("KeyError", quoted_text(pid)))
 }
 
 fn parse_framing(framing: &str) -> Result<Framing, ProviderError> {
@@ -560,13 +560,13 @@ fn parse_framing(framing: &str) -> Result<Framing, ProviderError> {
         "clean" => Ok(Framing::Clean),
         _ => Err(ProviderError::new(
             "ValueError",
-            format!("unknown framing {}", python_repr(framing)),
+            format!("unknown framing {}", quoted_text(framing)),
         )),
     }
 }
 
 fn response_cost(responses: &[JevResponse]) -> Result<f64, ProviderError> {
-    // CPython sums floats with compensation, which matters when these costs
+    // Compensated summation preserves the low bits of costs when they
     // reach the budget comparison after several evaluator batches.
     let (mut high, mut low) = (0.0_f64, 0.0);
     for response in responses {
@@ -640,7 +640,7 @@ fn questions(
 ) -> Map<String, Value> {
     let mut ordered: Vec<_> = judged(params).collect();
     if let Some(seed) = shuffle_seed {
-        crate::engine::PythonRandom::new(seed).shuffle(&mut ordered);
+        crate::engine::Mt19937::new(seed).shuffle(&mut ordered);
     }
     ordered.into_iter().map(|p| {
         let is_score = p.kind == "score";

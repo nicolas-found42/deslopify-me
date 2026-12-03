@@ -1,4 +1,4 @@
-//! Serialize the report formats shared with existing Python installations.
+//! Serialize the stable on-disk report formats.
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::fmt::Write;
@@ -89,7 +89,7 @@ pub fn float(value: f64) -> String {
         .into();
     }
     // The shortest decimal formatter used by serde_json resolves halfway
-    // cases to even, like Python's float repr. Rust's Debug formatter differs.
+    // cases to even to preserve the existing report format.
     let shortest = serde_json::Number::from_f64(value).unwrap().to_string();
     if value == 0.0 || (!shortest.contains('e') && (1e-4..1e16).contains(&value.abs())) {
         return shortest;
@@ -173,7 +173,7 @@ pub fn dumps(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String
     output
 }
 
-/// Serialize a value containing surrogateescaped strings, using Python's ASCII JSON.
+/// Serialize a value containing surrogateescaped strings, using ASCII-only JSON.
 pub fn dumps_escaped(value: &Value, indent: Option<usize>) -> String {
     let mut output = String::new();
     encode(
@@ -243,7 +243,7 @@ impl Format {
     }
 }
 
-/// Serialize with the explicit Python separators (",", ":").
+/// Serialize compactly with separators (",", ":").
 pub fn compact(value: &Value, ensure_ascii: bool) -> String {
     let mut output = String::new();
     encode(
@@ -348,7 +348,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn shortest_decimal_matches_python_exponents_and_halfway_cases() {
+    fn shortest_decimal_preserves_exponents_and_halfway_cases() {
         for (bits, expected) in [
             (0x431f9ee5072de869, "2225107695794714.2"),
             (0xc313483ab7fceb49, "-1356860397402834.2"),

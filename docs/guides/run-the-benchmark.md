@@ -10,7 +10,7 @@ This guide assumes [run records](../learn/run-records.md) and [the writer team](
 deslop-bench --set heldout --tag baseline
 ```
 
-[`deslop-bench --set`](../reference/tools.md#bench.py---set) chooses the texts. Each text runs with a budget of $0.25 ([`deslop-bench --budget`](../reference/tools.md#bench.py---budget)). Results go to `bench/<timestamp>-baseline/`.
+[`deslop-bench --set`](../reference/tools.md#deslop-bench---set) chooses the texts. Each text runs with a budget of $0.25 ([`deslop-bench --budget`](../reference/tools.md#deslop-bench---budget)). Results go to `bench/<timestamp>-baseline/`.
 
 ## Compare a writer team
 

@@ -195,13 +195,6 @@ pub struct Frame {
 }
 
 impl Frame {
-    #[cfg(test)]
-    pub fn fixture_ansi(&self) -> String {
-        let mut ansi = String::new();
-        paint_full(&mut ansi, self, Palette::TRUECOLOR);
-        ansi
-    }
-
     pub fn new(width: usize, height: usize) -> Self {
         Self {
             rows: vec![vec![Cell::blank(NORMAL); width]; height],
@@ -1198,8 +1191,8 @@ impl Terminal {
 
     #[cfg(unix)]
     fn write_picker_damage(&mut self, sequence: &str) -> io::Result<()> {
-        // Textual submits the multi-region update as a separate LF-delimited
-        // driver write. Let the tty apply the shell's output processing.
+        // Send the multi-region update as a separate LF-delimited write.
+        // Let the tty apply the shell's output processing.
         let raw_flags = tty_attributes(libc::STDIN_FILENO)?.c_oflag;
         set_tty_output_flags(self.original_output_flags)?;
         let result = self
@@ -1474,7 +1467,7 @@ fn paint_picker_transition(
         writes.push(output.len());
         for stage in [&mount.unfetched, &mount.loading] {
             paint_full(output, stage, colors);
-            // Textual focuses Input before computing its final screen region.
+            // Focus the input before computing its final screen region.
             move_to(
                 output,
                 4.min(frame.width.saturating_sub(1)),
@@ -1794,8 +1787,8 @@ fn paint_setup_mount(
     }
 }
 
-// When Rich starts with fallback dimensions, Textual paints the provisional
-// layout before the driver measures and refreshes the viewport.
+// Paint the provisional layout before the driver measures and refreshes
+// the viewport.
 fn paint_provisional_setup_mount(
     output: &mut String,
     writes: &mut Vec<usize>,
@@ -1806,8 +1799,7 @@ fn paint_provisional_setup_mount(
 ) {
     #[cfg(target_os = "linux")]
     {
-        // Textual can refresh at Rich's fallback dimensions while the Linux
-        // driver queues its measured terminal size.
+        // Refresh at fallback dimensions while Linux queues its measured terminal size.
         let fallback = &mount.fallback;
         for y in 0..fallback.height {
             let start = if y == 0 { 8 } else { 0 };
@@ -1869,8 +1861,8 @@ fn paint_provisional_setup_mount(
         }
         finish_update(output);
     }
-    // Rich initially reports 80 columns in dumb terminals. The header title's
-    // geometry is already correct when the driver confirms that width.
+    // Start with 80 columns in dumb terminals. If the driver confirms that
+    // width, the header title's geometry is already correct.
     let refresh_top = if frame.width == 80 { geometry.top } else { 0 };
     for y in refresh_top..frame.height {
         paint_widgets(output, frame, y, 0..frame.width, colors);
@@ -2026,12 +2018,6 @@ struct Palette {
 }
 
 impl Palette {
-    #[cfg(test)]
-    const TRUECOLOR: Self = Self {
-        depth: ColorDepth::True,
-        monochrome: false,
-    };
-
     fn from_environment() -> Self {
         let term = std::env::var("TERM")
             .unwrap_or_default()

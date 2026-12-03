@@ -6,7 +6,7 @@ A survey from 2026-12-01 of open tools, rule sets, datasets and methods that cou
 
 These are observations from this repository's own loops, not from the sources below.
 
-- The meaning audit rejected acceptable de-slop edits because its floor (0.85) sat inside the range where acceptable paraphrases land. On a contrast set of 19 hand-written cases (now `tests/live_meaning_contrast.py`), every meaning change scored ≤ 0.35 on its broken question, while every acceptable edit scored ≥ 0.62. That set includes the repo's own `tests/live_academic.py` cases, whose expected-acceptable "suggests → indicates" case scored 0.65.
+- The meaning audit rejected acceptable de-slop edits because its floor (0.85) sat inside the range where acceptable paraphrases land. On a contrast set of 19 hand-written cases (tested against the audit judge), every meaning change scored ≤ 0.35 on its broken question, while every acceptable edit scored ≥ 0.62. That set includes earlier academic diagnostic cases, whose expected-acceptable "suggests → indicates" case scored 0.65.
 - Swapping an intensifier for a milder one ("incredibly" → "very") reads to the judge as a change in degree (0.57–0.75). Deleting it is accepted (0.88–0.91) once the criteria say emphasis may be reduced.
 - Writers lost meaning when fix lines told them to "cut" a claim along with its slop, when they restated vague slop as invented specifics ("elevate your experience" → "saves time"), and when they dropped rankings ("one of the most pressing" → "a pressing").
 
@@ -14,7 +14,7 @@ These are observations from this repository's own loops, not from the sources be
 
 | Need | Resource | Status | Why it matters here |
 |---|---|---|---|
-| Eval protocol for rewrite tools | [MrGeDiao/shuorenhua](https://github.com/MrGeDiao/shuorenhua) (MIT, ~2.9k★) `evals/v2.5/criteria.md`, `automation/eval/runner.py` | Verified | Frozen hashed inputs and a three-axis judge (fidelity, task, quality) with quoted evidence. Release gate: zero fidelity failures, under 10% over-editing on clean texts, and at least 5 of 7 dirty texts improved, so an unchanged output cannot pass. This is the closest published analogue to our acceptance contract. |
+| Eval protocol for rewrite tools | [MrGeDiao/shuorenhua](https://github.com/MrGeDiao/shuorenhua) (MIT, ~2.9k★) `evals/v2.5/criteria.md` | Verified | Frozen hashed inputs and a three-axis judge (fidelity, task, quality) with quoted evidence. Release gate: zero fidelity failures, under 10% over-editing on clean texts, and at least 5 of 7 dirty texts improved, so an unchanged output cannot pass. This is the closest published analogue to our acceptance contract. |
 | Per-pattern keep conditions | [blader/humanizer](https://github.com/blader/humanizer) (MIT, ~76k★) `SKILL.md` | Verified | 26 patterns, each with a stated exception. Two-pass flow: draft, then "check the draft for dropped or changed facts", then final. A lone tell in informal text means leave it. |
 | AI-tell rule lexicon | [tbhb/vale-ai-tells](https://github.com/tbhb/vale-ai-tells) (MIT, 149★) `styles/ai-tells/*.yml` | Verified | About 189 Vale rules that map onto many of the parameters (some since removed in rubric 3.1): `ServesAsDodge`, `ContrastiveNegation`, `VerbTricolon`, `ClosingPleasantries`, `StackedHedges`, `PromotionalPuffery`, `HeadingTitleCase`. These are candidates for our locators; Vale uses Go regex. |
 | Bad/better example pairs | [FeedHive/ai-slop-detector](https://github.com/FeedHive/ai-slop-detector) (MIT) `patterns.json` | Verified | About 120 patterns in 9 categories, each with a `bad` and a `better` example. Good fixture and few-shot material. |
@@ -32,7 +32,7 @@ These are observations from this repository's own loops, not from the sources be
   - DIR: injected meaning changes must fall below it.
   - MFT: obvious pass/fail cases per parameter.
   Our contrast set is a first INV/DIR set.
-- **Harnesses** (verified): [promptfoo](https://github.com/promptfoo/promptfoo) (MIT; `--repeat N` for noise), [DeepEval](https://github.com/confident-ai/deepeval) (Apache-2.0; native pytest), [Inspect](https://github.com/UKGovernmentBEIS/inspect_ai) (MIT). All are optional: plain pytest live probes already work.
+- **Harnesses** (verified): [promptfoo](https://github.com/promptfoo/promptfoo) (MIT; `--repeat N` for noise), [DeepEval](https://github.com/confident-ai/deepeval) (Apache-2.0), [Inspect](https://github.com/UKGovernmentBEIS/inspect_ai) (MIT).
 - **Choosing floors** (leads; abstracts only): conformal calibration of LLM judges ([EMNLP 2025](https://aclanthology.org/2025.emnlp-main.569/), [arXiv 2602.13110](https://arxiv.org/abs/2602.13110)).
 - **Judge disagreement on borderline paraphrase** (verified, paper): [FaithBench](https://arxiv.org/html/2410.13210) labels hallucinations "benign / questionable / unwanted". Its "benign" category is the analogue of our emphasis allowance.
 
@@ -54,7 +54,7 @@ All verified unless marked.
   - PERSUADE 2.0 (CC-BY-NC-SA-4.0).
   - LitBench (licence blank on the cards).
   - PAWS and ASSET/SimpEval (sentence-level).
-- **No public dataset** pairs 150–250-word stylistic rewrites with human meaning ratings, or grades our 31 defects. That set has to be built (`calibration.py template`).
+- **No public dataset** pairs 150–250-word stylistic rewrites with human meaning ratings, or grades our 31 defects. That set has to be built (`deslop-calibrate template`).
 
 ## Weaker or not recommended
 
@@ -69,5 +69,5 @@ All verified unless marked.
 - The first-wave edit-based worker returned an interim report only.
 - Nothing above has been run against this project's texts yet. Next steps:
   - import the vale-ai-tells and FeedHive patterns as locator candidates and fixtures, and measure their false-positive rate on the MAGE human pool;
-  - add MiniCheck and WQRM as optional second opinions in `bench.py`;
+  - add MiniCheck and WQRM as optional second opinions in the benchmark;
   - adopt shuorenhua's release gate (over-edit rate on clean texts, no-op cannot pass) in the benchmark summary.

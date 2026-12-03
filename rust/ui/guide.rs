@@ -1,7 +1,7 @@
 //! Offline guide and its keyboard navigation.
 
 use super::terminal::{DamageRegion, Frame, GuideGeometry, LIGHT, SURFACE, Style, width};
-use crate::observe::rich_wrap as wrap;
+use crate::observe::wrap_terminal as wrap;
 use crossterm::event::{KeyCode, KeyEvent};
 use crossterm::style::Color;
 

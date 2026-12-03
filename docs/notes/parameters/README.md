@@ -2,7 +2,7 @@
 
 Every candidate text is graded on **31 mandatory parameters** (rubric 3.3, battery schema 3). Each was kept because it separates AI-style prose from human prose; [parameter-selection.md](../parameter-selection.md) has the evidence and the 27 removed in 3.1. A text passes only when every parameter clears its own floor, the preservation audit passes, and the assembled document passes final verification. A mean never authorizes acceptance.
 
-The definitions live in one place, [`slop_candidates.py`](../../../src/policy/slop_candidates.py). `make_battery.py` turns them into [`battery_deslop.json`](../../../src/policy/resources/battery_deslop.json), which `battery.py` validates and hashes. The reference page checks each question and floor against the battery (`docs/build.py check`).
+The [bundled policy](../../../rust/battery/bundled.json) contains the definitions. [`deslop-make-battery`](../../reference/tools.md#deslop-make-battery) builds the battery, and the [battery module](../../../rust/battery.rs) validates and hashes it. The site check compares the documented questions and floors with the battery.
 
 ## How a parameter is asked
 
@@ -20,7 +20,7 @@ Two parameters keep the acceptable outcome as `true`: the `faithful` preservatio
 | located, rate over the text | The candidates are passed as evidence for **one** frequency judgment over the whole text; no per-occurrence questions. Used for density defects (`opener_repetition`, `bold_emphasis`, `transition_overuse`, `enumeration_scaffold`). | 4 |
 | judged | Jev answers the question about the text with no locator. | 14 |
 | 3-level Score | `plain` only. | 1 |
-| preservation gate | `faithful`: the bidirectional per-passage meaning audit in `preservation.py`. | 1 |
+| preservation gate | `faithful`: the bidirectional per-passage meaning audit in [the preservation module](../../../rust/preservation.rs). | 1 |
 
 Located candidates are possible defects, not verdicts. A match with a technical sense, an allowed term (`--allow`), a citation or protected text is acceptable when Jev says so.
 
@@ -46,7 +46,7 @@ For each failing parameter the writer prompt lists the score, the label, the def
 
 ## Near-floor re-check
 
-A reading within `RECHECK_BAND = 0.05` of its floor, on either side, or a Score answer with confidence below `LOW_CONFIDENCE = 0.5`, is not trusted alone. The engine asks again (with the question order shuffled): two readings on the same side of the floor settle at the lower one; a split gets a third reading and the median of three decides (`recheck_merge` in `engine.py`).
+A reading within `RECHECK_BAND = 0.05` of its floor, on either side, or a Score answer with confidence below `LOW_CONFIDENCE = 0.5`, is not trusted alone. The engine asks again (with the question order shuffled): two readings on the same side of the floor settle at the lower one; a split gets a third reading and the median of three decides (see the [search implementation](../../../rust/engine/search.rs)).
 
 - **Before acceptance**, every near-floor parameter of a passing best is re-checked. Parameters with more margin are not re-asked.
 - **During the search**, a try whose remaining failures are *all* inside the band has those failures re-checked, so one noisy reading cannot block an otherwise passing try. Tries with any clear failure are not re-checked.
@@ -63,8 +63,8 @@ Old run reports that name `lex_stock`, `lex_phrase` or `negpar_rx` were produced
 
 ## All 31
 
-The questions, floors and fixes of all 31 parameters are in the docs site's [Reference: parameters](../../reference/parameters.md), which the docs checks keep in step with `slop_candidates.py`.
+The questions, floors and fixes of all 31 parameters are in the docs site's [Reference: parameters](../../reference/parameters.md), which the site checks keep in step with the bundled policy.
 
 ## Older documents in this folder
 
-`computed-parameters.md`, `judged-parameters.md`, `worked-example-and-tuning.md`, `code-*.md` and `verify_examples.py` describe an earlier, pre-mandatory version of the scorer (28 parameters, `tolerance`, `--target-grade` success exits, count-based computed scores). They are kept as a historical record of why the design changed and do not describe current behaviour.
+`computed-parameters.md`, `judged-parameters.md`, and `worked-example-and-tuning.md` describe an earlier, pre-mandatory version of the scorer (28 parameters, `tolerance`, `--target-grade` success exits, count-based computed scores). They are kept as a historical record of why the design changed and do not describe current behaviour.

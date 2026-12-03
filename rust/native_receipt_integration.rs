@@ -60,10 +60,15 @@ fn rejects(source: &Path, path: &Path, change: impl FnOnce(&mut Value)) {
 }
 
 #[test]
-#[ignore = "run via tools/check_rust_native_receipts.py to capture loopback artifacts"]
+#[ignore = "requires saved loopback CLI fixtures in DESLOP_NATIVE_RECEIPT_TEST_DIR"]
 fn real_native_cli_receipts() {
     let root =
         PathBuf::from(env::var_os("DESLOP_NATIVE_RECEIPT_TEST_DIR").expect("fixture directory"));
+    verify_native_cli_receipts(&root);
+}
+
+/// Replay the loopback scenarios and reject altered copies of their receipts.
+pub fn verify_native_cli_receipts(root: &Path) {
     for (name, expected_status, expected_scope, edited) in [
         ("clean-source", "PASS", "full", false),
         ("writer-edit", "PASS", "full", true),

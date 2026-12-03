@@ -160,8 +160,8 @@ fn setup(source: &str) -> (Config, RunState) {
 }
 
 #[test]
-fn python_random_uses_the_same_temperature_and_parent_sequence() {
-    let mut rng = PythonRandom::new(7);
+fn seeded_temperature_and_parent_sequences_remain_stable() {
+    let mut rng = Mt19937::new(7);
     let mut parents = [0, 1, 0, 2, 0, 1, 3, 0, 2, 4];
     rng.shuffle(&mut parents);
     assert_eq!(parents, [2, 2, 1, 0, 0, 0, 4, 3, 0, 1]);

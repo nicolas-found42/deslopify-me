@@ -1,6 +1,6 @@
 use super::{
     DEFAULT_JUDGE, NATIVE_CLIENT, NATIVE_EVALUATOR_VERSION, ProviderError, TRUSTED_JEV_ORIGIN,
-    chat::redact, fixture_openrouter_base, http, numeric, python_repr, python_str, truthy,
+    chat::redact, fixture_openrouter_base, http, numeric, quoted_text, truthy, value_text,
 };
 use reqwest::Client;
 use reqwest::header::HeaderMap;
@@ -338,12 +338,12 @@ impl JevClient {
         if versioned && normalize(model) != normalize(&self.model) {
             return Err(evaluation_error(format!(
                 "Evaluator served {}, not the pinned model {}",
-                python_repr(model),
-                python_repr(&self.model)
+                quoted_text(model),
+                quoted_text(&self.model)
             )));
         }
         let id = if truthy(&raw["id"]) {
-            python_str(&raw["id"])
+            value_text(&raw["id"])
         } else {
             request_number.to_string()
         };
@@ -465,7 +465,7 @@ impl JevClient {
                 status.as_u16(),
                 &headers,
                 "TypeSafeAPIResponseValidationError",
-                format!("Invalid response data at {}.", python_repr(path)),
+                format!("Invalid response data at {}.", quoted_text(path)),
             )
         };
         let raw: Value = serde_json::from_slice(&bytes).map_err(|_| invalid(""))?;
@@ -610,7 +610,7 @@ fn error_detail(body: &Value) -> Option<String> {
                 .into_iter()
                 .flatten()
                 .filter(|value| value.as_str() != Some("body"))
-                .map(python_str)
+                .map(value_text)
                 .collect::<Vec<_>>()
                 .join(".");
             Some(if path.is_empty() {

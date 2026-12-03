@@ -13,7 +13,7 @@ deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Wri
 
 - **Learn** teaches the concepts in order. Start with [why deslopify-me exists](learn/why.md).
 - **Guides** each do one task, such as [editing an academic paper](guides/academic-paper.md) or [finding out why a run did not pass](guides/why-a-run-did-not-pass.md).
-- **Reference** describes every [command-line option](reference/cli.md), [key](reference/keys.md), [parameter](reference/parameters.md), [event](reference/events.md) and [file](reference/run-folder.md).
+- **Reference** describes every [command-line option](reference/cli.md), [key](reference/keys.md), [parameter](reference/parameters.md), [event](reference/events.md) and [file](reference/run-folder.md). The [command reference](reference/tools.md) covers inspecting runs, benchmarks and policy maintenance.
 
 ## Keys on this site
 

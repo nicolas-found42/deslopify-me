@@ -210,6 +210,23 @@ pub(super) fn run_template(args: &Value) -> Result<()> {
             GENRES.len()
         ),
         &out,
-        "; fill run_dir, then run `calibration.py prepare`.",
+        "; fill run_dir, then run `deslop-calibrate prepare`.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_battery_plan_retains_the_required_sample_sizes() {
+        let plan = super::compute(31, 0.9, 0.95).unwrap();
+        assert_eq!(
+            plan["clean_passages_needed"],
+            serde_json::json!({
+                "95% confidence, 0 failures": 882,
+                "95% confidence, 1 failure": 1397,
+                "95% confidence, 2 failures": 1854,
+                "promotion (0.99922 per comparison), 0 failures": 2106,
+            })
+        );
+    }
 }

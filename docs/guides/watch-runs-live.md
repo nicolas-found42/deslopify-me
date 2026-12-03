@@ -16,7 +16,7 @@ For a benchmark, give the benchmark folder instead. The watcher lists its texts 
 
 A **try** is a proposed edit. The watcher shows how many tries finished in the current **round**, or batch of tries. After scoring, the watcher lists the parameters that are below their **floors**. A floor is the lowest score a parameter accepts. [Tries](../learn/tries.md) and [Parameters](../learn/parameters.md#floors) explain the checks.
 
-After a run ends, read its **outcome** to see whether the result passed final validation. Read the **run verdict** to see whether writer problems limited the run. The log at the end of the details shows recent messages. Use [`deslop-observe report`](../reference/tools.md#observe.py-report) to read the full report.
+After a run ends, read its **outcome** to see whether the result passed final validation. Read the **run verdict** to see whether writer problems limited the run. The log at the end of the details shows recent messages. Use [`deslop-observe report`](../reference/tools.md#deslop-observe-report) to read the full report.
 
 ## Move around
 

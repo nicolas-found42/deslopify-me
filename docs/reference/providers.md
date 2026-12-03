@@ -3,7 +3,7 @@
 A writer is written `provider:model`. [The writer team](../learn/writer-team.md#writers-and-providers) explains providers and prices.
 
 ```sh
-uv run deslop.py draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash,mistralai/mistral-nemo
+deslop draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash,mistralai/mistral-nemo
 ```
 
 | provider | key | billed |
@@ -28,7 +28,7 @@ Groq. Billed as tokens times the price in Groq's model listing. At most 4 simult
 
 ### `zai`
 
-Z.ai's pay-as-you-go API. It needs a balance. Prices come from Z.ai's published list, stored in `providers.py` with the date they were checked. See [prices](../learn/writer-team.md#prices).
+Z.ai's pay-as-you-go API. It needs a balance. Prices come from Z.ai's published list, recorded with their verification dates in the [provider configuration](../../rust/providers.rs). See [prices](../learn/writer-team.md#prices).
 
 ### `zai-coding`
 
@@ -40,7 +40,7 @@ Ollama Cloud, a flat plan. See [prices](../learn/writer-team.md#prices).
 
 ### `meta`
 
-The Meta Model API. Prices come from Meta's published list, stored in `providers.py`. See [prices](../learn/writer-team.md#prices).
+The Meta Model API. Prices come from Meta's published list, recorded in the [provider configuration](../../rust/providers.rs). See [prices](../learn/writer-team.md#prices).
 
 ### `opencode-go`
 

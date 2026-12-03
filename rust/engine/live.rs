@@ -71,8 +71,7 @@ fn provider_error(error: ProviderError) -> EngineError {
         "x-ratelimit-reset-tokens",
         "x-ratelimit-reset",
     ];
-    // The legacy SDK's TypeSafe exceptions lack the status_code and response
-    // attributes consumed by the app's evidence formatter.
+    // Judge error records omit the HTTP status and rate headers used for writer errors.
     if !output.kind.starts_with("TypeSafe") {
         output.status = error.status_code;
         *output.rate_headers = RATE_FIELDS

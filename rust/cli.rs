@@ -1,4 +1,4 @@
-//! The six original commands share one small argparse grammar. Its data lives
+//! All six commands share one argument grammar. Its data lives
 //! in commands.json, including option order and permitted help-text breaks.
 use crate::arguments::{self, Character};
 use indexmap::IndexMap;
@@ -67,7 +67,7 @@ fn width() -> usize {
 }
 
 fn color_enabled() -> bool {
-    arguments::python_color_enabled(&io::stdout())
+    arguments::color_enabled(&io::stdout())
 }
 
 fn paint(text: &str, style: &str, color: bool) -> String {
@@ -270,7 +270,6 @@ fn parser(name: &str, args: &[String]) -> &'static Parser {
     let key = match (name, args.first().map(String::as_str)) {
         ("calibration", Some("prepare" | "freeze")) => "calibration_prepare",
         ("calibration", Some("plan" | "template" | "compare-framing")) => "calibration_plan",
-        ("deslop", _) if crate::is_checkout() => "deslop_checkout",
         _ => name,
     };
     &PARSERS[key]
@@ -314,8 +313,8 @@ pub(crate) fn decimal(c: char) -> Option<char> {
 }
 
 fn number_text(raw: &str) -> Option<String> {
-    // Python converts decimal Unicode digits to ASCII before parsing. Numeric
-    // underscores must each sit between two digits.
+    // Normalize decimal Unicode digits for parsing. Each numeric underscore
+    // must sit between two digits.
     let text = raw
         .trim()
         .chars()
@@ -332,11 +331,11 @@ fn number_text(raw: &str) -> Option<String> {
     Some(text.replace('_', ""))
 }
 
-pub fn python_float(raw: &str) -> Option<f64> {
+pub fn parse_float(raw: &str) -> Option<f64> {
     number_text(raw)?.parse().ok()
 }
 
-pub(crate) fn python_int(raw: &str) -> Option<Value> {
+pub(crate) fn parse_int(raw: &str) -> Option<Value> {
     let number = number_text(raw)?;
     let digits = number.strip_prefix(['+', '-']).unwrap_or(&number);
     if digits.is_empty() || digits.len() > 4300 || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -422,9 +421,9 @@ impl Action {
             )
         };
         let value = match self.ty.as_str() {
-            "int" => python_int(raw).ok_or_else(fail)?,
+            "int" => parse_int(raw).ok_or_else(fail)?,
             "float" => {
-                let f = python_float(raw).ok_or_else(fail)?;
+                let f = parse_float(raw).ok_or_else(fail)?;
                 if f.is_finite() {
                     json!(f)
                 } else {
@@ -644,7 +643,7 @@ fn store(
 ) -> Result<(), Outcome> {
     if action.kind == "Help" {
         let help = parser.help(width(), color_enabled());
-        return Err(Outcome::Exit(arguments::finish_help_stdout(&help)));
+        return Err(Outcome::Exit(arguments::finish_stdout(help.as_bytes(), 0)));
     }
     let value = if let Some(text) = argument {
         action.value(text).map_err(Outcome::Error)?
@@ -771,7 +770,7 @@ mod tests {
         let parser = parser("observe", &[]);
         assert_eq!(
             parser.usage(36, true),
-            "\x1b[1;34musage: \x1b[0m\x1b[1;35mobserve.py\x1b[0m [\x1b[32m-h\x1b[0m]\n                  \x1b[32m{report,watch} ...\x1b[0m",
+            "\x1b[1;34musage: \x1b[0m\x1b[1;35mdeslop-observe\x1b[0m [\x1b[32m-h\x1b[0m]\n                      \x1b[32m{report,watch} ...\x1b[0m",
         );
         assert!(
             parser.help(78, true).contains(

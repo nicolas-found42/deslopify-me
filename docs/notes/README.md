@@ -13,9 +13,9 @@ These notes record why deslopify-me works the way it does: the measurements, the
 | [calibration.md](calibration.md) | the calibration data contract and what its report measures |
 | [evaluation-data.md](evaluation-data.md) | the downloaded corpora, their licences and provenance |
 | [external-resources.md](external-resources.md) | a survey of outside tools, rule sets and datasets |
-| [repository-organization.md](repository-organization.md) | a proposed package layout, developer tooling and migration sequence, with comparisons to other prose and terminal tools |
+| [repository-organization.md](repository-organization.md) | the Rust source layout, release entry points and development checks |
 | [research-and-policy.md](research-and-policy.md) | the research behind the policy, with primary sources |
 | [historical-benchmarks.md](historical-benchmarks.md) | benchmark claims from an older snapshot, kept as history |
-| [tui-research.md](tui-research.md) | why the TUI uses rich, Textual and difflib |
+| [tui-research.md](tui-research.md) | terminal layout decisions and headless reflow measurements |
 
 `parameters/` also keeps pages about the pre-mandatory scorer (rubric 2.0 and older). They describe behaviour that no longer exists.

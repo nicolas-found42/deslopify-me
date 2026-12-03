@@ -1,7 +1,4 @@
 //! Command-line editing, offline preservation checks and interactive launch.
-mod delivery;
-mod traceback;
-
 use crate::{arguments, cli, json, runner};
 use std::{
     env, fs,
@@ -41,14 +38,8 @@ fn open_ghostty(args: &[String]) -> bool {
     let (Ok(exe), Ok(cwd)) = (env::current_exe(), env::current_dir()) else {
         return false;
     };
-    let argv0 = if crate::is_checkout() {
-        let original = env::args_os().next().expect("checkout launcher name");
-        format!("-a {} ", shell_quote(&arguments::from_os(&original)))
-    } else {
-        String::new()
-    };
     let command = format!(
-        "cd {} && exec {argv0}{}",
+        "cd {} && exec {}",
         shell_quote(&arguments::display(&cwd)),
         std::iter::once(shell_quote(&arguments::display(&exe)))
             .chain(args.iter().map(|s| shell_quote(s)))
@@ -101,7 +92,7 @@ fn read(path: &str, offline: bool) -> Result<arguments::InputText, ReadError> {
         } else {
             value
         },
-        has_surrogates: false,
+        invalid_utf8_at: None,
     })
 }
 
@@ -240,7 +231,7 @@ pub fn run(args: &[String]) -> i32 {
     let input_text = if interactive {
         arguments::InputText {
             value: String::new(),
-            has_surrogates: false,
+            invalid_utf8_at: None,
         }
     } else {
         match read(input.filter(|s| !s.is_empty()).unwrap_or("-"), false) {
@@ -271,16 +262,16 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let out_dir = options["out_dir"].as_str().map(arguments::path);
-    if input_text.has_surrogates {
+    if let Some(offset) = input_text.invalid_utf8_at {
         if let Err(error) =
             runner::reserve_unencodable_input(&settings, &input_text.value, out_dir.as_deref())
         {
             arguments::print_stderr(format_args!("{}", arguments::backslash_replace(&error)));
             return 2;
         }
-        if let Some(error) = arguments::utf8_encode_error(&input_text.value) {
-            traceback::input_write(&error);
-        }
+        arguments::print_stderr(format_args!(
+            "Cannot save input.txt: standard input contains invalid UTF-8 at byte {offset}. Convert the input to UTF-8 and try again."
+        ));
         return 1;
     }
     let text = input_text.value;
@@ -307,7 +298,7 @@ pub fn run(args: &[String]) -> i32 {
         arguments::print_stderr(format_args!("{error}"));
         return 1;
     }
-    match runner::try_deliver(&run, &options) {
+    match runner::deliver(&run, &options) {
         Ok(false) => {
             arguments::print_stderr(format_args!(
                 "no result: {}",
@@ -320,7 +311,7 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
         Err(error) => {
-            delivery::traceback(&error);
+            arguments::print_stderr(format_args!("{error}"));
             return 1;
         }
         Ok(true) => {}

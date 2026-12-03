@@ -40,8 +40,8 @@ Run files contain input, output, candidate events, audit evidence and credential
 
 ## Evidence and limits
 
-`uv run --locked pytest -q` runs offline regression tests with injected scorers and writers. They exercise the real engine's admission, fallback, reporting and output-binding behavior. They prove properties of the implementation under those test responses, not the judge's real-world accuracy.
+`cargo test --locked --all-features` runs offline regression tests with injected scorers and writers. They exercise the real engine's admission, fallback, reporting and output-binding behavior. They prove properties of the implementation under those test responses, not the judge's real-world accuracy.
 
-`uv run python tests/live_academic.py RUN_DIRECTORY` is an explicit, paid, opt-in diagnostic using synthetic passages. It retains raw requests and answers and covers ordinary paraphrases, uncertainty, quantities, omissions, citation reassignment, conditions and attribution. Its results must not be used to repeatedly lower floors until examples pass.
+A live diagnostic used synthetic passages to compare ordinary paraphrases with changes to uncertainty, quantities, omissions, citation assignments, conditions and attribution. The diagnostic retained its raw requests and answers. The results inform the audit design and provide no basis for repeatedly lowering floors until a single fixture passes.
 
 Independent human evaluation on representative complete documents is still needed. Use [calibration.md](calibration.md) to separate rubric development, threshold selection and frozen evaluation, and report uncertainty when evidence is insufficient.

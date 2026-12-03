@@ -954,7 +954,7 @@ impl<'a> App<'a> {
             if bottom == 0 {
                 break;
             }
-            let lines = crate::observe::rich_wrap(&notice.text, content_width);
+            let lines = crate::observe::wrap_terminal(&notice.text, content_width);
             let height = lines.len() + 2;
             let top = bottom.saturating_sub(height);
             let clip = height.saturating_sub(bottom);

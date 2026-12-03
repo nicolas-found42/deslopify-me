@@ -116,7 +116,7 @@ fn openrouter_writer_matches_sdk_body_and_streams_only_content() {
     assert_eq!(requests[0].line, "POST /chat/completions HTTP/1.1");
     assert_eq!(requests[0].headers["authorization"], "Bearer synthetic");
     assert_eq!(requests[0].headers["user-agent"], NATIVE_CLIENT);
-    // Captured locally from OpenAI 3.24.0 and Python engine.ChatGenerator.
+    // Captured with OpenAI 3.24.0 to pin the chat completion wire format.
     assert_eq!(
         text_hash(&requests[0].body),
         "0873f682ff2a2688a8f2cad3ca1b65a60e17d54e3b49c82d971ee01a6395ee96"
@@ -261,8 +261,8 @@ fn judge_rejects_missing_answers_pin_mismatch_and_invalid_cost() {
 }
 
 #[test]
-fn installed_judge_questions_match_python_bytes_and_shuffle() {
-    // Captured locally from Python engine.JevScorer.questions + SDK model_dump.
+fn installed_judge_questions_match_wire_bytes_and_shuffle() {
+    // Pins the complete on-wire judge questions and their shuffle order.
     for (framing, seed, stage, expected) in [
         (
             "defect",

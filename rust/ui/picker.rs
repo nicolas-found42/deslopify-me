@@ -900,7 +900,7 @@ impl Picker {
             } else {
                 self.status.clone()
             };
-            let visible = crate::observe::rich_wrap(&status, layout.models_width());
+            let visible = crate::observe::wrap_terminal(&status, layout.models_width());
             if let Some(status) = visible.first() {
                 frame.text(
                     layout.models_x(),

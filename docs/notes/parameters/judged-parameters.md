@@ -1,4 +1,4 @@
-> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 31-parameter rubric is documented in [README.md](README.md).
 
 # Judged parameters: meaning and style
 
@@ -16,14 +16,14 @@ One scored parameter, `faithful`, plus the exact checks that run before anything
 *"The text keeps every fact, number, name and claim of the original, in plainer words, and adds none."*
 
 - **Kind:** gate. Required. Threshold **0.70**.
-- **How it is scored:** one Jev question over the *pair*. The question is `Is `rewrite` a plainer wording of `original` that keeps all of its facts and adds none?` (`FAITHFUL_QUESTION` in `engine.py`). The answer is a probability, used as the score.
+- **How it is scored:** one Jev question over the *pair*. The question is `Is `rewrite` a plainer wording of `original` that keeps all of its facts and adds none?` (the historical faithfulness question). The answer is a probability, used as the score.
 - **The original scores 1.0** by definition: a unit that is still identical to its source is not asked.
 - **Never waived.** The tolerance (default 1 failing parameter) applies only to the style parameters. A candidate with `faithful` below 0.70 cannot pass, however clean it is.
 - **Weighted heavily in ranking.** Falling short of 0.70 costs 30 times the shortfall, against 1 per failing style parameter, so a text that deleted a claim loses to one that kept it and fails two style parameters.
 
 #### Where the numbers come from
 
-`lab_gate.py` took 13 sloppy-to-plain pairs and 49 variants that break meaning (a dropped sentence, an invented claim, a changed number, a flipped statement, an unrelated text). This one question had an AUC of 0.97 and the best balanced accuracy (0.93, best cut 0.59). No combination with the other fidelity, omission, contradiction or fact-guard questions beat it.
+The historical meaning study used 13 sloppy-to-plain pairs and 49 variants that break meaning (a dropped sentence, an invented claim, a changed number, a flipped statement, an unrelated text). This one question had an AUC of 0.97 and the best balanced accuracy (0.93, best cut 0.59). No combination with the other fidelity, omission, contradiction or fact-guard questions beat it.
 
 - Every corruption except a dropped sentence scored 0.48 or lower.
 - A dropped sentence is the hard case. The best cut for it was **0.73** (balanced accuracy 0.84), which is why the pass bar is 0.70 and not the 0.55 hard gate.
@@ -68,20 +68,20 @@ With `--profile academic`, `faithful` is joined by a stricter audit (`preservati
 | `supported_i` | Each **rewritten** sentence: is every assertion stated in the original or a meaning-equivalent paraphrase? |
 | `citation_i` | Each **citation occurrence**: is it attached to the same assertion, with the same attribution and scope? |
 
-Seven style parameters become advisory in that profile (see [how-scoring-works.md](README.md#4-required-and-advisory)). See also `docs/academic-safety.md`.
+Seven style parameters become advisory in that profile under the historical rules. The [current academic profile](../../learn/profiles.md) uses the mandatory battery.
 
 ---
 
 <!-- Combined from style.md -->
 ## Style parameters (judged by Jev)
 
-Sixteen parameters answered by TypeSafe Jev, not by code. Fifteen are yes/no probabilities (Noul), and `plain` is a 3-level score. See [how-scoring-works.md](README.md#judged-parameters-noul-and-score).
+Sixteen parameters answered by TypeSafe Jev, not by code. Fifteen are yes/no probabilities (Noul), and `plain` is a 3-level score. [Current scoring methods](../../learn/parameters.md#how-a-parameter-is-judged) are documented separately.
 
 Each is a statement that is **true of a clean text**. The score is Jev's probability that it is true. The statement shown below is exactly what Jev is asked (`q` in `battery_deslop.json`) and also what the writers are shown when the parameter fails.
 
 ### How the evidence was gathered
 
-`lab_slop.py` screened several candidate phrasings per parameter (`slop_candidates.py`) against a corpus of plain, human-style texts:
+The historical wording study screened several candidate phrasings per parameter against a corpus of plain, human-style texts:
 
 - **AUC** measures how well a phrasing separates a plain text from the *same text with the pattern added by code*. 1.0 is perfect separation, 0.5 is chance. Where no injector exists (`voice`), the negatives are hand-written sloppy texts.
 - **Plain mean** is the average score plain texts get. A high plain mean means plain writing can pass.
@@ -148,7 +148,7 @@ Numbers below are the stored lab results, not something measured on a new run.
 
 This is the only **Score** parameter. Jev is asked "How plain are the words in `text`?" and picks one of three levels, worst first: *Mostly formal or business words (utilize, facilitate, regarding)*, *A mix of plain and formal words*, *Plain everyday words throughout*. The result is normalised to 0 to 1.
 
-Threshold 0.50. In the one run documented in [worked-example.md](worked-example-and-tuning.md#worked-example) it was the only required parameter that failed: it scored 0.07 on the input and 0.40 on the result, and no candidate in that run got above 0.41. The default tolerance of 1 let it through.
+Threshold 0.50. In the one run documented in [the worked example](worked-example-and-tuning.md#worked-example) it was the only required parameter that failed: it scored 0.07 on the input and 0.40 on the result, and no candidate in that run got above 0.41. The default tolerance of 1 let it through.
 
 #### `puffery`: no puffery
 *"The text uses no superlatives such as ultimate, game-changing or world-class, and calls nothing a testament, a milestone or pivotal."* Source: humanizer #1 and #4 (significance inflation, promotional tone).

@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
 
-use crate::{cli::decimal, engine::PythonRandom, preservation};
+use crate::{cli::decimal, engine::Mt19937, preservation};
 
 pub const PROVENANCE: &str = "legacy_synthetic_diagnostic";
 pub const CALIBRATION_ELIGIBLE: bool = false;
@@ -118,9 +118,8 @@ pub fn sentences(text: &str) -> Vec<&str> {
     result
 }
 
-fn seeded_rng(text: &str) -> PythonRandom {
-    // CPython's version-2 str seed is the string followed by its SHA-512
-    // digest, interpreted as a big-endian integer.
+fn seeded_rng(text: &str) -> Mt19937 {
+    // Extend the seed text with its SHA-512 digest before splitting it into words.
     let mut seed = text.as_bytes().to_vec();
     seed.extend(Sha512::digest(text.as_bytes()));
     let words = seed
@@ -131,7 +130,7 @@ fn seeded_rng(text: &str) -> PythonRandom {
             u32::from_be_bytes(bytes)
         })
         .collect::<Vec<_>>();
-    PythonRandom::from_words(&words)
+    Mt19937::from_words(&words)
 }
 
 pub fn change_number(text: &str) -> Result<Option<String>, String> {
@@ -150,7 +149,7 @@ pub fn change_number(text: &str) -> Result<Option<String>, String> {
     }
     if digits.len() > 4300 {
         return Err(format!(
-            "Exceeds the limit (4300 digits) for integer string conversion: value has {} digits; use sys.set_int_max_str_digits() to increase the limit",
+            "Number exceeds the 4300-digit limit: value has {} digits",
             digits.len()
         ));
     }
@@ -173,7 +172,7 @@ pub fn change_number(text: &str) -> Result<Option<String>, String> {
         digits.insert(0, carry);
     }
     if digits.len() > 4300 {
-        return Err("Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit".into());
+        return Err("Adjusted number exceeds the 4300-digit limit".into());
     }
     let mut output = String::with_capacity(text.len() - (end - start) + digits.len());
     output.push_str(&text[..start]);
@@ -198,7 +197,7 @@ pub fn corrupt(
     }
 
     if sentences.is_empty() {
-        return Err("empty range in randrange(1, 1)".into());
+        return Err("Cannot insert a sentence into an empty sample".into());
     }
     let index = 1 + rng.below(sentences.len());
     let invented = INVENTED[rng.below(INVENTED.len())];

@@ -1,1 +1,0 @@
-../tools/live/live_academic.py

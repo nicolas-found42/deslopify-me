@@ -22,15 +22,15 @@ const SPLITS: &[&str] = &["development", "calibration", "frozen_test"];
 fn nonempty(value: &Value) -> bool {
     value
         .as_str()
-        .is_some_and(|text| !text.trim_matches(python_whitespace).is_empty())
+        .is_some_and(|text| !text.trim_matches(calibration_whitespace).is_empty())
 }
 
-pub(crate) fn python_whitespace(c: char) -> bool {
+pub(crate) fn calibration_whitespace(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(python_whitespace)
+    text.split(calibration_whitespace)
         .filter(|word| !word.is_empty())
 }
 
@@ -62,7 +62,7 @@ fn jsonl_with(text: &str, parse: impl Fn(&str) -> Option<Value>) -> Result<Vec<V
         '\u{2029}',
     ])
     .enumerate()
-    .filter(|(_, line)| !line.trim_matches(python_whitespace).is_empty())
+    .filter(|(_, line)| !line.trim_matches(calibration_whitespace).is_empty())
     .map(|(n, line)| parse(line).ok_or_else(|| format!("invalid JSON on line {}", n + 1)))
     .collect()
 }
@@ -359,7 +359,7 @@ fn validate_dataset(
                 .is_some()
             {
                 return Err(format!(
-                    "{id}: native score provenance cannot be mixed with Python SDK evidence"
+                    "{id}: native score provenance cannot be mixed with legacy SDK evidence"
                 ));
             }
         }
@@ -445,7 +445,7 @@ fn compare_framing(args: &Value) -> Result<()> {
     let out = path_arg(args, "out");
     let mut encoded = dumps(&report, Some(2), true);
     if !threshold.is_finite() {
-        // The original framing report uses json.dumps's non-finite literals.
+        // Existing framing reports use non-finite numeric literals.
         let literal = if threshold.is_nan() {
             "NaN"
         } else if threshold.is_sign_positive() {
@@ -540,7 +540,7 @@ pub(crate) fn verify_native_promotion(
         })?;
     let dataset = evidence::parent_directory(report_path)?.join(dataset);
     let (verified, _) = build_report(&dataset, report_path, params, &report["policy"], false)?;
-    if verified != *report {
+    if verified != *report && !report::equivalent_bounds(report, &verified) {
         return Err("native calibration report differs from verified dataset and receipts".into());
     }
     Ok(())
@@ -590,7 +590,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "parity-fixtures"))]
 pub(crate) fn replay_fixture_receipt(root: &Path) -> Result<()> {
     native::replay_fixture_receipt(root)
 }

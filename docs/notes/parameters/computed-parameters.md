@@ -1,4 +1,4 @@
-> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 31-parameter rubric is documented in [README.md](README.md).
 
 # Computed parameters: structure and lexical
 
@@ -9,7 +9,7 @@
 <!-- Combined from structure.md -->
 ## Structure parameters (computed)
 
-Six parameters about the *shape* of sentences. All are computed in `spec.py` with no model call. All are required, threshold 0.80. Scoring shape and the `step` constants are in [how-scoring-works.md](README.md#computed-parameters-the-shape-of-the-score).
+Six parameters about the *shape* of sentences. All are computed by deterministic rules with no model call. All are required, threshold 0.80. Scoring shape and the `step` constants are in [the historical battery description](../historical-benchmarks.md#the-historical-battery).
 
 They run on **prose sentences only** (`spec.prose_sentences`): headings, list items, tables and code are skipped. A short line ending in `:` (6 words or fewer) is a lead-in, not a sentence. A line of three words or fewer that ends in a comma (a greeting such as "Hi Tom,") is ignored too. Sentences split after `.`, `?` or `!` followed by a capital letter, quote or bracket.
 
@@ -38,7 +38,7 @@ The numeric limits come from public style rule sets: marketingskills copy-editin
 
 - **Measure:** the number of "and" in the prose, against a limit of 4 per 100 words (and at least 4, so a short text is not held to a fraction).
 - **Score:** 1.0 within the limit, otherwise 0.79 minus 0.06 per extra "and" beyond the first.
-- **Quirk:** the excess is fractional for texts over 100 words. A breach of less than one "and" scores above 0.79 and can pass (see the observed behaviour note in how-scoring-works.md).
+- **Quirk:** the excess is fractional for texts over 100 words. A breach of less than one "and" scores above 0.79 and can pass.
 - **Academic profile:** advisory.
 
 ### `commas`: at most 3 commas per sentence
@@ -47,7 +47,7 @@ The numeric limits come from public style rule sets: marketingskills copy-editin
 
 - **Measure:** the most commas in a single sentence (a plain `count(",")`).
 - **Score:** 1.0 at 3 or fewer, else 0.79 minus 0.15 per extra comma beyond the first.
-- **Observed behaviour:** the thousands separator in a number is a comma, and it is counted. The sentence "We served 1,800 customers, 2,000 users, 3,000 vendors, 4,000 staff." has 7 commas and scores 0.34. The example sentence in [worked-example.md](worked-example-and-tuning.md#worked-example) has 6 commas, one of them inside `1,800`, and scores 0.49.
+- **Observed behaviour:** the thousands separator in a number is a comma, and it is counted. The sentence "We served 1,800 customers, 2,000 users, 3,000 vendors, 4,000 staff." has 7 commas and scores 0.34. The example sentence in [the worked example](worked-example-and-tuning.md#worked-example) has 6 commas, one of them inside `1,800`, and scores 0.49.
 - **Academic profile:** advisory.
 
 ### `staccato`: no staccato run
@@ -73,7 +73,7 @@ The numeric limits come from public style rule sets: marketingskills copy-editin
 <!-- Combined from lexical.md -->
 ## Lexical parameters (computed)
 
-Five parameters about words and punctuation. All are computed in `spec.py` with no model call, required, threshold 0.80. The scoring shape is in [how-scoring-works.md](README.md#computed-parameters-the-shape-of-the-score): 1.0 when clean, otherwise 0.79 minus 0.20 per extra hit beyond the first.
+Five parameters about words and punctuation. All are computed by deterministic rules with no model call, required, threshold 0.80. The scoring shape is in [the historical battery description](../historical-benchmarks.md#the-historical-battery): 1.0 when clean, otherwise 0.79 minus 0.20 per extra hit beyond the first.
 
 All five look at **prose only**. Fenced code, inline code, URLs, email addresses, quotations, citations and tables are masked first, so a URL with a dash or a code sample with `!` is never counted. Matching is case-insensitive on whole words.
 

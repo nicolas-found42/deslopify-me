@@ -1,5 +1,4 @@
-//! Compare stable search records with fixtures captured from the Python engine at baf381a.
-//! The cases mirror tests/runtime/test_{chains,endless,limits}.py with synthetic adapters.
+//! Exercise stable search records across chains, endless runs and resource limits.
 
 use super::{
     Config, EngineApi, EngineError, Reply, RunState, ScoreRequest, ScoreResponse, StreamSink, run,
@@ -196,7 +195,7 @@ impl Case {
     }
 }
 
-struct ReferenceAdapters {
+struct FixtureAdapters {
     case: Case,
     source: String,
     state: RunState,
@@ -208,7 +207,7 @@ struct ReferenceAdapters {
     prompts: Mutex<Vec<(String, String, f64)>>,
 }
 
-impl ReferenceAdapters {
+impl FixtureAdapters {
     fn new(case: Case, source: &str, config: &Config, path: PathBuf) -> Self {
         let deadline = Arc::new(AtomicBool::new(false));
         let clock = deadline.clone();
@@ -234,7 +233,7 @@ impl ReferenceAdapters {
 }
 
 #[async_trait]
-impl EngineApi for ReferenceAdapters {
+impl EngineApi for FixtureAdapters {
     fn supports_chains(&self) -> bool {
         self.case.chains()
     }
@@ -445,7 +444,7 @@ impl EngineApi for ReferenceAdapters {
     }
 }
 
-fn projection(result: &str, state: &RunState, path: &Path, adapters: &ReferenceAdapters) -> Value {
+fn projection(result: &str, state: &RunState, path: &Path, adapters: &FixtureAdapters) -> Value {
     let events = fs::read_to_string(path.join("events.jsonl")).unwrap();
     let events: Vec<Value> = events
         .lines()
@@ -519,9 +518,8 @@ fn projection(result: &str, state: &RunState, path: &Path, adapters: &ReferenceA
 }
 
 #[tokio::test]
-async fn search_matches_python_across_rounds_chains_and_limits() {
-    let expected: Value =
-        serde_json::from_str(include_str!("fixtures/python-search.json")).unwrap();
+async fn search_matches_recorded_rounds_chains_and_limits() {
+    let expected: Value = serde_json::from_str(include_str!("fixtures/search.json")).unwrap();
     let mut differences = Vec::new();
     for case in [
         Case::Duplicate,
@@ -542,7 +540,7 @@ async fn search_matches_python_across_rounds_chains_and_limits() {
         let path = Scratch::new();
         let source = case.source();
         let config = case.config();
-        let adapters = ReferenceAdapters::new(case, &source, &config, path.0.clone());
+        let adapters = FixtureAdapters::new(case, &source, &config, path.0.clone());
         let state = &adapters.state;
         let result = tokio::time::timeout(
             Duration::from_secs(6),
@@ -556,7 +554,7 @@ async fn search_matches_python_across_rounds_chains_and_limits() {
         for (key, value) in actual.as_object().unwrap() {
             if previous[key] != *value {
                 differences.push(format!(
-                    "{} / {key}\n  Python {}\n  Rust   {}",
+                    "{} / {key}\n  expected {}\n  actual   {}",
                     case.label(),
                     dumps(&previous[key], None, false),
                     dumps(value, None, false)
@@ -573,12 +571,12 @@ async fn search_matches_python_across_rounds_chains_and_limits() {
 }
 
 #[tokio::test]
-async fn report_write_failure_has_the_legacy_errno_subclass_and_path() {
+async fn report_write_failure_has_the_errno_subclass_and_path() {
     let scratch = Scratch::new();
     let config = Case::Budget.config();
     let report = scratch.0.join("report.md");
     fs::create_dir(&report).unwrap();
-    let adapters = ReferenceAdapters::new(Case::Budget, SOURCE, &config, scratch.0.clone());
+    let adapters = FixtureAdapters::new(Case::Budget, SOURCE, &config, scratch.0.clone());
     let failure = run(&config, &adapters.state, &adapters, SOURCE)
         .await
         .unwrap_err();
@@ -598,12 +596,12 @@ async fn report_write_failure_has_the_legacy_errno_subclass_and_path() {
 }
 
 #[tokio::test]
-async fn unavailable_event_file_has_the_legacy_error_before_a_provider_call() {
+async fn unavailable_event_file_reports_the_error_before_a_provider_call() {
     let scratch = Scratch::new();
     let config = Case::Budget.config();
     let events = scratch.0.join("events.jsonl");
     fs::create_dir(&events).unwrap();
-    let adapters = ReferenceAdapters::new(Case::Budget, SOURCE, &config, scratch.0.clone());
+    let adapters = FixtureAdapters::new(Case::Budget, SOURCE, &config, scratch.0.clone());
     let failure = run(&config, &adapters.state, &adapters, SOURCE)
         .await
         .unwrap_err();

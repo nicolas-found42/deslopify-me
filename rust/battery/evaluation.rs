@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::{canonical_digest, python_repr, repr_strings, text_hash};
+use super::{canonical_digest, quote_diagnostic, repr_strings, text_hash};
 
 pub const SCHEMA_VERSION: &str = "deslop-evaluation-v2";
 const SCORE_ROUNDING_UNIT: f64 = 0.005;
@@ -107,7 +107,7 @@ pub fn answer_record(pid: &str, raw: &Value, options: AnswerOptions<'_>) -> Resu
     };
     if raw["type"] != expected {
         let received = match &raw["type"] {
-            Value::String(s) => python_repr(s),
+            Value::String(s) => quote_diagnostic(s),
             Value::Null => "None".into(),
             Value::Bool(true) => "True".into(),
             Value::Bool(false) => "False".into(),
@@ -255,7 +255,7 @@ fn as_probability(value: &Value) -> f64 {
 }
 
 fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    // Match Python's compensated sum for floating-point scores.
+    // Use compensated summation to keep floating-point scores stable.
     let (sum, error) = values
         .into_iter()
         .fold((0.0_f64, 0.0), |(sum, error), value| {
@@ -393,7 +393,7 @@ pub fn question_batches(
         if state_size + cost > max_request_tokens.min(max_state_question_tokens) {
             return Err(format!(
                 "Complete state and question {} exceed the configured context budget; no content was truncated",
-                python_repr(key)
+                quote_diagnostic(key)
             ));
         }
         if !batch.is_empty() && size + cost > max_request_tokens {

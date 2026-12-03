@@ -341,3 +341,48 @@ pub(super) fn create(
     report["report_digest"] = json!(battery::canonical_digest(&report));
     report
 }
+
+pub(super) fn equivalent_bounds(saved: &Value, computed: &Value) -> bool {
+    fn probability_close(a: &Value, b: &Value) -> bool {
+        match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (0.0..=1.0).contains(&a) && (a - b).abs() <= 1e-10,
+            _ => false,
+        }
+    }
+
+    fn matches(a: &Value, b: &Value) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+            return false;
+        };
+        let bounds = ["errors", "count", "rate", "interval", "upper_bound"];
+        if [a, b].iter().all(|value| {
+            value.len() == bounds.len() && bounds.iter().all(|key| value.contains_key(*key))
+        }) {
+            return ["errors", "count", "rate"]
+                .iter()
+                .all(|key| a[*key] == b[*key])
+                && probability_close(&a["upper_bound"], &b["upper_bound"])
+                && matches!((a["interval"].as_array(), b["interval"].as_array()),
+                    (Some(a), Some(b)) if a.len() == 2 && b.len() == 2
+                        && a.iter().zip(b).all(|(a, b)| probability_close(a, b)));
+        }
+        a.len() == b.len()
+            && a.iter()
+                .all(|(key, value)| b.get(key).is_some_and(|other| matches(value, other)))
+    }
+
+    let (mut saved, mut computed) = (saved.clone(), computed.clone());
+    let digest = saved
+        .as_object_mut()
+        .and_then(|object| object.shift_remove("report_digest"));
+    computed
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("report_digest");
+    // Earlier reports used different numerical approximations. Verify their
+    // checksum, then allow only small differences in the recomputed bounds.
+    digest == Some(json!(battery::canonical_digest(&saved))) && matches(&saved, &computed)
+}

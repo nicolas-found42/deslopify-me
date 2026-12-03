@@ -530,7 +530,7 @@ impl Setup {
                 .text
                 .trim_matches(crate::preservation::is_space);
             let entry = if entry.is_empty() { "0" } else { entry };
-            let value = crate::cli::python_int(entry)
+            let value = crate::cli::parse_int(entry)
                 .filter(|value| runner::count(value).is_some_and(|count| count >= minimum))
                 .ok_or_else(|| (i, message.to_owned()))?;
             settings[FIELDS[i].key] = value;
@@ -539,7 +539,7 @@ impl Setup {
         settings["target_grade"] = if target.is_empty() {
             Value::Null
         } else {
-            let n = crate::cli::python_float(target).filter(|n| (0.0..=1.0).contains(n))
+            let n = crate::cli::parse_float(target).filter(|n| (0.0..=1.0).contains(n))
                 .ok_or_else(|| (7, "Enter a polishing target above 0 through 1, such as 0.85. Leave blank or use 0 to turn it off.".into()))?;
             if n == 0.0 { Value::Null } else { json!(n) }
         };
@@ -1936,7 +1936,7 @@ mod tests {
     }
 
     #[test]
-    fn team_price_uses_the_reference_six_significant_digit_format() {
+    fn team_price_uses_six_significant_digits() {
         assert_eq!(general_price(0.1), "0.1");
         assert_eq!(general_price(0.0001), "0.0001");
         assert_eq!(general_price(0.000001), "1e-06");
@@ -1944,7 +1944,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_counts_preserve_python_decimal_input() {
+    fn settings_counts_accept_unicode_decimal_input() {
         let huge = "123456789012345678901234567890";
         let mut setup = Setup::new(json!({"k": huge, "unit_words": 220, "polish": 0}), "");
         assert_eq!(setup.fields[4].text, huge);

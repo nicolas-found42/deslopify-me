@@ -17,8 +17,9 @@ pub mod spec;
 pub mod ui;
 pub mod units;
 
-#[cfg(test)]
-mod native_receipt_integration;
+#[cfg(any(test, feature = "parity-fixtures"))]
+#[doc(hidden)]
+pub mod native_receipt_integration;
 
 use std::path::{Path, PathBuf};
 
@@ -81,41 +82,19 @@ pub(crate) fn expand_home(path: &Path) -> Result<PathBuf, String> {
     Ok(home)
 }
 
-pub fn is_checkout() -> bool {
-    std::env::args_os()
-        .next()
-        .is_some_and(|name| Path::new(&name).extension().is_some_and(|s| s == "py"))
-}
-
 pub fn workspace() -> PathBuf {
-    if is_checkout() {
-        std::env::args_os()
-            .next()
-            .and_then(|s| PathBuf::from(s).parent().map(Path::to_owned))
-            .and_then(|p| p.canonicalize().ok())
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
-    } else {
-        std::env::current_dir().expect("current working directory")
-    }
+    std::env::current_dir().expect("current working directory")
 }
 
 pub fn battery_path() -> PathBuf {
-    let root = if is_checkout() {
-        workspace()
-    } else {
-        installation_root()
-    };
-    root.join("src/policy/resources/battery_deslop.json")
-}
-
-pub(crate) fn installation_root() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent()?.parent().map(Path::to_owned))
         .unwrap_or_default()
+        .join("src/policy/resources/battery_deslop.json")
 }
 
-/// pathlib's spelling for display and file operations. A double leading slash
+/// Normalize a POSIX path for display and file operations. A double leading slash
 /// is significant on POSIX, and parent directory components can name symlinks.
 pub fn path_string(raw: &str) -> String {
     let absolute = raw.starts_with('/');
@@ -163,11 +142,7 @@ pub fn main_for(name: &str) -> i32 {
 }
 
 pub fn command_name() -> &'static str {
-    if is_checkout() {
-        "uv run deslop.py"
-    } else {
-        "deslop"
-    }
+    "deslop"
 }
 
 pub fn os_reason(error: &std::io::Error) -> String {
@@ -176,7 +151,7 @@ pub fn os_reason(error: &std::io::Error) -> String {
         .map_or_else(|| text.clone(), |(s, _)| s.into())
 }
 
-/// The UTF-8 error format used by the original plain-text file reader.
+/// Describe the location and category of malformed UTF-8 in a text file.
 pub(crate) fn decode_error(bytes: &[u8], error: std::str::Utf8Error) -> String {
     let start = error.valid_up_to();
     let first = bytes[start];

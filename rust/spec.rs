@@ -32,7 +32,7 @@ fn word_pattern(alternatives: &[&str]) -> String {
 
 fn prose_pattern(body: &str, multiline: bool) -> Regex {
     let mut pattern = if multiline { "(?im)" } else { "(?i)" }.to_owned();
-    // Python's Unicode ignore-case matching treats dotted and dotless I
+    // Unicode ignore-case matching here treats dotted and dotless I
     // as equivalent to ASCII i. The ordinary regex case fold has two classes.
     for character in body.chars() {
         if matches!(character, 'i' | 'I') {
@@ -429,7 +429,7 @@ pub fn n_dashes(text: &str) -> usize {
 }
 
 fn is_digit(c: char) -> bool {
-    // Python str.isdigit includes decimal digits and the compatibility digits.
+    // Digit checks include decimal digits and compatibility digits.
     static DIGIT: LazyLock<Regex> = LazyLock::new(|| {
         compile(
             r"\p{Nd}|[\u{b2}-\u{b3}\u{b9}\u{1369}-\u{1371}\u{19da}\u{2070}\u{2074}-\u{2079}\u{2080}-\u{2089}\u{2460}-\u{2468}\u{2474}-\u{247c}\u{2488}-\u{2490}\u{24ea}\u{24f5}-\u{24fd}\u{24ff}\u{2776}-\u{277e}\u{2780}-\u{2788}\u{278a}-\u{2792}\u{10a40}-\u{10a43}\u{10e60}-\u{10e68}\u{11052}-\u{1105a}\u{1f100}-\u{1f10a}]",

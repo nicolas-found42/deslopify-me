@@ -1,100 +1,35 @@
 name: Developer checks
 
-on:
-  pull_request:
-  push:
-    branches: [main]
+on: [push, pull_request]
 
 permissions:
   contents: read
 
 jobs:
-  rust:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        with:
-          python-version: '3.14'
-          enable-cache: true
-      - run: uv sync --locked
-      - run: cargo fmt --all -- --check
-      - run: cargo test --locked
-      - run: cargo build --locked --bins --features parity-fixtures
-      - name: Compare command output and files with the original
-        run: uv run --locked python tools/check_rust_parity.py target/debug
-      - name: Compare editor outcomes, saved records and provider traffic on loopback
-        run: uv run --locked python tools/check_rust_edit.py target/debug/deslop --check-artifact-structure --show 1
-      - name: Compare file delivery traceback bytes in matching installation layouts
-        run: uv run --locked python tools/check_rust_delivery_tracebacks.py target/debug/deslop
-      - name: Replay native calibration receipts and reject altered evidence
-        run: uv run --locked python tools/check_rust_native_receipts.py target/debug
-      - name: Compare seeded benchmark results on loopback
-        run: uv run --locked python tools/check_rust_bench.py target/debug/deslop-bench
-      - name: Compare model picker preferences and terminal screens on loopback
-        run: |
-          uv run --locked python tools/check_rust_picker.py target/debug/deslop --comparison cells
-          uv run --locked python tools/check_rust_picker.py target/debug/deslop --open-only
-      - name: Compare terminal setup and watcher output
-        run: |
-          uv run --locked python tools/check_rust_tui.py --suite setup --startup-reference-repeats 8 --startup-settled-fallback --bin-dir target/debug
-          uv run --locked python tools/check_rust_tui.py --suite watch --bin-dir target/debug
-      - name: Compare settled file dialogs and the save, overwrite and reuse workflow
-        run: |
-          uv run --locked python tools/check_rust_tui.py --suite app --comparison cells --bin-dir target/debug
-          uv run --locked python tools/check_rust_tui.py --suite run --comparison cells --bin-dir target/debug
-      - name: Compare editor selections and clipboard payloads in headless terminals
-        run: uv run --locked python tools/check_rust_editor.py target/debug/deslop
-      - name: Compare all dashboard frame bytes with the original
-        run: uv run --locked python tools/check_rust_dashboard.py
-
   test:
-    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix:
-        python-version: ['3.11', '3.12']
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        with:
-          python-version: ${{ matrix.python-version }}
-          enable-cache: true
-      - run: uv sync --locked
-      - name: Offline tests
-        if: matrix.python-version == '3.11'
-        run: uv run --locked pytest -q
-      - name: Offline tests with branch coverage
-        if: matrix.python-version == '3.12'
-        run: uv run --locked pytest -q --cov --cov-report=term:skip-covered
-      - run: uv run --locked python docs/build.py check
-
-  quality:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        with:
-          python-version: '3.12'
-          enable-cache: true
-      - run: uv sync --locked
-      - run: uv run --locked ruff check .
-      - run: uv run --locked ruff format --check .
-      - run: uv run --locked ty check
-      - run: uv run --locked python docs/build.py build --out _site
-
-  install:
-    strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
-        with:
-          python-version: '3.12'
-          enable-cache: true
-      - run: uv run --locked python tools/check_install.py
-      - name: Finder and Ghostty launchers
-        if: runner.os == 'macOS'
-        run: uv run --locked pytest -q tests/cli/test_macos_launcher.py
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked --all-features
+      - name: Install and exercise all six commands outside the checkout
+        run: |
+          cargo install --locked --path . --root "$RUNNER_TEMP/deslop-install"
+          cd "$RUNNER_TEMP"
+          for tool in deslop deslop-observe deslop-bench deslop-calibrate deslop-make-battery deslop-corpus-floors; do
+            "$RUNNER_TEMP/deslop-install/bin/$tool" --help
+          done
+          echo 'The study enrolled 42 students.' > original.txt
+          "$RUNNER_TEMP/deslop-install/bin/deslop" original.txt --check-against original.txt
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo fmt --manifest-path docs/site/Cargo.toml -- --check
+      - run: cargo run --locked --manifest-path docs/site/Cargo.toml -- check
+      - run: cargo run --locked --manifest-path docs/site/Cargo.toml -- build --out _site

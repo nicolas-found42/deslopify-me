@@ -5,7 +5,7 @@ use super::terminal::{
     BACKGROUND, DamageRegion, Frame, GuideGeometry, LIGHT, MenuGeometry, PromptMount,
     ReadingGeometry, SURFACE, Style, width,
 };
-use crate::observe::rich_wrap;
+use crate::observe::wrap_terminal;
 use crate::providers::Member;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
 use crossterm::style::Color;
@@ -336,7 +336,7 @@ impl Prompt {
         let help_rows = if height < 6 {
             0
         } else {
-            rich_wrap(&self.hint, w.saturating_sub(2 * inset))
+            wrap_terminal(&self.hint, w.saturating_sub(2 * inset))
                 .len()
                 .min(
                     height
@@ -390,8 +390,7 @@ impl Prompt {
     pub fn render(&mut self, frame: &mut Frame) {
         let now = Instant::now();
         if self.focus == 0 && self.caret_next <= now {
-            // Textual consumes a reset at the next scheduled tick before it
-            // starts a new interval.
+            // Consume a reset at the next scheduled tick, before starting a new interval.
             if !std::mem::take(&mut self.caret_reset) {
                 self.caret_visible = self.reading || !self.caret_visible;
             }
@@ -468,7 +467,7 @@ impl Prompt {
             frame.segment(column, y);
             frame.segment(column + width(help), y);
         }
-        let help = rich_wrap(&self.hint, inner);
+        let help = wrap_terminal(&self.hint, inner);
         let hint_style =
             if matches!(self.kind, PromptKind::Price(_)) && self.hint != self.instructions {
                 Style::new(rgb(255, 107, 107), SURFACE)
@@ -746,7 +745,7 @@ pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mu
     frame.fill(left, top, w, h, background);
     frame.modal_box(&box_region);
     let contents = format!("{title}\n\n{details}");
-    let lines = rich_wrap(&contents, w);
+    let lines = wrap_terminal(&contents, w);
     *scroll = (*scroll).min(lines.len().saturating_sub(h - 1));
     for (row, text) in lines.iter().skip(*scroll).take(h - 1).enumerate() {
         let text = text.trim_end();
@@ -926,11 +925,11 @@ impl<A: Clone> Menu<A> {
                     .get(option)
                     .and_then(|&color| label.split_once('\n').map(|(a, b)| (a, Some((b, color)))))
                     .unwrap_or((label, None));
-                rich_wrap(summary, body_w)
+                wrap_terminal(summary, body_w)
                     .into_iter()
                     .map(move |line| (option, line, None))
                     .chain(detail.into_iter().flat_map(move |(text, color)| {
-                        rich_wrap(text, body_w)
+                        wrap_terminal(text, body_w)
                             .into_iter()
                             .map(move |line| (option, line, Some(color)))
                     }))
@@ -1077,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn file_prompt_preserves_pathlib_error_cases() {
+    fn file_prompt_reports_specific_path_errors() {
         assert_eq!(prompt_path("''"), PathBuf::from("."));
         assert_eq!(
             prompt_path("\u{1c} 'draft.txt' \u{1c}"),

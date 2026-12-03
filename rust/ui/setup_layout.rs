@@ -1,4 +1,4 @@
-//! Textual setup widget geometry and default theme colors.
+//! Setup widget geometry and default theme colors.
 
 use super::{Control, Fragment, Rows};
 use crate::ui::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, SURFACE, Style, width};

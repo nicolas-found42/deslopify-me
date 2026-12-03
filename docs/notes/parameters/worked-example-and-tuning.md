@@ -1,12 +1,11 @@
-> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 56-parameter rubric is documented in [README.md](README.md).
+> **Historical.** This page describes an earlier, pre-mandatory version of the scorer (28 parameters, rubric 2.0 or older). The current 31-parameter rubric is documented in [README.md](README.md).
 
 # Worked example and tuning the battery
 
-*One real run worked through by hand, then how to change the battery. Combined from `worked-example.md` and `changing-the-battery.md`.*
+*A real run analyzed by hand, followed by the former construction rules and the current calibration workflow.*
 
 ---
 
-<!-- Combined from worked-example.md -->
 ## Worked example
 
 A real run, `runs/20261130-211215/`. The computed numbers were reproduced by calling `spec.COMPUTED` directly on the input and output, and the totals were recomputed from the report's table.
@@ -87,14 +86,13 @@ The report's "Required parameters still below their threshold" section lists `pl
 
 ---
 
-<!-- Combined from changing-the-battery.md -->
 ## Changing the battery
 
 `battery_deslop.json` is generated. Edit the sources and regenerate it rather than hand-editing the JSON, unless you are experimenting.
 
 ### The data model
 
-Each parameter is a `Param` (`battery.py`):
+Each parameter is a `Param` in the historical battery:
 
 | field | meaning |
 |---|---|
@@ -111,43 +109,19 @@ Each parameter is a `Param` (`battery.py`):
 
 `battery_deslop.json` has two top-level keys: `parameters` (the list) and `meta` (where it came from and the keep/drop decision for each candidate).
 
-### How it is built
+### Historical construction
 
-```
-slop_candidates.py   several phrasings per candidate parameter, and which injector adds the pattern
-        |
-lab_slop.py          scores each phrasing on plain texts vs the same texts with the pattern injected
-        |            -> chosen.json: best phrasing, AUC, plain mean, threshold (10th percentile, 0.5 to 0.8)
-make_battery.py      adds the 11 computed parameters and `faithful`, applies required/advisory/dropped rules
-        |
-battery_deslop.json  loaded by battery.py when the program starts
-```
+The wording study scored each candidate phrasing against plain texts and the same texts with one known pattern. The study selected by AUC and the mean score on plain text. The builder combined the selected phrasings with 11 computed parameters and the faithfulness gate.
 
-`make_battery.py` takes an optional path to a `chosen.json` (default: the newest `lab/slop-2*/chosen.json`). The `lab/` folder is git-ignored, so regenerating needs a fresh screening run, which makes Jev API calls and costs money. The rules it applies:
-
-| outcome | rule |
+| Historical outcome | Rule |
 |---|---|
-| required | AUC at least 0.95 **and** plain mean at least 0.75 |
-| advisory | AUC at least 0.85 but not required |
-| dropped | AUC below 0.85, or listed in `DROP` with a reason |
+| Required | AUC at least 0.95 and plain mean at least 0.75 |
+| Advisory | AUC at least 0.85 with a lower plain mean |
+| Dropped | AUC below 0.85, or explicitly excluded |
 
-### Changing things
+### Current changes
 
-**Retune a threshold for one run:** `--threshold X` sets every parameter's bar to `X`. There is no per-parameter flag. For a lasting change edit `threshold` in `battery_deslop.json` (or the constants in `make_battery.py`).
-
-**Relax or tighten how many may fail:** `--tolerance N` (default 1). `faithful` is never covered by it.
-
-**Make a parameter advisory:** set `"required": false` in the JSON. The `--profile academic` option already does this at run time for seven of them.
-
-**Change a computed rule's limit:** the constants at the top of the limits section in `spec.py` (`SENT_MAX_WORDS`, `CONJ_MAX`, `AND_PER_100`, `COMMA_MAX`, `SHORT_WORDS`, `SHORT_RUN_MAX`), and the `step` constants in the `COMPUTED` table. If you change a limit, update the statement `q` too, because the writers and Jev both read it.
-
-**Add a stock word or phrase:** append an alternative to `STOCK_RX` or `PHRASE_RX` in `spec.py`. A new word should not be common in ordinary human writing, or plain texts will start failing. A comment in `spec.py` says the limits are checked against the corpus's plain texts in tests, but no test under `tests/` does that today, so check it by hand.
-
-**Add a computed parameter:**
-1. Add a scorer to `spec.COMPUTED` that returns 0 to 1 (use `_shape` for the standard shape).
-2. Add a `Param(... kind="computed")` to `COMPUTED_PARAMS` in `make_battery.py` and regenerate (or add the JSON entry by hand).
-
-**Add a judged parameter:** add a candidate with several phrasings and an injector to `slop_candidates.py`, run the screening, then regenerate. Do not adjust a threshold simply to make a failing example pass.
+The current battery uses mandatory floors. [Calibrate the floors](../../guides/calibrate-the-floors.md) describes how to collect labels and promote a validated report. The [code map](code-index.md) points to the current definitions and deterministic rules.
 
 ### Known sharp edges
 
@@ -157,4 +131,4 @@ All of these are reproduced in the other files here:
 - The phrase patterns need a straight apostrophe, so `it’s worth noting` with a curly one is invisible to `lex_phrase` and `negpar_rx` ([lexical.md](computed-parameters.md#lexical-parameters-computed)).
 - A comma inside a number such as `1,800` counts toward the three-comma limit ([structure.md](computed-parameters.md#structure-parameters-computed)).
 - An en dash inside a numeric range counts as a dash ([lexical.md](computed-parameters.md#lexical-parameters-computed)).
-- `and_chain` lets a breach of less than one "and" through ([how-scoring-works.md](README.md#how-scoring-works)).
+- `and_chain` lets a breach of less than one "and" through ([the historical conjunction rule](computed-parameters.md#and_chain-no-chains-of-and)).

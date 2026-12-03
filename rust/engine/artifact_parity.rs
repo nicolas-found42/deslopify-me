@@ -1,4 +1,4 @@
-//! Compare persisted run bytes with the original Python engine under fixed fixture inputs.
+//! Compare persisted run bytes with fixed reference artifacts.
 
 use std::{
     collections::BTreeSet,
@@ -200,9 +200,8 @@ fn preview(bytes: &[u8], offset: usize) -> String {
 }
 
 #[tokio::test]
-async fn saved_runs_match_python_under_the_same_injected_inputs() {
-    let golden =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("rust/engine/fixtures/python-artifacts");
+async fn saved_runs_match_reference_artifacts() {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("rust/engine/fixtures/run-artifacts");
     let scratch = std::env::temp_dir().join(format!("deslop-artifacts-{}", uuid::Uuid::new_v4()));
     let mut differences = Vec::new();
 
@@ -253,18 +252,18 @@ async fn saved_runs_match_python_under_the_same_injected_inputs() {
         let expected = contents(&expected_dir);
         assert_eq!(expected, contents(&out), "{name} artifact paths");
         for file in expected {
-            let legacy = fs::read(expected_dir.join(&file)).unwrap();
+            let expected_bytes = fs::read(expected_dir.join(&file)).unwrap();
             let native = fs::read(out.join(&file)).unwrap();
-            if legacy != native {
-                let first = legacy
+            if expected_bytes != native {
+                let first = expected_bytes
                     .iter()
                     .zip(&native)
                     .position(|(a, b)| a != b)
-                    .unwrap_or(legacy.len().min(native.len()));
+                    .unwrap_or(expected_bytes.len().min(native.len()));
                 differences.push(format!(
-                    "{name}/{} differed at byte {first}\n  Python {}\n  Rust   {}",
+                    "{name}/{} differed at byte {first}\n  expected {}\n  actual   {}",
                     file.to_string_lossy(),
-                    preview(&legacy, first),
+                    preview(&expected_bytes, first),
                     preview(&native, first),
                 ));
             }

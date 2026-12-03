@@ -136,7 +136,7 @@ fn mean_delta(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
         return None;
     }
-    // Python statistics.mean sums exact ratios before dividing and rounding.
+    // Sum exact ratios before dividing and rounding the mean.
     let sum: BigRational = values
         .iter()
         .filter_map(|&value| BigRational::from_float(value))

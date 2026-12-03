@@ -1,4 +1,4 @@
-/* deslopify-me docs: drawn on the TUI's character grid with the TUI's palette (tui.py and Textual's dark theme). */
+/* The documentation uses the terminal editor's grid and color palette. */
 :root {
   --bg: #121212;          /* screen */
   --bar: #242f38;         /* Textual header and footer */

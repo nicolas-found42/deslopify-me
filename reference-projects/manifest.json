@@ -1,32 +1,27 @@
 [
   {
     "name": "humanizer",
-    "from": "/Users/nicolas/Documents/github/humanizer",
-    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/humanizer",
-    "commit": "0ef9fe5bc3572734fd3ae6c448fe00a30cd5dcf0"
+    "commit": "0ef9fe5bc3572734fd3ae6c448fe00a30cd5dcf0",
+    "upstream": "https://github.com/blader/humanizer"
   },
   {
     "name": "avoid-ai-writing",
-    "from": "/Users/nicolas/Documents/github/avoid-ai-writing",
-    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/avoid-ai-writing",
-    "commit": "30971f1c50c6412a0c414e8c7b15032a32b21939"
+    "commit": "30971f1c50c6412a0c414e8c7b15032a32b21939",
+    "upstream": "https://github.com/conorbronsdon/avoid-ai-writing"
   },
   {
     "name": "stop-slop",
-    "from": "/Users/nicolas/Documents/github/stop-slop",
-    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/stop-slop",
-    "commit": "8da1f030185bdfe8471220585162991eaeb970e9"
+    "commit": "8da1f030185bdfe8471220585162991eaeb970e9",
+    "upstream": "https://github.com/hardikpandya/stop-slop"
   },
   {
     "name": "write-good",
-    "from": "/Users/nicolas/Documents/github/write-good",
-    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/write-good",
-    "commit": "6940b034c6f5a7e101c01a24d651a778fc3fe435"
+    "commit": "6940b034c6f5a7e101c01a24d651a778fc3fe435",
+    "upstream": "https://github.com/btford/write-good"
   },
   {
     "name": "proselint",
-    "from": "/Users/nicolas/Documents/github/proselint",
-    "to": "/Users/nicolas/Documents/github/deslopify-me/reference-projects/proselint",
-    "commit": "dbed789caae662d06c7c8a5a13dd31f1acd36f5c"
+    "commit": "dbed789caae662d06c7c8a5a13dd31f1acd36f5c",
+    "upstream": "https://github.com/amperser/proselint"
   }
 ]

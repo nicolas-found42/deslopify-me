@@ -310,6 +310,31 @@ fn native_receipts_round_trip_prepare_freeze_and_report_replay() {
     assert!(rows.iter().any(|row| row["document_acceptable"] == false));
     save(&report_path, &report);
     crate::calibration::verify_native_promotion(&report, params, &report_path).unwrap();
+
+    let mut prior_rounding = report.clone();
+    let metrics = &mut prior_rounding["evaluations"]["frozen_test"]["mandatory_conjunction"]["family_false_accept"];
+    metrics["interval"][1] = json!(metrics["interval"][1].as_f64().unwrap().next_down());
+    assert!(
+        crate::calibration::verify_native_promotion(&prior_rounding, params, &report_path).is_err()
+    );
+    prior_rounding
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("report_digest");
+    prior_rounding["report_digest"] = json!(canonical_digest(&prior_rounding));
+    crate::calibration::verify_native_promotion(&prior_rounding, params, &report_path).unwrap();
+
+    prior_rounding["evaluations"]["frozen_test"]["mandatory_conjunction"]["family_false_accept"]
+        ["upper_bound"] = json!(0.4);
+    prior_rounding
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("report_digest");
+    prior_rounding["report_digest"] = json!(canonical_digest(&prior_rounding));
+    assert!(
+        crate::calibration::verify_native_promotion(&prior_rounding, params, &report_path).is_err()
+    );
+
     let mut tampered = report;
     tampered["native_receipt_digest"] = json!("a".repeat(64));
     tampered

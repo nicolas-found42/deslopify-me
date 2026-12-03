@@ -442,8 +442,8 @@ fn expand_tabs(line: &str) -> String {
     expanded
 }
 
-// Rich measures terminal cells and keeps combining marks with the character
-// before them. Its split points include individual regional indicators.
+// Keep combining marks with the preceding character when measuring cells.
+// Individual regional indicators are allowed split points.
 fn cell_spans(value: &str) -> Vec<(usize, usize)> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut chars = value.char_indices();

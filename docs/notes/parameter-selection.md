@@ -1,6 +1,6 @@
 # Which parameters measure slop
 
-Rubric 3.1 keeps a parameter only if it separates AI-style prose from human prose. This page records the measurements, the selection rule, the 27 parameters removed, the 2 added, and how the floors were set. Data provenance is in [evaluation-data.md](evaluation-data.md). The scripts are `corpus_floors.py` and the research notes in [external-resources.md](external-resources.md).
+Rubric 3.1 keeps a parameter only if it separates AI-style prose from human prose. This page records the measurements, the selection rule, the 27 parameters removed, the 2 added, and how the floors were set. Data provenance is in [evaluation-data.md](evaluation-data.md). The [corpus floor command](../reference/tools.md#deslop-corpus-floors) reproduces the floor calculation. [External resources](external-resources.md) records related work.
 
 ## Why
 
@@ -84,7 +84,7 @@ Twelve research-based candidate questions were scored on 743 human and 715 older
 
 ## Floors
 
-`corpus_floors.py` derives one floor per judged parameter from the rubric-3.1 scores of 7,152 human and 609 AI texts (`proxy_floors.json`; each floor carries its parameter's definition hash, and `make_battery.py` drops a floor whose parameter's question changed). Each floor is the 2nd percentile of the parameter's human scores on half A of the corpus (split by content hash), kept within **0.30–0.70**, TypeSafe's documented Noul thresholds: no floor demands P(defect) ≤ 0.30 or less, and none passes a defect the judge rates ≥ 0.70. The numbers below are measured on half B, which did not choose them. `faithful` is not scored by the corpus and uses 0.70; the per-passage meaning audit keeps its measured 0.55.
+`deslop-corpus-floors floors` derives one floor per judged parameter from the rubric-3.1 scores of 7,152 human and 609 AI texts (`proxy_floors.json`; each floor carries its parameter's definition hash, and `deslop-make-battery` drops a floor whose parameter's question changed). Each floor is the 2nd percentile of the parameter's human scores on half A of the corpus (split by content hash), kept within **0.30–0.70**, TypeSafe's documented Noul thresholds: no floor demands P(defect) ≤ 0.30 or less, and none passes a defect the judge rates ≥ 0.70. The numbers below are measured on half B, which did not choose them. `faithful` is not scored by the corpus and uses 0.70; the per-passage meaning audit keeps its measured 0.55.
 
 **Held-out result:** 62.7% of human passages pass all 30 judged parameters (rubric 3.0 at 0.80: 0%), against 20.0% of older-model AI outputs. 15.8% of Beemo's expert edits pass, slightly below the AI originals; that has not been investigated.
 
@@ -125,7 +125,7 @@ Twelve research-based candidate questions were scored on 743 human and 715 older
 
 ## Second diagnosis round (2026-12-01)
 
-After rubric 3.1, five held-out texts still failed. A writer loop that records every audit and `faithful` answer found these causes. Each fix was checked with the live meaning probe (`tests/live_meaning_contrast.py`): 17 cases × 2 repeats, 0 wrong.
+After rubric 3.1, five held-out texts still failed. A writer loop that records every audit and `faithful` answer found these causes. Each fix was checked with a historical live meaning probe: 17 cases × 2 repeats, 0 wrong.
 
 | Cause | Evidence | Fix |
 |---|---|---|
@@ -187,5 +187,5 @@ Floors: `positive_skew` and `paragraph_uniformity` use 0.70 now that their defin
 ## Limits
 
 - "Human" is a strong prior, not a label. MAGE's human domains include casual Yelp and Reddit prose, which contains real comma splices and long sentences; a copy-editing tool would want some of the removed checks.
-- The AI side of the main corpus is older instruction models. Tells rotate by model generation (Graphite 2026; Wikipedia's "historical indicators"), so this selection should be re-run as models change: score a new corpus with `corpus_floors.py score` and repeat the analysis.
+- The AI side of the main corpus is older instruction models. Tells rotate by model generation (Graphite 2026; Wikipedia's "historical indicators"), so this selection should be re-run as models change: score a new corpus with `deslop-corpus-floors score` and repeat the analysis.
 - Floors are proxy-calibrated, not validated. `calibration_status` stays `pending` until human-labelled, per-parameter evidence exists ([calibration.md](calibration.md)).

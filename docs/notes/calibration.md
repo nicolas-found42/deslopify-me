@@ -41,7 +41,7 @@ support reply, formal notice, essay, academic abstract and methods, marketing
 copy, personal note, meeting summary, news-style report), one document family per
 passage, families split 60/20/20 into development, calibration and frozen test.
 Paste a real 150–250-word human passage for each case, run the editor on it, put
-the run directory in `run_dir`, then continue with `calibration.py prepare` below.
+the run directory in `run_dir`, then continue with `deslop-calibrate prepare` below.
 
 ## Comparing question framings
 
@@ -155,7 +155,7 @@ The scorer fingerprint contains `model`, `sdk_version`, `prompt_version`,
 `evaluator_adapter` and `evidence_origin`. All values are strings. The current dated
 model is `typesafe/jev-1.14-20261014`. The prompt version is `3.0`. The normalizer,
 segmenter and semantic audit versions are `2.0`, and the semantic floor is `"0.85"`.
-Human calibration can use saved Python SDK runs with the `typesafe_sdk` identity or
+Human calibration can use historical runs with the `typesafe_sdk` identity or
 verified native runs with the `typesafe_rust` identity. A dataset uses a single scoring
 configuration, including the adapter and its version. Injected and loopback scores
 are diagnostic. The rubric digest excludes floors and calibration provenance, so promoting
@@ -264,7 +264,7 @@ whether the complete current scoring fingerprint matches that evidence, includin
 the SDK, segmentation size, preservation policy, profile and evidence origin.
 A mismatch does not retain the claim of validated calibration.
 
-`python make_battery.py` without a report deliberately rebuilds the reviewed
+`deslop-make-battery` without a report deliberately rebuilds the reviewed
 **provisional** policy. Legacy `chosen.json` screening results cannot promote
 thresholds or make criteria optional.
 
@@ -283,11 +283,4 @@ ending and repetition in a long document. The only valid status for these data i
 `diagnostic_only`. They exercise code paths; they do not measure Jev or human
 editing quality.
 
-The SDK import integration test uses the real SDK and engine with mocked HTTP
-responses. It verifies the evidence format and rejects scalar-injected scorers;
-it does not call the provider or establish production calibration.
-
-The older `corpus.py`, `lab_slop.py` and `lab_gate.py` experiments are also
-diagnostics. The live laboratory commands record model and pipeline provenance and
-raw typed responses. Exploratory wording is separate from the approval rubric;
-an AUC, mean or repeated request cannot automatically change a mandatory requirement.
+The [native receipt tests](../../rust/native_receipt_integration.rs) use loopback responses to verify evidence handling and reject tampered or diagnostic records during promotion. Historical corpus and wording experiments provide diagnostic evidence. AUC, means and repeated readings do not change a mandatory requirement.

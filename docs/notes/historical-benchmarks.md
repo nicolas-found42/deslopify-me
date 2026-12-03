@@ -12,35 +12,18 @@ Two cheap writer models (DeepSeek V4 Flash and Mistral Nemo, each on the fastest
 million tokens) edit the text. TypeSafe Jev grades every try on a 28-parameter slop battery and checks that the content survived.
 A typical paragraph takes one to three minutes and about one cent.
 
-- **Jev is called only through the TypeSafe Python SDK** (`typesafe-sdk`, `base_url=https://openrouter.ai/api`, model `jev-1.13`).
+- **Jev is called only through the TypeSafe SDK** (`typesafe-sdk`, `base_url=https://openrouter.ai/api`, model `jev-1.13`).
   No Jev MCP server or tool wrapper anywhere.
 - Key: `OPENROUTER_API_KEY` from the environment (exported by `~/.zshenv`, so run under zsh). Never printed.
 - Every threshold, phrasing and design choice below was picked by a Jev experiment or a Jev-graded run, not by an LLM's opinion.
 
-## Run
+## Running the current app
 
-```sh
-zsh -c 'uv run deslop.py draft.txt'                 # result on stdout, log on stderr, report in runs/<timestamp>/
-zsh -c 'uv run deslop.py draft.txt -o clean.txt'
-pbpaste | zsh -c 'uv run deslop.py -' | pbcopy
-zsh -c 'uv run deslop.py draft.txt --tui'           # live TUI, best in 150x44+ (190x56 shows everything)
-./watch.command                                     # clipboard in, TUI, result back on the clipboard
-uv run pytest                                       # 179 offline tests, no network
-zsh -c 'uv run python bench.py'                     # live benchmark on the corpus (about $0.15, 10 minutes)
-```
-
-Useful options: `--budget 1.0` (dollars per run), `--allow robust,landscape` (stock words that may stay, for a text about statistics or
-gardening), `--tolerance 1`, `--polish 3`, `--patience 6`, `--k 12`, `--writers a/b,c/d`, `--system-file prompt.txt`,
-`--threshold 0.8` (one bar for every parameter instead of each parameter's own). Exit code 0 when the text passes, 1 when it does not.
-In the TUI: `1`-`9` show a unit of a long text, `0` follows the lead, `s` (or a click on the bottom row) stops after the round.
-
-Formatting is preserved: headings, list items, tables, code blocks and links stay, paragraph breaks stay, bold labels stay if they were
-there. Length is not targeted; slop padding is removed, so the text usually gets shorter (a gate stops it from collapsing).
-One best text comes back, not variants.
+See the [CLI quick start](../quick-start/cli.md) and [benchmark guide](../guides/run-the-benchmark.md) for current commands. The historical run descriptions below retain their original settings and assumptions.
 
 ## What a run does
 
-1. **Split.** The text is cut at paragraph breaks into units of about 220 words (`units.py`). A unit that holds only code, headings or
+1. **Split.** The text is cut at paragraph breaks into units of about 220 words. A unit that holds only code, headings or
    tables is frozen and comes back untouched. Each unit is its own search; writers, budget and the seen-set are shared.
 2. **Score the input** on the battery (below). A text that already passes everything comes back unchanged without a single writer call.
 3. **Rounds.** Each round, each active unit gets `k` tries spread over the writers. A try is one of ten focused edits ("split the longest
@@ -64,7 +47,7 @@ One best text comes back, not variants.
 Why a tolerance of 1: the hand-written plain versions in the corpus fail 1.06 of the 26 required parameters on average (nine of 18 fail
 none, two fail four). Demanding zero asks for more than plain human writing delivers.
 
-## The battery (`battery_deslop.json`, built by `make_battery.py`)
+## The historical battery
 
 28 parameters, 26 required. A text passes a parameter at the parameter's own threshold.
 
@@ -78,14 +61,14 @@ none, two fail four). Demanding zero asks for more than plain human writing deli
 Each `source` field in the JSON cites the GitHub rule set it comes from (stop-slop, anti-ai-slop-writing, humanizer, marketingskills,
 slop-guard, circleci-docs) and the lab evidence for its phrasing and threshold. Code and links are masked before any prose check.
 
-## Evidence (Jev experiments; results in `lab/`, scripts at the repo root)
+## Evidence from the historical Jev experiments
 
-**Corpus** (`corpus.py`): 12 hand-written pairs of the same content, sloppy and plain, in 12 genres; 5 plain human-style texts; a
+**Corpus.** 12 hand-written pairs of the same content, sloppy and plain, in 12 genres; 5 plain human-style texts; a
 held-out set of 8 texts written after the thresholds were chosen (an essay, docs with a table and code, an assistant reply, a review, a
 formal notice that must stay formal, a note that must stay unchanged, bullets, an 8-paragraph memo).
 
-**`lab_slop.py` (19 candidate parameters x 2-3 phrasings, 638 Jev calls, $0.03).** For each: AUC of plain text against the same text with
-*one* pattern added by code (`labkit.py` injectors), AUC against the hand-written sloppy texts, and the mean score on plain text. The
+**Wording study (19 candidate parameters x 2-3 phrasings, 638 Jev calls, $0.03).** For each: AUC of plain text against the same text with
+*one* pattern added by code with deterministic injectors, AUC against the hand-written sloppy texts, and the mean score on plain text. The
 phrasing with the best AUC (ties: the higher plain mean) is kept; the threshold is the 10th percentile of the scores plain texts get
 (clamped to 0.5-0.8), so about 90% of plain texts clear it. 14 parameters separate with AUC 0.97-1.0 and plain mean 0.8 or more:
 required. Voice (AUC 0.92) and vague declaratives (0.99) separate but plain text scores 0.51 and 0.60 on them: advisory. Dropped:
@@ -95,14 +78,14 @@ active voice (AUC 0.76), one idea per sentence (plain text scores 0.47), and sen
 - **Noise:** the per-parameter sd of Jev's score over four shuffled orderings is 0.002-0.016, mean 0.008. Hence the confirmation re-score
   and the steps in the objective.
 
-**`lab_gate.py` (13 sloppy -> plain pairs against 49 meaning-breaking variants: a dropped sentence, an invented claim, a changed number,
+**Meaning study (13 sloppy -> plain pairs against 49 meaning-breaking variants: a dropped sentence, an invented claim, a changed number,
 a flipped statement, an unrelated text; 762 Jev calls).** The question "Is `rewrite` a plainer wording of `original` that keeps all of its
 facts and adds none?" had AUC 0.97 and balanced accuracy 0.93-0.94 (cut 0.60-0.63). No other fidelity, omission, contradiction, fact-guard or
 per-sentence coverage question, and no combination, beat it. Invented, changed-number, flipped and unrelated variants all score 0.48 or
 lower, so the hard gate is 0.55. A dropped sentence is the hard case (AUC 0.89, best cut 0.73), so the *parameter* bar is 0.7.
 Lexical overlap and content-word recall are weak (AUC 0.68-0.69) and only used as a floor against unrelated text (15%).
 
-**Whole-run decisions (`bench.py`, Jev metrics on outcomes plus held-out Jev phrasings the battery does not use):**
+**Whole-run decisions (Jev metrics on outcomes plus held-out Jev phrasings the battery does not use):**
 - Making `faithful` a scored parameter with its own bar raised holdout faithfulness from 0.54 to 0.69-0.73 at the same slop reduction.
   Before, the winners were the shortest texts: deleting a sentence is the cheapest way to remove its slop.
 - Tolerance 1 instead of 0: passes went from 1/6 to 5/6 on the six hardest texts.
@@ -143,15 +126,3 @@ Honest limits:
   words. Formal register is kept (the writers are told to), but a "may" can still be reworded.
 - Slop-heavy sources lose their puffery claims ("elegance", "innovation"). That is the point, but it lowers the fidelity scores.
 - Two thirds of the tries on a short text are duplicates of an earlier one; they cost almost nothing.
-
-## Files
-
-`deslop.py` CLI and threads · `engine.py` Jev scorer, writers, gates, objective, the island loop, report · `spec.py` the computed rules,
-content gates, source analysis, normalisation · `units.py` splitting a long text · `battery.py` + `battery_deslop.json` parameters ·
-`make_battery.py` builds the battery from the screening · `tui.py` live UI · `state.py` shared run state ·
-`corpus.py` sloppy/plain pairs, held-out texts, corruptions · `labkit.py` statistics, Jev client, slop injectors ·
-`slop_candidates.py` + `lab_slop.py` phrasing screen, prefix and noise tests · `lab_gate.py` meaning-gate screen ·
-`bench.py` live benchmark · `tests/` offline tests (fakes for Jev and the writers).
-
-Re-run the evidence: `uv run python lab_slop.py` then `uv run python make_battery.py`; `uv run python lab_gate.py`;
-`uv run python bench.py`. Compare writer prompts with `bench.py --system-file`, writers with `--writers`.

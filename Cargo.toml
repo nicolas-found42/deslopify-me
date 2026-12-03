@@ -3,7 +3,7 @@ name = "deslopify-me"
 version = "0.1.0"
 edition = "2024"
 autobins = false
-include = ["/rust/**", "/src/policy/resources/*.json", "/Cargo.toml", "/Cargo.lock", "/README.md"]
+include = ["/rust/**", "/src/policy/resources/*.json", "/tests/**", "/Cargo.toml", "/Cargo.lock", "/README.md"]
 default-run = "deslop"
 description = "Edit formulaic prose while preserving its meaning"
 repository = "https://github.com/nicolas-found42/deslopify-me"
@@ -22,6 +22,7 @@ fancy-regex = "0.19"
 focaccia = "=2.0.0"
 sha2 = "0.10"
 libc = "0.2"
+libm = "0.2"
 num-rational = "0.4"
 num-traits = "0.2"
 csv = "1"

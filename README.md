@@ -22,57 +22,37 @@ Read [Calibration](docs/learn/calibration.md) to see how the project tests the f
 
 ## Install a command you can run anywhere
 
-Install Rust and Cargo, then run the following command from this checkout. Cargo builds six native executables. They embed the default policy, run in the directory where you launch them, and require no Python runtime.
+Install Rust and Cargo, then run the following command from this checkout. Cargo builds six native executables. They embed the default policy, run in the directory where you launch them, and need no separate runtime.
 
 ```sh
 cargo install --locked --path .
 deslop --help
 ```
 
-To run directly from this checkout, use `cargo run --locked --bin deslop -- --here`. The historical `uv run deslop.py` and related checkout script names also launch the Rust commands and retain the original checkout run directory. The Python source in `src/` supplies the reference for the differential tests. See the [Rust port verification note](docs/notes/rust-port.md) for measured coverage and outstanding differences.
+To start the terminal editor from this checkout, run `cargo run --locked --bin deslop -- --here`.
 
-| Checkout script | Installed command |
+| Command | Purpose |
 |---|---|
-| `deslop.py` | `deslop` |
-| `observe.py` | `deslop-observe` |
-| `bench.py` | `deslop-bench` |
-| `calibration.py` | `deslop-calibrate` |
-| `make_battery.py` | `deslop-make-battery` |
-| `corpus_floors.py` | `deslop-corpus-floors` |
+| `deslop` | Edit a file or standard input, open the terminal UI, or check an edit offline |
+| `deslop-observe` | Watch an active run or inspect a saved one |
+| `deslop-bench` | Benchmark writers on a corpus |
+| `deslop-calibrate` | Prepare evidence, plan a calibration study, and report results |
+| `deslop-make-battery` | Build the scoring battery and apply calibrated floors |
+| `deslop-corpus-floors` | Score an external corpus and derive proxy floors |
 
 ## Develop
 
 ```sh
-cargo test --locked
+cargo fmt --all -- --check
+cargo test --locked --all-features
 cargo build --locked --bins
-uv run --locked python tools/check_rust_parity.py target/debug
-uv run --locked ruff check .
-uv run --locked ruff format --check .
-uv run --locked ty check                         # evaluation, provider, path and install code
-uv run --locked python tools/check_install.py    # verify a fresh install outside the checkout
-uv run --locked pytest -q --cov                  # branch coverage report
-uv run --locked pytest -q                        # offline tests, with fake judges and writers
-uv run python docs/build.py check                # the docs checks: examples, coverage, cross-links, links, redirects
-uv run python docs/build.py build                # the site, into _site/
-uv run python docs/screenshots.py                # regenerate the TUI screenshots in docs/assets
 ```
 
-The docs site is built from `docs/` and deployed to GitHub Pages from `main` by `.github/workflows/pages.yml`. The docs checks run in CI with the tests. After adding or renaming a page or heading, run `uv run python docs/build.py urls --write`; a URL that leaves the site needs a line in `docs/redirects.txt`. [docs/notes/](docs/notes/README.md) keeps the design notes and history behind the current behaviour.
+The command entry points are in [rust/bin](rust/bin). The [editing engine](rust/engine.rs), [terminal UI](rust/ui.rs), and [providers](rust/providers.rs) share the [scoring policy](rust/battery.rs) and [preservation checks](rust/preservation.rs).
 
-With an approved API budget, `uv run --locked python tools/live/live_academic.py runs/academic-probe` runs the opt-in live probes on synthetic passages. They cost money and retain raw answers.
+The [documentation](docs/index.md) includes examples for the six commands. Build and check the documentation site locally with the following commands.
 
-## Code map
-
-| Location | Responsibility |
-|---|---|
-| [rust/](rust/) | Native commands, editor, terminal UI, policy, providers, run observer, benchmark and calibration |
-| [src/](src/) | Python reference implementation and versioned policy resources used in parity checks |
-| [src/ui/](src/ui/) | Textual setup, dashboard, help and run watcher |
-| [src/policy/](src/policy/) | Versioned battery and floors, evaluation, preservation and text units |
-| [src/benchmarks/](src/benchmarks/) | Benchmark CLI, corpus and shared lab helpers |
-| [src/calibration_tools/](src/calibration_tools/) | Calibration, policy generation and corpus-derived floors |
-| [tools/](tools/) | Source installation, installation checks, live probes and exploratory experiments |
-| [tests/](tests/) | Offline tests grouped by CLI, UI, runtime, policy, calibration and docs, with shared fakes and fixtures |
-| [data/provenance/](data/provenance/) | Dataset metadata for locally downloaded corpora |
-
-The five [reference projects](reference-projects/README.md) are independent research clones.
+```sh
+cargo run --locked --manifest-path docs/site/Cargo.toml -- check
+cargo run --locked --manifest-path docs/site/Cargo.toml -- build --out _site
+```

@@ -4,7 +4,7 @@ mod artifact_parity;
 mod live;
 
 mod report;
-pub(crate) use report::{file_failure, write_report};
+pub(crate) use report::write_report;
 mod search;
 #[cfg(test)]
 mod search_parity;
@@ -26,8 +26,8 @@ pub use live::LiveEngineApi;
 pub use state::{Candidate, RunState, Snapshot, WriterStats};
 
 pub use archive::closeness_lex;
+pub(crate) use archive::{Mt19937, opcodes};
 pub use archive::{Objective, RootDiff, objective, recheck_merge, root_diff};
-pub(crate) use archive::{PythonRandom, opcodes};
 pub use search::run;
 
 pub type Scores = IndexMap<String, f64>;

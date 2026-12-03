@@ -1,6 +1,6 @@
 use super::{
     Member, NATIVE_CLIENT, OPENROUTER, ProviderError, fixture_openrouter_base, http, numeric,
-    provider, python_str, truthy,
+    provider, truthy, value_text,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -336,7 +336,7 @@ impl ChatGenerator {
             let parsed: Option<Value> = serde_json::from_str(text).ok();
             let status_text = format!("Error code: {}", status.as_u16());
             let full_message = if let Some(payload) = &parsed {
-                format!("{status_text} - {}", python_str(payload))
+                format!("{status_text} - {}", value_text(payload))
             } else if text.is_empty() {
                 status_text
             } else {
@@ -349,7 +349,7 @@ impl ChatGenerator {
             let message = details
                 .and_then(|detail| detail.get("message"))
                 .filter(|message| truthy(message))
-                .map(python_str)
+                .map(value_text)
                 .unwrap_or_else(|| full_message.clone());
             let name = match status.as_u16() {
                 400 => "BadRequestError",
@@ -474,7 +474,7 @@ impl StreamResult {
                 _ => Value::Null,
             },
         };
-        let text = document.get("text").map(python_str).unwrap_or_default();
+        let text = document.get("text").map(value_text).unwrap_or_default();
         let text = text.trim().to_owned();
         if text.is_empty() {
             let message = self.finish_reason.as_ref().map_or_else(
@@ -514,7 +514,7 @@ impl StreamResult {
         };
         Ok(Reply {
             text,
-            change: document.get("change").map(python_str).unwrap_or_default(),
+            change: document.get("change").map(value_text).unwrap_or_default(),
             cost,
             timing: Timing {
                 ttft: self.first.unwrap_or(latency),
@@ -541,7 +541,7 @@ fn display_tokens(value: &Value) -> Result<Option<i64>, ProviderError> {
                 "ValueError",
                 format!(
                     "invalid literal for int() with base 10: {}",
-                    super::python_repr(text)
+                    super::quoted_text(text)
                 ),
             )
         })?),

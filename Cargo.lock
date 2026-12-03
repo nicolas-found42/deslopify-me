@@ -410,6 +410,7 @@ dependencies = [
  "httpdate",
  "indexmap",
  "libc",
+ "libm",
  "num-rational",
  "num-traits",
  "parquet",

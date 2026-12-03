@@ -128,7 +128,7 @@ Returns to Setup after the run. See [run records](../learn/run-records.md).
 
 ## Run watcher
 
-[`observe.py watch`](tools.md#observe.py-watch) lists the texts in a run or benchmark. Press **Up** or **Down** to choose one. The watcher keeps your selection while it updates the list.
+[`deslop-observe watch`](tools.md#deslop-observe-watch) lists the texts in a run or benchmark. Press **Up** or **Down** to choose one. The watcher keeps your selection while it updates the list.
 
 ### `q` {#watch-q}
 

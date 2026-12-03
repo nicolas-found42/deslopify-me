@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 pub mod evaluation;
 
 pub const DEFAULT_JUDGE: &str = "typesafe/jev-1.14-20261014";
-pub const PYTHON_SCORER_ORIGIN: &str = "typesafe_sdk";
+pub const LEGACY_SCORER_ORIGIN: &str = "typesafe_sdk";
 pub const NATIVE_SCORER_ORIGIN: &str = "typesafe_rust";
 pub const NATIVE_SCORER_VERSION: &str = concat!("native-rust/", env!("CARGO_PKG_VERSION"));
 pub const SCHEMA_VERSION: u32 = 3;
@@ -551,7 +551,7 @@ fn apply_proxy_floors(params: &mut [Param], bytes: &[u8]) -> Result<Option<Strin
     Ok(applied.then_some(origin))
 }
 
-/// Promote a legacy Python SDK report that carries the complete report evidence.
+/// Promote a legacy evaluator SDK report that carries the complete report evidence.
 pub fn promote(params: &[Param], report: &Value) -> Result<Vec<Param>, String> {
     promote_report(params, report, None)
 }
@@ -592,7 +592,7 @@ fn promote_report(
         .collect())
 }
 
-/// Validate an in-memory legacy Python SDK report.
+/// Validate an in-memory legacy evaluator SDK report.
 pub fn validate_report_for_promotion(report: &Value, params: &[Param]) -> Result<(), String> {
     validate_promotion(report, params, None)
 }
@@ -647,7 +647,7 @@ fn validate_promotion(
         return Err("complete mandatory-conjunction risk does not satisfy policy".into());
     }
     let scorer = production_scorer(&report["scorer"])?;
-    if scorer == ProductionScorer::PythonSdk
+    if scorer == ProductionScorer::LegacySdk
         && [
             "native_receipt_digest",
             "native_receipt_count",
@@ -699,7 +699,7 @@ pub(crate) fn is_sha256_digest(value: &Value) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProductionScorer {
-    PythonSdk,
+    LegacySdk,
     NativeRust,
 }
 
@@ -709,10 +709,10 @@ pub fn production_scorer(context: &Value) -> Result<ProductionScorer, String> {
     let origin = context["evidence_origin"].as_str();
     let version = context["sdk_version"].as_str();
     match (adapter, origin, version) {
-        (Some(PYTHON_SCORER_ORIGIN), Some(PYTHON_SCORER_ORIGIN), Some(version))
+        (Some(LEGACY_SCORER_ORIGIN), Some(LEGACY_SCORER_ORIGIN), Some(version))
             if version.as_bytes().first().is_some_and(u8::is_ascii_digit) =>
         {
-            Ok(ProductionScorer::PythonSdk)
+            Ok(ProductionScorer::LegacySdk)
         }
         (Some(NATIVE_SCORER_ORIGIN), Some(NATIVE_SCORER_ORIGIN), Some(NATIVE_SCORER_VERSION)) => {
             Ok(ProductionScorer::NativeRust)
@@ -831,11 +831,11 @@ fn within_risk(metrics: &Value, policy: &Value) -> bool {
 }
 
 fn repr_strings(strings: Vec<&str>) -> String {
-    let items: Vec<_> = strings.into_iter().map(python_repr).collect();
+    let items: Vec<_> = strings.into_iter().map(quote_diagnostic).collect();
     format!("[{}]", items.join(", "))
 }
 
-fn python_repr(value: &str) -> String {
+fn quote_diagnostic(value: &str) -> String {
     let quote = if value.contains('\'') && !value.contains('"') {
         '"'
     } else {
@@ -954,7 +954,7 @@ pub fn make_main(args: &[String], workspace: &Path) -> i32 {
     match execute_make(&options, workspace) {
         Ok(()) => 0,
         Err(error) => {
-            crate::arguments::print_stderr(format_args!("make_battery.py: {error}"));
+            crate::arguments::print_stderr(format_args!("deslop-make-battery: {error}"));
             1
         }
     }
@@ -1024,15 +1024,15 @@ mod tests {
 
     #[test]
     fn production_contexts_accept_legacy_and_native_and_reject_mixed_or_fixture_identities() {
-        let legacy = scoring_context(PYTHON_SCORER_ORIGIN, "0.7.2");
+        let legacy = scoring_context(LEGACY_SCORER_ORIGIN, "0.7.2");
         let native = scoring_context(NATIVE_SCORER_ORIGIN, NATIVE_SCORER_VERSION);
-        assert_eq!(production_scorer(&legacy), Ok(ProductionScorer::PythonSdk));
+        assert_eq!(production_scorer(&legacy), Ok(ProductionScorer::LegacySdk));
         assert_eq!(production_scorer(&native), Ok(ProductionScorer::NativeRust));
         for (field, value) in [
             ("sdk_version", "native-rust/99.0.0"),
             ("sdk_version", "0.7.2"),
-            ("evaluator_adapter", PYTHON_SCORER_ORIGIN),
-            ("evidence_origin", PYTHON_SCORER_ORIGIN),
+            ("evaluator_adapter", LEGACY_SCORER_ORIGIN),
+            ("evidence_origin", LEGACY_SCORER_ORIGIN),
             ("evidence_origin", "typesafe_rust_fixture"),
             ("evidence_origin", "injected"),
         ] {
@@ -1046,7 +1046,7 @@ mod tests {
             "offline-injected-scorer",
             "test-fixture",
         ] {
-            let invalid_legacy = scoring_context(PYTHON_SCORER_ORIGIN, version);
+            let invalid_legacy = scoring_context(LEGACY_SCORER_ORIGIN, version);
             assert!(production_scorer(&invalid_legacy).is_err());
         }
     }
@@ -1079,14 +1079,14 @@ mod tests {
             changed[field] = value;
             assert!(validate_receipt_scorer(&changed, &native).is_err());
         }
-        let legacy = scoring_context(PYTHON_SCORER_ORIGIN, "0.7.2");
+        let legacy = scoring_context(LEGACY_SCORER_ORIGIN, "0.7.2");
         let legacy_receipt = json!({
-            "evaluator_adapter": PYTHON_SCORER_ORIGIN,
-            "evidence_origin": PYTHON_SCORER_ORIGIN,
+            "evaluator_adapter": LEGACY_SCORER_ORIGIN,
+            "evidence_origin": LEGACY_SCORER_ORIGIN,
         });
         assert_eq!(
             validate_receipt_scorer(&legacy_receipt, &legacy),
-            Ok(ProductionScorer::PythonSdk),
+            Ok(ProductionScorer::LegacySdk),
         );
         let mut mixed_receipt = legacy_receipt;
         mixed_receipt["evaluator_endpoint"] = crate::providers::PRODUCTION_JEV_ENDPOINT.into();
@@ -1096,7 +1096,7 @@ mod tests {
     #[test]
     fn promotion_preserves_legacy_context_and_requires_bound_native_evidence() {
         let params = bundled();
-        let legacy = synthetic_promotion_report(PYTHON_SCORER_ORIGIN, "0.7.2");
+        let legacy = synthetic_promotion_report(LEGACY_SCORER_ORIGIN, "0.7.2");
         let promoted = promote(params, &legacy).unwrap();
         for parameter in promoted {
             assert_eq!(parameter.floor(), 0.83);
@@ -1106,7 +1106,7 @@ mod tests {
 
         let native = synthetic_promotion_report(NATIVE_SCORER_ORIGIN, NATIVE_SCORER_VERSION);
         let mut mixed_report = native.clone();
-        mixed_report["scorer"] = scoring_context(PYTHON_SCORER_ORIGIN, "0.7.2");
+        mixed_report["scorer"] = scoring_context(LEGACY_SCORER_ORIGIN, "0.7.2");
         seal_report(&mut mixed_report);
         assert!(
             promote(params, &mixed_report)

@@ -1,7 +1,3 @@
-.venv/
-__pycache__/
-.pytest_cache/
-*.pyc
 runs/
 lab/
 /bench/
@@ -17,12 +13,8 @@ output/
 # Downloaded evaluation corpora (licences and provenance in docs/notes/evaluation-data.md)
 data/external/
 
-# The docs site build (docs/site.py build)
+# The docs site build (generated static pages)
 _site/
 
-.ruff_cache/
-.coverage
-.coverage.*
-
 # Cargo build products
-/target/
+target/

@@ -39,8 +39,8 @@
     {
       "id": "readme-intro",
       "genre": "documentation",
-      "sloppy": "Welcome to FastQueue! This powerful library provides a seamless way to manage background jobs in Python. It offers a robust set of features, including retries, scheduling, and priority queues. Getting started is incredibly easy—simply run `pip install fastqueue` and you're ready to go. Whether you're building a small side project or a large-scale application, FastQueue has got you covered.",
-      "clean": "FastQueue is a Python library for managing background jobs. It supports retries, scheduling and priority queues. Install it with `pip install fastqueue`. It works for small side projects and large applications."
+      "sloppy": "Welcome to FastQueue! This powerful library provides a seamless way to manage background jobs in Rust. It offers a robust set of features, including retries, scheduling, and priority queues. Getting started is incredibly easy—simply run `cargo add fastqueue` and you're ready to go. Whether you're building a small side project or a large-scale application, FastQueue has got you covered.",
+      "clean": "FastQueue is a Rust library for managing background jobs. It supports retries, scheduling and priority queues. Add it with `cargo add fastqueue`. It works for small side projects and large applications."
     },
     {
       "id": "partnership-news",
@@ -51,8 +51,8 @@
     {
       "id": "coding-advice",
       "genre": "assistant reply",
-      "sloppy": "Absolutely! Here's the thing: learning to code can feel overwhelming at first, but it's important to remember that every expert was once a beginner. I'd recommend starting with Python, as it's widely regarded as beginner-friendly. Then, you might want to consider building small projects to reinforce your learning. Remember, consistency is key! You've got this!",
-      "clean": "Learning to code feels overwhelming at first, but every expert started as a beginner. Start with Python, which is considered friendly to beginners. Then build small projects to practice. Keep at it consistently."
+      "sloppy": "Absolutely! Here's the thing: learning to code can feel overwhelming at first, but it's important to remember that every expert was once a beginner. I'd recommend starting with a language that has good introductory tutorials. Then, you might want to consider building small projects to reinforce your learning. Remember, consistency is key! You've got this!",
+      "clean": "Learning to code feels overwhelming at first, but every expert started as a beginner. Pick a language with good introductory tutorials. Build small projects to practice. Keep at it consistently."
     },
     {
       "id": "meeting-notes",

@@ -30,7 +30,7 @@ pub fn objective(scores: &Scores, floors: &Scores, distance: f64) -> Objective {
 }
 
 pub(crate) fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    // Python's sum uses compensated addition for floating-point inputs.
+    // Compensated addition retains small score contributions in report means.
     let (mut sum, mut compensation) = (0.0_f64, 0.0_f64);
     for value in values {
         let next = sum + value;
@@ -279,12 +279,12 @@ pub fn root_diff(root: &str, text: &str, max_items: usize) -> RootDiff {
     }
 }
 
-pub(crate) struct PythonRandom {
+pub(crate) struct Mt19937 {
     mt: [u32; 624],
     next: usize,
 }
 
-impl PythonRandom {
+impl Mt19937 {
     pub fn new(seed: u64) -> Self {
         let words = [seed as u32, (seed >> 32) as u32];
         let key = &words[..if words[1] == 0 { 1 } else { 2 }];
@@ -292,10 +292,7 @@ impl PythonRandom {
     }
 
     pub(crate) fn from_words(key: &[u32]) -> Self {
-        assert!(
-            !key.is_empty(),
-            "CPython integer seeds contain at least one word"
-        );
+        assert!(!key.is_empty(), "seed must contain at least one word");
         let mut mt = [0_u32; 624];
         mt[0] = 19_650_218;
         for i in 1..624 {

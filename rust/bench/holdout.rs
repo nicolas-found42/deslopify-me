@@ -9,7 +9,7 @@ use crate::battery::Param;
 use crate::battery::evaluation::{self, AnswerOptions};
 use crate::providers::{DEFAULT_JUDGE, JevClient, noul, score};
 
-use super::{python_sum, row::rounded};
+use super::{compensated_sum, row::rounded};
 
 const CANDIDATES: &str = include_str!("candidates.json");
 const FIDELITY: [&str; 2] = [
@@ -181,7 +181,7 @@ impl Lab {
             parts[idx] = part;
         }
         let count = parts.iter().map(Vec::len).sum::<usize>();
-        let sum = python_sum(parts.iter().flatten().copied());
+        let sum = compensated_sum(parts.iter().flatten().copied());
         Ok(rounded(sum / count as f64, 3))
     }
 
@@ -203,7 +203,7 @@ impl Lab {
         let state = json!({"original": original, "rewrite": rewrite});
         let fidelity = self.ask(&state, &fidelity_questions()).await?;
         let faith = rounded(
-            python_sum(fidelity.iter().copied()) / fidelity.len() as f64,
+            compensated_sum(fidelity.iter().copied()) / fidelity.len() as f64,
             3,
         );
         Ok(json!({"holdout_slop_in":before, "holdout_slop_out":after, "holdout_faith":faith}))
