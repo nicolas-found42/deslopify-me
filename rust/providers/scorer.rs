@@ -67,6 +67,26 @@ enum Framing {
     Clean,
 }
 
+impl Framing {
+    fn answer_options(self, param: &battery::Param) -> AnswerOptions<'_> {
+        AnswerOptions {
+            kind: &param.kind,
+            levels: &param.levels,
+            acceptable_levels: &param.acceptable_levels,
+            rubric_version: &param.rubric_version,
+            calibration_status: &param.calibration_status,
+            invert: self == Self::Defect
+                && matches!(param.kind.as_str(), "jev" | "hybrid")
+                && !positive(&param.id),
+            ..Default::default()
+        }
+    }
+}
+
+pub(crate) fn production_answer_options(param: &battery::Param) -> AnswerOptions<'_> {
+    Framing::Defect.answer_options(param)
+}
+
 /// The manifest follows definition order. Dispatch groups questions by the text they evaluate.
 pub(crate) struct TypedAudit {
     expected: Vec<String>,
@@ -203,9 +223,8 @@ impl JevScorer {
         }
 
         let decided = by_id.get("heading_style").filter(|_| {
-            !request.original.is_empty()
-                && battery::CODE_DECIDABLE.contains(&"heading_style")
-                && headings(request.text) == headings(request.original)
+            battery::CODE_DECIDABLE.contains(&"heading_style")
+                && preservation::headings_unchanged(request.original, request.text)
         });
         let mut groups: BTreeMap<(bool, bool, bool), Map<String, Value>> = BTreeMap::new();
         for (key, question) in questions {
@@ -260,25 +279,13 @@ impl JevScorer {
                     pid,
                     answer,
                     AnswerOptions {
-                        kind: if occurrence.is_some() {
-                            "hybrid"
-                        } else {
-                            &p.kind
-                        },
-                        levels: &p.levels,
-                        acceptable_levels: &p.acceptable_levels,
                         candidate: request.text,
                         original: request.original,
                         context: &state,
                         stage: request.stage,
                         model: &response.model,
                         request_id: &response.id,
-                        rubric_version: &p.rubric_version,
-                        calibration_status: &p.calibration_status,
-                        evidence: &[],
-                        invert: self.framing == Framing::Defect
-                            && matches!(p.kind.as_str(), "jev" | "hybrid")
-                            && !positive(pid),
+                        ..self.framing.answer_options(p)
                     },
                 )
                 .map_err(evaluation_error)?;
@@ -767,14 +774,6 @@ fn capped_findings(findings: Vec<Value>) -> Vec<Value> {
             *count += 1;
             *count <= OCCURRENCE_CAP
         })
-        .collect()
-}
-
-fn headings(text: &str) -> Vec<&str> {
-    preservation::protected_spans(text)
-        .into_iter()
-        .filter(|span| span.kind == "heading")
-        .map(|span| span.text.trim())
         .collect()
 }
 

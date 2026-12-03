@@ -1,7 +1,5 @@
 //! Watch event logs as they are appended. The report and watcher use the same summaries.
 mod terminal;
-#[cfg(test)]
-mod tests;
 
 use std::io;
 use std::path::Path;
@@ -19,8 +17,9 @@ use super::report::{
     add_verdict_reasons, bold, fmt_seconds, heading, parameter_label, recorded_outcome, text,
     verdict_text,
 };
-use super::summary::WRITER_ERRORS;
-use super::{array, display, folder_name, folders, items, load, num, string, summarize, truth};
+use super::{
+    array, display, folder_name, folders, items, num, read_events, string, summarize, truth,
+};
 use terminal::Terminal;
 
 static ROUND: LazyLock<Regex> =
@@ -171,15 +170,10 @@ struct TextRun {
 
 impl TextRun {
     fn status(&self) -> (&'static str, Style) {
-        let status = string(&self.summary["outcome"]);
         match self.live.phase {
             Phase::Queued => ("Waiting to start", Style::White),
-            Phase::Done if self.live.status == "error" || status.starts_with("ERROR") => {
-                ("Run error", Style::BrightRed)
-            }
-            Phase::Done if self.live.status == "stopped" || status.starts_with("STOPPED") => {
-                ("Stopped", Style::BrightYellow)
-            }
+            Phase::Done if self.live.status == "error" => ("Run error", Style::BrightRed),
+            Phase::Done if self.live.status == "stopped" => ("Stopped", Style::BrightYellow),
             Phase::Done => match recorded_outcome(&self.summary) {
                 Some("PASS") => ("Passed final validation", Style::BrightGreen),
                 Some("FAIL") => ("Failed final validation", Style::BrightRed),
@@ -340,14 +334,6 @@ impl TextRun {
         if !rounds.is_empty() {
             heading(&mut rows, "Parameter results by round");
             for entry in &rounds[rounds.len().saturating_sub(14)..] {
-                let outcomes = &entry["outcomes"];
-                let through = items(outcomes)
-                    .filter(|(key, _)| {
-                        !WRITER_ERRORS.contains(&key.as_str())
-                            && !matches!(key.as_str(), "skipped" | "cancelled" | "unknown")
-                    })
-                    .map(|(_, value)| num(value))
-                    .sum::<f64>();
                 let counts = if entry["n_fail"].is_null() {
                     "scores unavailable".to_owned()
                 } else {
@@ -358,8 +344,8 @@ impl TextRun {
                 } else {
                     ""
                 };
-                let stopped = if through == 0.0 && truth(outcomes) {
-                    " · all tries stopped before the checks"
+                let stopped = if entry["writers_unreachable"] == true {
+                    " · no writer call got through"
                 } else {
                     ""
                 };
@@ -422,8 +408,8 @@ impl<'a> Watcher<'a> {
         let selected = self.selected.map(|index| self.data[index].name.clone());
         let mut data = Vec::new();
         for folder in runs {
-            let events = load(&folder)?;
             let finished = folder.join("report.md").is_file();
+            let events = read_events(&folder, !finished)?;
             let summary = if events.is_empty() {
                 Value::Null
             } else {
@@ -634,4 +620,78 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn watcher_waits_for_a_partial_record_and_rejects_complete_invalid_rows() {
+        let scratch = crate::test_support::Scratch::new("watch");
+        let path = scratch.0.join("events.jsonl");
+        let header = json!({"kind": "run_start", "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
+            "t": 0, "ts": 100});
+        let mut stream = format!("{header}\n{{\"kind\":\"log\",\"msg\":\"").into_bytes();
+        stream.push(0xc3);
+        fs::write(&path, &stream).unwrap();
+        assert_eq!(read_events(&scratch.0, true).unwrap(), [header]);
+        assert!(read_events(&path, false).is_err());
+
+        stream.extend_from_slice(b"\xa9\",\"t\":1,\"ts\":101}\n");
+        fs::write(&path, &stream).unwrap();
+        let events = read_events(&scratch.0, true).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["msg"], "é");
+
+        stream.extend_from_slice(b"{\n");
+        fs::write(&path, &stream).unwrap();
+        assert!(read_events(&scratch.0, true).is_err());
+
+        fs::write(&path, r#"{"kind":"run_start","t":0,"ts":100}"#).unwrap();
+        let error = read_events(&scratch.0, true).unwrap_err();
+        assert!(error.to_string().contains("schema_version"));
+    }
+
+    #[test]
+    fn report_and_watcher_render_an_active_run() {
+        let events = [
+            json!({"kind": "run_start", "t": 0}),
+            json!({"kind": "writers_throttled", "iteration": 1, "wait": 3, "t": 4}),
+            json!({"kind": "try", "outcome": "scored", "t": 8, "ts": 7,
+               "stages": {"queue": 0.5, "writer": 1, "score": 5}}),
+        ];
+        let run = TextRun {
+            name: "sample".to_owned(),
+            summary: summarize(&events, false),
+            live: Live::read(&events, 10.0, false),
+        };
+        let report = super::super::render(&run.name, &run.summary, 100);
+        let details = run.detail();
+        let watcher = details
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let header = "Time spent across all tries\nTries can run at the same time.";
+        let queue = "Wait for a free slot (queue) · 0.5s";
+        let writer = "Write the edit (writer) · 1.0s";
+        let score = "Score parameters (score) · 5.0s";
+        assert!(report.contains(&format!("{header}\n{queue}\n{writer}\n{score}")));
+        assert!(watcher.contains(&format!("{header}\n{score}\n{writer}")));
+        assert!(!watcher.contains(queue));
+        assert!(report.contains("Time since start 8.0s"));
+        assert!(watcher.contains("Time since start 11s"));
+        for view in [&report, &watcher] {
+            assert!(view.contains("Where tries ended\nParameters scored (scored) · 1"));
+            assert!(
+                view.contains(
+                    "rounds mostly throttled (not counted toward patience): [1], waited 3s"
+                )
+            );
+            assert!(!view.contains("Recorded cost"));
+            assert!(!view.contains("still running"));
+        }
+    }
 }

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value, json};
 
 use super::{canonical_digest, quote_diagnostic, repr_strings, text_hash};
+use crate::math::compensated_sum;
 
 pub const SCHEMA_VERSION: &str = "deslop-evaluation-v2";
 const SCORE_ROUNDING_UNIT: f64 = 0.005;
@@ -211,7 +212,7 @@ fn normalize_score(
     {
         return err("Score distribution/legend does not cover exactly the declared levels");
     }
-    let total = accurate_sum(probabilities.values().map(as_probability));
+    let total = compensated_sum(probabilities.values().map(as_probability));
     let sum_tolerance = size as f64 * SCORE_ROUNDING_UNIT + 1e-9;
     if total <= 0.0 || (total - 1.0).abs() > sum_tolerance {
         return err("Score probability sum exceeds the documented serialization-rounding bound");
@@ -230,7 +231,7 @@ fn normalize_score(
         return err("invalid expected rubric level");
     };
     let expectation_tolerance = ((0..size).sum::<usize>() + 1) as f64 * SCORE_ROUNDING_UNIT + 1e-9;
-    let distribution_expectation = accurate_sum(
+    let distribution_expectation = compensated_sum(
         probabilities
             .iter()
             .map(|(key, p)| key.parse::<f64>().expect("valid level index") * as_probability(p)),
@@ -239,7 +240,7 @@ fn normalize_score(
         return err("expected level disagrees with its probability distribution");
     }
     let confidence = probability(&raw["confidence"], &format!("{pid}.confidence"))?;
-    let accepted_mass = accurate_sum(
+    let accepted_mass = compensated_sum(
         acceptable_levels
             .iter()
             .map(|i| as_probability(&probabilities[&keys[*i]])),
@@ -264,22 +265,6 @@ fn normalize_score(
 
 fn as_probability(value: &Value) -> f64 {
     value.as_f64().expect("validated score probability")
-}
-
-fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    // Use compensated summation to keep floating-point scores stable.
-    let (sum, error) = values
-        .into_iter()
-        .fold((0.0_f64, 0.0), |(sum, error), value| {
-            let next = sum + value;
-            let rounding = if sum.abs() >= value.abs() {
-                (sum - next) + value
-            } else {
-                (value - next) + sum
-            };
-            (next, error + rounding)
-        });
-    sum + error
 }
 
 #[derive(Default)]

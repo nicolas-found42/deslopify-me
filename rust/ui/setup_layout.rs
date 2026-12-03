@@ -1,14 +1,10 @@
 //! Setup widget geometry and default theme colors.
 
 use super::{Control, Fragment, Rows};
-use crate::ui::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, SURFACE, Style, width};
+use crate::ui::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, SURFACE, Style, rgb, width};
 use crossterm::style::Color;
 use fancy_regex::Regex;
 use std::{ops::Range, sync::LazyLock};
-
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::Rgb { r, g, b }
-}
 
 pub(super) const DEFAULT_FG: Color = Color::Reset;
 pub(super) const CANVAS: Style = Style::new(DEFAULT_FG, BACKGROUND);

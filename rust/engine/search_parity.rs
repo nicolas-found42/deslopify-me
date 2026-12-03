@@ -32,21 +32,7 @@ const FIRST_FIXED: &str =
 const SECOND_FIXED: &str = "Moreover, we leverage tools. We use data. The sample has 40 people.\n";
 const FLAT_COST: f64 = 0.125;
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("deslop-search-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_support::Scratch;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
@@ -537,7 +523,7 @@ async fn search_matches_recorded_rounds_chains_and_limits() {
         Case::LostClause,
         Case::Manifest,
     ] {
-        let path = Scratch::new();
+        let path = Scratch::new("search");
         let source = case.source();
         let config = case.config();
         let adapters = FixtureAdapters::new(case, &source, &config, path.0.clone());
@@ -570,12 +556,10 @@ async fn search_matches_recorded_rounds_chains_and_limits() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-#[tokio::test]
-async fn report_write_failure_has_the_errno_subclass_and_path() {
-    let scratch = Scratch::new();
+async fn directory_in_place_of_file(scratch: &Scratch, name: &str) -> FixtureAdapters {
     let config = Case::Budget.config();
-    let report = scratch.0.join("report.md");
-    fs::create_dir(&report).unwrap();
+    let path = scratch.0.join(name);
+    fs::create_dir(&path).unwrap();
     let adapters = FixtureAdapters::new(Case::Budget, SOURCE, &config, scratch.0.clone());
     let failure = run(&config, &adapters.state, &adapters, SOURCE)
         .await
@@ -585,9 +569,16 @@ async fn report_write_failure_has_the_errno_subclass_and_path() {
         failure.message,
         format!(
             "[Errno 21] Is a directory: {}",
-            crate::cli::repr(report.to_str().unwrap())
+            crate::cli::repr(path.to_str().unwrap())
         )
     );
+    adapters
+}
+
+#[tokio::test]
+async fn report_write_failure_has_the_errno_subclass_and_path() {
+    let scratch = Scratch::new("search");
+    directory_in_place_of_file(&scratch, "report.md").await;
     assert_eq!(
         fs::read(scratch.0.join("best.txt")).unwrap(),
         SOURCE.as_bytes()
@@ -597,22 +588,8 @@ async fn report_write_failure_has_the_errno_subclass_and_path() {
 
 #[tokio::test]
 async fn unavailable_event_file_reports_the_error_before_a_provider_call() {
-    let scratch = Scratch::new();
-    let config = Case::Budget.config();
-    let events = scratch.0.join("events.jsonl");
-    fs::create_dir(&events).unwrap();
-    let adapters = FixtureAdapters::new(Case::Budget, SOURCE, &config, scratch.0.clone());
-    let failure = run(&config, &adapters.state, &adapters, SOURCE)
-        .await
-        .unwrap_err();
-    assert_eq!(failure.kind, "IsADirectoryError");
-    assert_eq!(
-        failure.message,
-        format!(
-            "[Errno 21] Is a directory: {}",
-            crate::cli::repr(events.to_str().unwrap())
-        )
-    );
+    let scratch = Scratch::new("search");
+    let adapters = directory_in_place_of_file(&scratch, "events.jsonl").await;
     assert_eq!(adapters.state.snapshot().calls_jev, 0);
     assert!(adapters.prompts.lock().unwrap().is_empty());
 }

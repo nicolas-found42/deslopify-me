@@ -5,6 +5,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::{array, display, items, num, repr, selected, string, truth};
+use crate::math::{compensated_sum, round};
 
 pub(super) const WRITER_ERRORS: &[&str] = &["writer_transient", "writer_fatal", "writer_other"];
 const NOT_CALL: &[&str] = &["skipped", "cancelled", "unknown"];
@@ -41,88 +42,7 @@ pub(super) const STAGES: &[(&str, &str)] = &[
     ("after", "Finish the try"),
 ];
 
-static LOG_TRY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*try (\d+) (\S+)(?: part \d+)? (.*)$").unwrap());
-static LOG_ROUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^round (\d+)").unwrap());
-static LOG_SCORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\]: \d+ failing").unwrap());
-static LOG_AUDIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\w+): (?:not preserved|uncertain; review required) \(([\d.]+)\)").unwrap()
-});
-static BLOCKED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^no writer call got through in round (\d+)").unwrap());
 static AUDIT_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"_\d+$").unwrap());
-
-fn tries_from_logs(events: &[Value]) -> Vec<Value> {
-    let mut tries = Vec::new();
-    let mut iteration = Value::from(0);
-    for event in events {
-        if event["kind"] == "round" {
-            if let Some(value) = event.get("iteration") {
-                iteration = value.clone();
-            }
-            continue;
-        }
-        if event["kind"] != "log" {
-            continue;
-        }
-        let message = string(&event["msg"]);
-        if let Some(round) = LOG_ROUND.captures(message) {
-            iteration = json!(round[1].parse::<i64>().unwrap_or_default());
-        }
-        let Some(found) = LOG_TRY.captures(message) else {
-            continue;
-        };
-        let rest = &found[3];
-        let (outcome, error) = if rest.contains("will retry in the next round") {
-            (
-                "writer_transient",
-                Some(json!({"error": rest.split(',').next().unwrap_or_default().trim()})),
-            )
-        } else if let Some(message) = rest.strip_prefix("error:") {
-            let message = message.trim();
-            (
-                "writer_other",
-                Some(
-                    json!({"error": message.split(':').next().unwrap_or_default(), "message": message}),
-                ),
-            )
-        } else if rest.contains("content gates") {
-            ("gates", None)
-        } else if rest.contains("needs semantic review") {
-            ("semantic", None)
-        } else if rest.contains("rejected:") {
-            ("faithful", None)
-        } else if LOG_SCORE.is_match(rest) {
-            ("scored", None)
-        } else {
-            continue;
-        };
-        let mut attempt = json!({
-            "iteration": iteration,
-            "k": found[1].parse::<i64>().unwrap_or_default() - 1,
-            "model": &found[2],
-            "outcome": outcome,
-            "t": event["t"],
-            "from_log": true,
-        });
-        if let Some(error) = error {
-            attempt["writer_error"] = error;
-        }
-        if outcome == "semantic" {
-            attempt["audit_failed"] = Value::Object(
-                LOG_AUDIT
-                    .captures_iter(rest)
-                    .filter_map(|capture| {
-                        let score = capture[2].parse::<f64>().ok()?;
-                        Some((capture[1].to_owned(), json!(score)))
-                    })
-                    .collect(),
-            );
-        }
-        tries.push(attempt);
-    }
-    tries
-}
 
 #[derive(Default)]
 struct Counts(Map<String, Value>);
@@ -167,26 +87,6 @@ fn percentile(values: &[&Value], quantile: f64) -> Value {
     } else {
         result.clone()
     }
-}
-
-// Fixed decimal formatting rounds the binary float directly, with ties to even.
-fn round(value: f64, digits: usize) -> f64 {
-    format!("{value:.digits$}").parse().unwrap_or(value)
-}
-
-// Compensated summation retains precision for totals across runs.
-fn sum(values: impl Iterator<Item = f64>) -> f64 {
-    let (mut high, mut low) = (0.0_f64, 0.0_f64);
-    for value in values {
-        let total = high + value;
-        low += if high.abs() >= value.abs() {
-            (high - total) + value
-        } else {
-            (value - total) + high
-        };
-        high = total;
-    }
-    high + low
 }
 
 fn writer_stats(tries: &[&Value]) -> Value {
@@ -243,7 +143,8 @@ fn writer_stats(tries: &[&Value]) -> Value {
         None
     } else {
         Some(
-            (sum(timed.iter().map(|writer| num(&writer["tokens"]))) / timed.len() as f64)
+            (compensated_sum(timed.iter().map(|writer| num(&writer["tokens"])))
+                / timed.len() as f64)
                 .round_ties_even() as i64,
         )
     };
@@ -345,7 +246,7 @@ fn parameter_stats(
 }
 
 struct Validity<'a> {
-    from_log: bool,
+    writer_unavailable: bool,
     needed_work: bool,
     writer_calls: usize,
     writer_ok: usize,
@@ -355,75 +256,42 @@ struct Validity<'a> {
 
 fn assess(
     events: &[Value],
-    rounds: &[&Value],
-    logs: &[&str],
+    blocked: &BTreeSet<u64>,
     validity: Validity<'_>,
 ) -> (&'static str, Vec<String>) {
     let Validity {
-        from_log,
+        writer_unavailable,
         needed_work,
         writer_calls,
         writer_ok,
         outcome,
         running,
     } = validity;
-    let blocked = if from_log {
-        logs.iter()
-            .filter_map(|message| BLOCKED.captures(message))
-            .filter_map(|found| found[1].parse::<i64>().ok().map(Value::from))
-            .collect::<Vec<_>>()
-    } else {
-        rounds
-            .iter()
-            .filter(|entry| {
-                num(&entry["iteration"]) > 0.0
-                    && truth(&entry["tries"])
-                    && sum(items(&entry["outcomes"])
-                        .filter(|(outcome, _)| {
-                            !WRITER_ERRORS.contains(&outcome.as_str())
-                                && !matches!(outcome.as_str(), "skipped" | "cancelled")
-                        })
-                        .map(|(_, count)| num(count)))
-                        == 0.0
-            })
-            .map(|entry| entry["iteration"].clone())
-            .collect()
-    };
-    let skipped: Vec<_> = events
+    let tripped: Vec<_> = events
         .iter()
         .filter(|event| event["kind"] == "writer_skipped")
+        .map(|event| {
+            format!(
+                "{} skipped for the rest of the run ({}) after {}: {}",
+                display(&event["model"]),
+                display(&event["why"]),
+                display(&event["error"]["error"]),
+                string(&event["error"]["message"])
+                    .chars()
+                    .take(100)
+                    .collect::<String>(),
+            )
+            .trim_end()
+            .to_owned()
+        })
         .collect();
-    let tripped = if skipped.is_empty() {
-        logs.iter()
-            .filter(|msg| msg.contains("skipping it for the rest of the run"))
-            .map(|msg| msg.trim().to_owned())
-            .collect::<Vec<_>>()
-    } else {
-        skipped
-            .iter()
-            .map(|e| {
-                format!(
-                    "{} skipped for the rest of the run ({}) after {}: {}",
-                    display(&e["model"]),
-                    display(&e["why"]),
-                    display(&e["error"]["error"]),
-                    string(&e["error"]["message"])
-                        .chars()
-                        .take(100)
-                        .collect::<String>(),
-                )
-                .trim()
-                .to_owned()
-            })
-            .collect()
-    };
     let mut verdict = "valid";
     let mut reasons = Vec::new();
     if needed_work && writer_calls > 0 && writer_ok == 0 {
         verdict = "invalid";
         reasons.push(format!("no writer call succeeded ({writer_calls} attempted): the result does not measure the deslopper"));
     }
-    if outcome.contains("could not be reached") || outcome.contains("all writers were skipped") {
+    if writer_unavailable {
         verdict = "invalid";
         reasons.push(format!(
             "the run ended because the writers were unavailable: {}",
@@ -459,7 +327,7 @@ fn assess(
             .iter()
             .map(|e| e["iteration"].clone())
             .collect::<Vec<_>>();
-        let wait = sum(throttled.iter().map(|event| num(&event["wait"])));
+        let wait = compensated_sum(throttled.iter().map(|event| num(&event["wait"])));
         reasons.push(format!(
             "rounds mostly throttled (not counted toward patience): {}, waited {wait:.0}s",
             repr(&json!(iterations)),
@@ -486,25 +354,28 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
         .iter()
         .rfind(|event| event["kind"] == "run_end")
         .unwrap_or(&Value::Null);
-    let mut tries: Vec<_> = events
+    let tries: Vec<_> = events
         .iter()
         .filter(|event| event["kind"] == "try")
         .collect();
-    let legacy;
-    let from_log = tries.is_empty() && start.is_null();
-    if from_log {
-        legacy = tries_from_logs(events);
-        tries = legacy.iter().collect();
-    }
     let rounds: Vec<_> = events
         .iter()
         .filter(|event| event["kind"] == "round")
         .collect();
-    let logs: Vec<_> = events
+    let unreachable: BTreeMap<_, _> = events
         .iter()
-        .filter(|event| event["kind"] == "log")
-        .map(|event| string(&event["msg"]))
+        .filter(|event| event["kind"] == "writers_unreachable")
+        .filter_map(|event| Some((event["iteration"].as_u64()?, event)))
         .collect();
+    let blocked: BTreeSet<_> = unreachable.keys().copied().collect();
+    let mut rows: BTreeMap<_, _> = rounds
+        .iter()
+        .filter_map(|&event| Some((event["iteration"].as_u64()?, event)))
+        .collect();
+    for (&iteration, event) in &unreachable {
+        rows.entry(iteration).or_insert(event);
+    }
+    let round_count = rows.keys().filter(|&&iteration| iteration > 0).count();
     let first_t = events.first().map_or(&Value::Null, |event| &event["t"]);
     let last_t = events.last().map_or(&Value::Null, |event| &event["t"]);
     let elapsed = |time: &Value, digits| {
@@ -551,7 +422,7 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
                 json!(ints.into_iter().map(i128::from).sum::<i128>())
             } else {
                 json!(round(
-                    sum(values.into_iter().map(|value| value.map_or(0.0, num))),
+                    compensated_sum(values.into_iter().map(|value| value.map_or(0.0, num))),
                     1
                 ))
             };
@@ -567,25 +438,18 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
     let last = rounds.last().copied().unwrap_or(&Value::Null);
     let input_fails = failing(baseline);
     let best_fails = failing(last);
-    let outcome_text = if truth(&end["outcome"]) {
-        string(&end["outcome"])
-    } else {
-        logs.iter()
-            .rfind(|message| {
-                message.starts_with("STOPPED")
-                    || message.starts_with("PASS")
-                    || message.starts_with("FAIL")
-            })
-            .copied()
-            .unwrap_or_default()
-    };
+    let outcome_text = string(&end["outcome"]);
     let running = end.is_null() && !finished;
+    let writer_unavailable = !end.is_null()
+        && events.iter().any(|event| {
+            event["kind"] == "writers_exhausted"
+                || (event["kind"] == "writers_unreachable" && event["terminal"] == true)
+        });
     let (verdict, reasons) = assess(
         events,
-        &rounds,
-        &logs,
+        &blocked,
         Validity {
-            from_log,
+            writer_unavailable,
             needed_work: !input_fails.is_empty() || truth(&baseline["n_fail"]),
             writer_calls,
             writer_ok,
@@ -609,9 +473,9 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
     .into_iter()
     .filter_map(|key| start.get(key).map(|value| (key.to_owned(), value.clone())))
     .collect::<Map<String, Value>>();
-    let round_table: Vec<_> = rounds
-        .iter()
-        .map(|entry| {
+    let round_table: Vec<_> = rows
+        .into_iter()
+        .map(|(iteration, entry)| {
             let mut row = selected(
                 entry,
                 &[
@@ -624,7 +488,12 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
                     "valid",
                 ],
             );
-            row["t"] = elapsed(&entry["t"], 2);
+            if entry["kind"] == "round" {
+                row["t"] = elapsed(&entry["t"], 2);
+            }
+            if blocked.contains(&iteration) {
+                row["writers_unreachable"] = json!(true);
+            }
             row
         })
         .collect();
@@ -642,13 +511,12 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
     json!({
         "verdict": verdict,
         "reasons": reasons,
-        "from_log": from_log,
         "running": running,
         "outcome": outcome_text,
         "outcome_code": end["outcome_code"],
         "success": end["success"],
         "wall_s": elapsed(last_t, 1),
-        "rounds": rounds.iter().filter(|entry| num(&entry["iteration"]) > 0.0).count(),
+        "rounds": round_count,
         "cost_jev": end["cost_jev"],
         "cost_gen": end["cost_gen"],
         "config": config,

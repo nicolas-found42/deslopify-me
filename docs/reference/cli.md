@@ -50,6 +50,8 @@ Runs the [content gates](../learn/tries.md#the-content-gates) on the input again
 
 ## The app
 
+When you open Setup without an input file, explicit command-line options override saved settings, even when you pass a built-in default such as `--profile general`. Settings you omit keep their saved values.
+
 ### `--tui`
 
 ```sh
@@ -132,7 +134,7 @@ Comma-separated writers, each `provider:model`. Repeat a writer to give it more 
 deslop draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
 ```
 
-The dollars per million input and output tokens for a writer with no known price. `SPEC=free` counts it as free; `SPEC=skip` leaves its spend out of the budget. Repeatable. See [prices](../learn/writer-team.md#prices).
+Sets the dollars per million input and output tokens for a matching writer or fallback writer. A price override keeps the selected team unless you also pass `--writers`. `SPEC=free` counts the writer as free, and `SPEC=skip` leaves its spend out of the budget. Repeatable. See [prices](../learn/writer-team.md#prices).
 
 ### `--escalate`
 
@@ -140,7 +142,7 @@ The dollars per million input and output tokens for a writer with no known price
 deslop draft.md --escalate openrouter:deepseek/deepseek-v4-pro
 ```
 
-Sets an optional fallback writer using `provider:model`. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, open **Writer team** and use **Choose writer** under **Fallback writer**. See [how the app uses a fallback writer](../learn/search.md#escalation).
+Sets an optional fallback writer using `provider:model`. Pass `--escalate ''` to clear a saved fallback when opening Setup. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, open **Writer team** and use **Choose writer** under **Fallback writer**. See [how the app uses a fallback writer](../learn/search.md#escalation).
 
 ### `--temp`
 

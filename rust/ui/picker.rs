@@ -3,7 +3,9 @@
 use super::dialog::{Menu, render_reading};
 use super::edit::{Editor, input_start};
 use super::setup::commas;
-use super::terminal::{BACKGROUND, DamageRegion, Frame, LIGHT, SURFACE, Style, width as cells};
+use super::terminal::{
+    BACKGROUND, DamageRegion, Frame, LIGHT, SURFACE, Style, rgb, width as cells,
+};
 use crate::providers::{self, ModelInfo, PROVIDERS, ProviderError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::style::Color;
@@ -1282,9 +1284,6 @@ impl Picker {
     }
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::Rgb { r, g, b }
-}
 const ACCENT: Color = rgb(254, 166, 43);
 const ACTIVE: Color = rgb(1, 120, 212);
 const ACTIVE_TEXT: Color = rgb(221, 237, 249);

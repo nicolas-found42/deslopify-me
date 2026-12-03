@@ -284,6 +284,7 @@ reference/events/#diagnostic_error
 reference/events/#writers
 reference/events/#writer_skipped
 reference/events/#writers_unreachable
+reference/events/#writers_exhausted
 reference/events/#writers_throttled
 reference/providers/
 reference/providers/#providers-2

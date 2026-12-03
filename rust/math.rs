@@ -1,3 +1,5 @@
+//! Numerical routines shared by scoring, reporting and calibration.
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -7,7 +9,7 @@ unsafe extern "C" {
     fn pow(base: f64, exponent: f64) -> f64;
 }
 
-pub(super) fn power(base: f64, exponent: f64) -> f64 {
+pub(crate) fn power(base: f64, exponent: f64) -> f64 {
     // Use the platform's power operation for both fixed and variable exponents.
     unsafe { pow(base, exponent) }
 }
@@ -18,7 +20,7 @@ thread_local! {
     static NORMAL_CACHE: Cell<Option<(u64, f64)>> = const { Cell::new(None) };
 }
 
-pub(super) fn binomial_upper(errors: usize, count: usize, confidence: f64) -> f64 {
+pub(crate) fn binomial_upper(errors: usize, count: usize, confidence: f64) -> f64 {
     if count == 0 || errors == count {
         return 1.0;
     }
@@ -68,7 +70,7 @@ pub(super) fn binomial_upper(errors: usize, count: usize, confidence: f64) -> f6
     result
 }
 
-pub(super) fn compensated_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+fn sum_parts(values: impl IntoIterator<Item = f64>) -> (f64, f64) {
     // Neumaier summation retains the low-order bits lost at each addition.
     let (mut sum, mut correction) = (0.0_f64, 0.0);
     for value in values {
@@ -80,7 +82,26 @@ pub(super) fn compensated_sum(values: impl IntoIterator<Item = f64>) -> f64 {
         };
         sum = next;
     }
+    (sum, correction)
+}
+
+pub(crate) fn compensated_sum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (sum, correction) = sum_parts(values);
     sum + correction
+}
+
+/// Search and benchmark totals preserve an infinite sum when correction overflows.
+pub(crate) fn sum_with_finite_correction(values: impl IntoIterator<Item = f64>) -> f64 {
+    let (sum, correction) = sum_parts(values);
+    if correction != 0.0 && correction.is_finite() {
+        sum + correction
+    } else {
+        sum
+    }
+}
+
+pub(crate) fn round(value: f64, digits: usize) -> f64 {
+    format!("{value:.digits$}").parse().unwrap_or(value)
 }
 
 fn normal_critical_value(confidence: f64) -> f64 {
@@ -111,7 +132,7 @@ fn normal_critical_value(confidence: f64) -> f64 {
     z
 }
 
-pub(super) fn wilson_interval(successes: usize, count: usize, confidence: f64) -> [f64; 2] {
+pub(crate) fn wilson_interval(successes: usize, count: usize, confidence: f64) -> [f64; 2] {
     if count == 0 {
         return [0.0, 1.0];
     }
@@ -127,6 +148,18 @@ pub(super) fn wilson_interval(successes: usize, count: usize, confidence: f64) -
 #[cfg(test)]
 mod tests {
     use super::{binomial_upper, normal_critical_value, wilson_interval};
+
+    #[test]
+    fn sums_retain_their_nonfinite_behavior() {
+        let values = [1e16, 1.0, -1e16];
+        assert_eq!(super::sum_with_finite_correction(values), 1.0);
+        assert_eq!(super::compensated_sum(values), 1.0);
+        assert_eq!(
+            super::sum_with_finite_correction([f64::INFINITY]),
+            f64::INFINITY
+        );
+        assert!(super::compensated_sum([f64::INFINITY]).is_nan());
+    }
 
     #[test]
     fn normal_and_wilson_bounds_match_reference_values() {

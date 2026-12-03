@@ -11,7 +11,7 @@ mod jev;
 mod scorer;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use crate::battery::{
     DEFAULT_JUDGE, NATIVE_SCORER_ORIGIN as TRUSTED_JEV_ORIGIN,
@@ -25,7 +25,8 @@ pub use jev::{
 };
 pub use scorer::{JevScorer, ScoreRequest};
 pub(crate) use scorer::{
-    TypedAudit, production_occurrence_questions, production_questions, receipt_score_state_matches,
+    TypedAudit, production_answer_options, production_occurrence_questions, production_questions,
+    receipt_score_state_matches,
 };
 
 /// Synchronous setup and calibration commands own no ambient async runtime.
@@ -68,6 +69,53 @@ impl fmt::Display for ProviderError {
 
 impl std::error::Error for ProviderError {}
 
+pub(crate) const RATE_HEADERS: &[&str] = &[
+    "retry-after",
+    "retry-after-ms",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-reset-requests",
+    "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-tokens",
+    "x-ratelimit-reset-tokens",
+    "x-ratelimit-reset",
+];
+
+pub(crate) fn classify_error(kind: &str, status: Option<u16>, message: &str) -> &'static str {
+    let message = message.to_lowercase();
+    const FATAL_WORDS: [&str; 12] = [
+        "insufficient balance",
+        "insufficient_quota",
+        "no resource package",
+        "recharge",
+        "billing issue",
+        "billing_not_configured",
+        "subscription plan",
+        "invalid api key",
+        "incorrect api key",
+        "unauthorized",
+        "model_not_found",
+        "does not exist",
+    ];
+    if matches!(status, Some(401..=404)) || FATAL_WORDS.iter().any(|word| message.contains(word)) {
+        "fatal"
+    } else if matches!(
+        kind,
+        "RateLimitError"
+            | "APIConnectionError"
+            | "APITimeoutError"
+            | "InternalServerError"
+            | "ServiceUnavailableError"
+            | "ConnectError"
+            | "ReadTimeout"
+            | "TimeoutError"
+    ) {
+        "transient"
+    } else {
+        "other"
+    }
+}
+
 impl ProviderError {
     pub(super) fn new(name: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -78,44 +126,11 @@ impl ProviderError {
     }
 
     pub fn breaker_kind(&self) -> &'static str {
-        let message = self
-            .http_message
-            .as_deref()
-            .unwrap_or(&self.message)
-            .to_lowercase();
-        let fatal = [
-            "insufficient balance",
-            "insufficient_quota",
-            "no resource package",
-            "recharge",
-            "billing issue",
-            "billing_not_configured",
-            "subscription plan",
-            "invalid api key",
-            "incorrect api key",
-            "unauthorized",
-            "model_not_found",
-            "does not exist",
-        ];
-        if matches!(self.status_code, Some(401 | 402 | 403 | 404))
-            || fatal.iter().any(|phrase| message.contains(phrase))
-        {
-            "fatal"
-        } else if matches!(
+        classify_error(
             self.name,
-            "RateLimitError"
-                | "APIConnectionError"
-                | "APITimeoutError"
-                | "InternalServerError"
-                | "ServiceUnavailableError"
-                | "ConnectError"
-                | "ReadTimeout"
-                | "TimeoutError"
-        ) {
-            "transient"
-        } else {
-            "other"
-        }
+            self.status_code,
+            self.http_message.as_deref().unwrap_or(&self.message),
+        )
     }
 
     pub fn retry_after_seconds(&self) -> Option<f64> {
@@ -159,17 +174,6 @@ impl ProviderError {
         name: &'static str,
         message: impl Into<String>,
     ) -> Self {
-        const RATE_HEADERS: &[&str] = &[
-            "retry-after",
-            "retry-after-ms",
-            "x-ratelimit-limit-requests",
-            "x-ratelimit-remaining-requests",
-            "x-ratelimit-reset-requests",
-            "x-ratelimit-limit-tokens",
-            "x-ratelimit-remaining-tokens",
-            "x-ratelimit-reset-tokens",
-            "x-ratelimit-reset",
-        ];
         let rate_headers = RATE_HEADERS
             .iter()
             .filter_map(|&header| {

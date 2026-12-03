@@ -60,21 +60,10 @@ fn provider_request(request: ScoreRequest<'_>) -> ProviderRequest<'_> {
 
 fn provider_error(error: ProviderError) -> EngineError {
     let mut output = EngineError::new(error.name, error.message);
-    const RATE_FIELDS: [&str; 9] = [
-        "retry-after",
-        "retry-after-ms",
-        "x-ratelimit-limit-requests",
-        "x-ratelimit-remaining-requests",
-        "x-ratelimit-reset-requests",
-        "x-ratelimit-limit-tokens",
-        "x-ratelimit-remaining-tokens",
-        "x-ratelimit-reset-tokens",
-        "x-ratelimit-reset",
-    ];
     // Judge error records omit the HTTP status and rate headers used for writer errors.
     if !output.kind.starts_with("TypeSafe") {
         output.status = error.status_code;
-        *output.rate_headers = RATE_FIELDS
+        *output.rate_headers = crate::providers::RATE_HEADERS
             .iter()
             .filter_map(|name| {
                 error

@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Candidate {
     pub k: usize,
     pub focus: String,
@@ -52,18 +52,9 @@ impl Candidate {
             model: model.into(),
             label: label.into(),
             parent,
-            text: String::new(),
-            change: String::new(),
-            reason: String::new(),
-            n_fail: None,
             unit: unit.into(),
-            mean: None,
-            scores: None,
-            base: String::new(),
-            raw: String::new(),
-            started: None,
-            ended: None,
             reached: "queued".into(),
+            ..Self::default()
         }
     }
 
@@ -108,7 +99,7 @@ impl WriterStats {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub cfg: Value,
     pub started: f64,
@@ -155,10 +146,15 @@ pub struct Snapshot {
     pub abort_requested: bool,
 }
 
+enum EventLog {
+    Starting(Vec<String>),
+    Active,
+    Failed(EngineError),
+}
+
 struct Shared {
     snapshot: Mutex<Snapshot>,
-    output: Mutex<()>,
-    event_failure: Mutex<Option<EngineError>>,
+    events: Mutex<EventLog>,
     stop: AtomicBool,
     abort: AtomicBool,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
@@ -196,50 +192,20 @@ impl RunState {
                 snapshot: Mutex::new(Snapshot {
                     cfg,
                     started,
-                    finished_at: None,
-                    elapsed: 0.0,
                     status: "starting".into(),
                     phase: "starting".into(),
-                    outcome: String::new(),
-                    success: false,
                     outcome_code: "INCOMPLETE".into(),
                     evaluation: json!({}),
                     evaluation_metadata: json!({}),
                     final_validation: json!({}),
-                    iteration: 0,
-                    text: String::new(),
-                    change: String::new(),
-                    scores: Scores::new(),
-                    prev_scores: Scores::new(),
-                    baseline: Scores::new(),
-                    best_seen: Scores::new(),
-                    cands: Vec::new(),
-                    rounds: Vec::new(),
-                    cost_jev: 0.0,
-                    cost_gen: 0.0,
-                    calls_jev: 0,
-                    calls_gen: 0,
-                    model_stats: IndexMap::new(),
-                    archive: Vec::new(),
-                    units: Vec::new(),
-                    lead: 0,
-                    view: None,
-                    spotlight: None,
                     diff_mode: "source".into(),
-                    prev_text: String::new(),
-                    changed_at: None,
                     win: json!({}),
                     n_units: 1,
-                    n_frozen: 0,
-                    n_params: 0,
                     source_text: source_text.into(),
-                    funnel: IndexMap::new(),
                     logq: VecDeque::with_capacity(300),
-                    stop_requested: false,
-                    abort_requested: false,
+                    ..Snapshot::default()
                 }),
-                output: Mutex::new(()),
-                event_failure: Mutex::new(None),
+                events: Mutex::new(EventLog::Starting(Vec::new())),
                 stop: AtomicBool::new(false),
                 abort: AtomicBool::new(false),
                 clock: Box::new(clock),
@@ -339,51 +305,66 @@ impl RunState {
     }
 
     pub fn event(&self, kind: &str, details: Value) {
-        if let Some(folder) = &self.out_dir {
-            let now = self.now();
-            let mut record = Map::new();
-            record.insert("t".into(), json!(round(now - self.shared.started, 2)));
-            record.insert("ts".into(), json!(round(now, 2)));
-            record.insert("kind".into(), json!(kind));
-            if let Value::Object(details) = details {
-                record.extend(details);
-            }
-            let record = Value::Object(record);
-            let line = if kind == "run_start" {
-                crate::json::dumps_counts(&record, None, false)
-            } else {
-                crate::json::dumps(&record, None, false)
-            };
-            let _write = self
-                .shared
-                .output
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let path = folder.join("events.jsonl");
-            let result = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .and_then(|mut file| writeln!(file, "{line}"));
-            if let Err(error) = result {
-                self.shared
-                    .event_failure
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .get_or_insert_with(|| file_failure(&path, error));
-            }
+        let Some(folder) = &self.out_dir else {
+            return;
+        };
+        let mut events = self
+            .shared
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = self.now();
+        let mut record = Map::new();
+        record.insert("t".into(), json!(round(now - self.shared.started, 2)));
+        record.insert("ts".into(), json!(round(now, 2)));
+        record.insert("kind".into(), json!(kind));
+        if let Value::Object(details) = details {
+            record.extend(details);
         }
+        let record = Value::Object(record);
+        let line = if kind == "run_start" {
+            crate::json::dumps_counts(&record, None, false)
+        } else {
+            crate::json::dumps(&record, None, false)
+        };
+        // A stop request can arrive during initialization. Hold those events
+        // with their original timestamps until the versioned header is written.
+        let pending = match &mut *events {
+            EventLog::Starting(pending) if kind == "run_start" => std::mem::take(pending),
+            EventLog::Starting(pending) => {
+                pending.push(line);
+                return;
+            }
+            EventLog::Active => Vec::new(),
+            EventLog::Failed(_) => return,
+        };
+        let path = folder.join("events.jsonl");
+        let result = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut file| {
+                writeln!(file, "{line}")?;
+                for line in pending {
+                    writeln!(file, "{line}")?;
+                }
+                Ok(())
+            });
+        *events = match result {
+            Ok(()) => EventLog::Active,
+            Err(error) => EventLog::Failed(file_failure(&path, error)),
+        };
     }
 
     pub(crate) fn check_events(&self) -> Result<(), EngineError> {
-        let failure = self
+        let events = self
             .shared
-            .event_failure
+            .events
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        match failure.as_ref() {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
+        match &*events {
+            EventLog::Failed(error) => Err(error.clone()),
+            _ => Ok(()),
         }
     }
 

@@ -7,7 +7,6 @@ use std::{
     io::{self, Read, Write},
     mem::MaybeUninit,
     os::fd::{AsRawFd, FromRawFd},
-    path::PathBuf,
     process::{Child, Command},
     sync::OnceLock,
     thread,
@@ -16,21 +15,8 @@ use std::{
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-struct WorkingDir(PathBuf);
-
-impl WorkingDir {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("deslop-terminal-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for WorkingDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+mod support;
+use support::Scratch;
 
 struct Terminal {
     master: File,
@@ -39,7 +25,7 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn launch(work: &WorkingDir) -> io::Result<(Self, [libc::tcflag_t; 4])> {
+    fn launch(work: &Scratch, args: &[&str]) -> io::Result<(Self, [libc::tcflag_t; 4])> {
         let mut master = -1;
         let mut slave = -1;
         let mut size = libc::winsize {
@@ -71,6 +57,7 @@ impl Terminal {
         }
         let original = terminal_flags(&slave)?;
         let child = Command::new(env!("CARGO_BIN_EXE_deslop"))
+            .args(args)
             .current_dir(&work.0)
             .env_clear()
             .env("PATH", &work.0)
@@ -186,8 +173,8 @@ fn terminal_flags(slave: &File) -> io::Result<[libc::tcflag_t; 4]> {
 
 #[test]
 fn setup_edits_a_draft_and_restores_the_terminal_after_help() {
-    let work = WorkingDir::new();
-    let (mut terminal, original) = Terminal::launch(&work).unwrap();
+    let work = Scratch::new("terminal");
+    let (mut terminal, original) = Terminal::launch(&work, &[]).unwrap();
     let startup = terminal.read_until("Text to edit", true);
     assert!(!String::from_utf8_lossy(&startup).contains("Ghostty"));
     assert!(startup.windows(8).any(|bytes| bytes == b"\x1b[?1049h"));
@@ -206,4 +193,28 @@ fn setup_edits_a_draft_and_restores_the_terminal_after_help() {
     terminal.read_until("\x1b[?1049l", false);
     terminal.wait_for_exit();
     assert_eq!(terminal_flags(&terminal.slave).unwrap(), original);
+}
+
+#[test]
+fn explicit_default_audience_overrides_the_saved_audience_in_setup() {
+    let work = Scratch::new("terminal");
+    let config = work.0.join("config/deslopify-me");
+    fs::create_dir_all(&config).unwrap();
+    let saved = r#"{"audience":"saved audience marker"}"#;
+    let preferences = config.join("settings.json");
+    fs::write(&preferences, saved).unwrap();
+
+    for (args, shows_saved_audience) in [(&[][..], true), (&["--audience=source"][..], false)] {
+        let (mut terminal, _) = Terminal::launch(&work, args).unwrap();
+        terminal.read_until("Run settings", true);
+        terminal.send(b"\x1b[Z\r\t");
+        let settings = terminal.read_until("Allowed terms", true);
+        assert_eq!(
+            String::from_utf8_lossy(&settings).contains("saved audience marker"),
+            shows_saved_audience,
+        );
+        terminal.send(b"\x11");
+        terminal.wait_for_exit();
+    }
+    assert_eq!(fs::read_to_string(preferences).unwrap(), saved);
 }

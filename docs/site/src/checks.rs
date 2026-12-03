@@ -255,23 +255,24 @@ pub(super) fn references(
 
 fn flags(parser: &Value, prefix: &str, root: bool, out: &mut BTreeSet<String>) {
     for action in parser["actions"].as_array().into_iter().flatten() {
-        let options = action["options"].as_array().expect("command options");
-        let dest = action["dest"].as_str().expect("argument name");
         if action["kind"] == "Help" || action["kind"] == "SubParsers" {
             continue;
         }
-        let name = if root && dest == "max_iters" {
-            "--max-rounds".to_owned()
-        } else if let Some(name) = options
-            .iter()
+        let name = if let Some(name) = action["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(Value::as_str)
             .max_by_key(|option| option.len())
         {
             name.to_owned()
-        } else if root {
-            dest.to_owned()
         } else {
-            dest.to_uppercase()
+            let dest = action["dest"].as_str().expect("positional argument name");
+            if root {
+                dest.to_owned()
+            } else {
+                dest.to_uppercase()
+            }
         };
         out.insert(format!("{prefix}{name}"));
     }

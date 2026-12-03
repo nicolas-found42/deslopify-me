@@ -1,4 +1,5 @@
 use super::{Scores, round};
+use crate::math::sum_with_finite_correction;
 use std::{collections::HashMap, hash::Hash};
 
 pub type Objective = (bool, usize, i64, i64, usize, i64);
@@ -23,37 +24,17 @@ pub fn objective(scores: &Scores, floors: &Scores, distance: f64) -> Objective {
         scores["faithful"] < floors["faithful"],
         failed,
         at_six_places(worst),
-        at_six_places(accurate_sum(deficits)),
+        at_six_places(sum_with_finite_correction(deficits)),
         near,
         at_six_places(distance),
     )
-}
-
-pub(crate) fn accurate_sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    // Compensated addition retains small score contributions in report means.
-    let (mut sum, mut compensation) = (0.0_f64, 0.0_f64);
-    for value in values {
-        let next = sum + value;
-        let remainder = if sum.abs() >= value.abs() {
-            (sum - next) + value
-        } else {
-            (value - next) + sum
-        };
-        compensation += remainder;
-        sum = next;
-    }
-    if compensation != 0.0 && compensation.is_finite() {
-        sum + compensation
-    } else {
-        sum
-    }
 }
 
 pub(crate) fn mean(scores: &Scores) -> f64 {
     if scores.is_empty() {
         return 0.0;
     }
-    accurate_sum(scores.values().copied()) / scores.len() as f64
+    sum_with_finite_correction(scores.values().copied()) / scores.len() as f64
 }
 
 pub(crate) fn failing(scores: &Scores, floors: &Scores) -> Vec<String> {

@@ -9,7 +9,7 @@ use crate::battery::Param;
 use crate::battery::evaluation::{self, AnswerOptions};
 use crate::providers::{DEFAULT_JUDGE, JevClient, noul, score};
 
-use super::{compensated_sum, row::rounded};
+use super::{round, sum_with_finite_correction};
 
 const CANDIDATES: &str = include_str!("candidates.json");
 const FIDELITY: [&str; 2] = [
@@ -38,7 +38,7 @@ fn style_questions(battery: &[Param]) -> Questions {
         serde_json::from_str(CANDIDATES).expect("benchmark candidate question data");
     let mut questions = Questions::new();
     for (id, candidate) in candidates {
-        let Some(active) = battery.iter().find(|p| p.id == id && p.kind != "computed") else {
+        let Some(active) = battery.iter().find(|p| p.id == id) else {
             continue;
         };
         let active_question = if active.kind == "score" {
@@ -181,8 +181,8 @@ impl Lab {
             parts[idx] = part;
         }
         let count = parts.iter().map(Vec::len).sum::<usize>();
-        let sum = compensated_sum(parts.iter().flatten().copied());
-        Ok(rounded(sum / count as f64, 3))
+        let sum = sum_with_finite_correction(parts.iter().flatten().copied());
+        Ok(round(sum / count as f64, 3))
     }
 
     async fn holdout(
@@ -202,8 +202,8 @@ impl Lab {
         };
         let state = json!({"original": original, "rewrite": rewrite});
         let fidelity = self.ask(&state, &fidelity_questions()).await?;
-        let faith = rounded(
-            compensated_sum(fidelity.iter().copied()) / fidelity.len() as f64,
+        let faith = round(
+            sum_with_finite_correction(fidelity.iter().copied()) / fidelity.len() as f64,
             3,
         );
         Ok(json!({"holdout_slop_in":before, "holdout_slop_out":after, "holdout_faith":faith}))
@@ -235,5 +235,5 @@ pub(super) async fn extend(
             .expect("benchmark result row")
             .extend(extra.as_object().expect("holdout result").clone());
     }
-    Ok(rounded(*lab.cost.lock().expect("holdout cost"), 4))
+    Ok(round(*lab.cost.lock().expect("holdout cost"), 4))
 }

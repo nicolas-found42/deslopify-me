@@ -73,6 +73,17 @@ patterns! {
 
 }
 
+pub(crate) fn headings_unchanged(original: &str, candidate: &str) -> bool {
+    fn headings(text: &str) -> Vec<&str> {
+        protected_spans(text)
+            .into_iter()
+            .filter(|span| span.kind == "heading")
+            .map(|span| span.text.trim())
+            .collect()
+    }
+    !original.is_empty() && headings(original) == headings(candidate)
+}
+
 pub(crate) fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
 }
@@ -83,6 +94,21 @@ pub(crate) fn trim(text: &str) -> &str {
 
 pub(crate) fn is_blank(text: &str) -> bool {
     trim(text).is_empty()
+}
+
+pub(crate) fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\r' | '\n'
+            | '\x0b'
+            | '\x0c'
+            | '\x1c'
+            | '\x1d'
+            | '\x1e'
+            | '\u{85}'
+            | '\u{2028}'
+            | '\u{2029}'
+    )
 }
 
 /// Lines with their original endings, including Unicode line separators.
@@ -99,8 +125,7 @@ pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
                 let at = line_start + offset;
                 match character {
                     '\r' if text.as_bytes().get(at + 1) == Some(&b'\n') => Some(at + 2),
-                    '\r' | '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}'
-                    | '\u{2028}' | '\u{2029}' => Some(at + character.len_utf8()),
+                    c if is_line_break(c) => Some(at + character.len_utf8()),
                     _ => None,
                 }
             })
@@ -1009,10 +1034,9 @@ pub(crate) fn audit_manifest_and_requests(
     rewrite: &str,
     scope: &str,
 ) -> Result<(QuestionMap, Vec<AuditRequest>), &'static str> {
-    use sha2::{Digest, Sha256};
     let (state, definitions) = audit_request(original, rewrite, scope)?;
-    let original_hash = format!("{:x}", Sha256::digest(original.as_bytes()));
-    let rewrite_hash = format!("{:x}", Sha256::digest(rewrite.as_bytes()));
+    let original_hash = crate::battery::text_hash(original);
+    let rewrite_hash = crate::battery::text_hash(rewrite);
     let matching = |prefixes: &[&str]| {
         definitions
             .iter()

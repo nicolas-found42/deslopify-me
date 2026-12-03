@@ -517,6 +517,26 @@ struct Finding<'a> {
     scope: &'static str,
 }
 
+impl<'a> Finding<'a> {
+    fn occurrence(
+        source: &IndexedText<'a>,
+        parameter_id: &'static str,
+        span: std::ops::Range<usize>,
+        reason: &str,
+    ) -> Self {
+        Self {
+            parameter_id,
+            start: span.start,
+            end: span.end,
+            text: source.slice(span),
+            reason: reason.into(),
+            observed: 1,
+            screening_limit: 0,
+            scope: "occurrence",
+        }
+    }
+}
+
 pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
     let parsed = ProtectedText::new(text);
     let source = parsed.source();
@@ -538,16 +558,7 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
                 matched.start() + fragment.len() - fragment.trim_start_matches([' ', ',']).len(),
             );
             let end = indexed.offset(matched.start() + fragment.trim_end_matches([' ', ',']).len());
-            findings.push(Finding {
-                parameter_id: parameter,
-                start,
-                end,
-                text: source.slice(start..end),
-                reason: reason.into(),
-                observed: 1,
-                screening_limit: 0,
-                scope: "occurrence",
-            });
+            findings.push(Finding::occurrence(source, parameter, start..end, reason));
         }
     }
     let openers: Vec<_> = sentences
@@ -606,16 +617,7 @@ fn add_format_findings<'a>(parsed: &ProtectedText<'a>, output: &mut Vec<Finding<
     let mut add = |parameter, start, end, reason: &str| {
         let start = indexed.offset(start);
         let end = indexed.offset(end);
-        output.push(Finding {
-            parameter_id: parameter,
-            start,
-            end,
-            text: source.slice(start..end),
-            reason: reason.into(),
-            observed: 1,
-            screening_limit: 0,
-            scope: "occurrence",
-        });
+        output.push(Finding::occurrence(source, parameter, start..end, reason));
     };
 
     let leadins: Vec<_> = BOLD_LEADIN
@@ -769,30 +771,9 @@ pub fn sentence_report(text: &str, allow: &[String], profile: &str) -> String {
 }
 
 pub(crate) fn repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut repr = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\\' => repr.push_str("\\\\"),
-            '\t' => repr.push_str("\\t"),
-            '\n' => repr.push_str("\\n"),
-            '\r' => repr.push_str("\\r"),
-            c if c == quote => {
-                repr.push('\\');
-                repr.push(c);
-            }
-            c if PY_PRINTABLE.is_match(c.encode_utf8(&mut [0; 4])).unwrap() => repr.push(c),
-            c if (c as u32) < 0x100 => repr.push_str(&format!("\\x{:02x}", c as u32)),
-            c if (c as u32) < 0x10000 => repr.push_str(&format!("\\u{:04x}", c as u32)),
-            c => repr.push_str(&format!("\\U{:08x}", c as u32)),
-        }
-    }
-    repr.push(quote);
-    repr
+    crate::cli::repr_with(text, |c| {
+        PY_PRINTABLE.is_match(c.encode_utf8(&mut [0; 4])).unwrap()
+    })
 }
 
 pub fn content_words(text: &str) -> BTreeSet<String> {

@@ -836,30 +836,7 @@ fn repr_strings(strings: Vec<&str>) -> String {
 }
 
 fn quote_diagnostic(value: &str) -> String {
-    let quote = if value.contains('\'') && !value.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut repr = quote.to_string();
-    for ch in value.chars() {
-        match ch {
-            '\\' => repr.push_str("\\\\"),
-            '\n' => repr.push_str("\\n"),
-            '\r' => repr.push_str("\\r"),
-            '\t' => repr.push_str("\\t"),
-            c if c == quote => {
-                repr.push('\\');
-                repr.push(c);
-            }
-            c if c.is_control() && u32::from(c) <= 0xff => {
-                repr.push_str(&format!("\\x{:02x}", u32::from(c)))
-            }
-            c => repr.push(c),
-        }
-    }
-    repr.push(quote);
-    repr
+    crate::cli::repr_with(value, |c| !(c.is_control() && u32::from(c) <= 0xff))
 }
 
 fn file_error(error: &std::io::Error, path: &Path) -> String {

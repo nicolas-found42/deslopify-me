@@ -280,11 +280,11 @@ Scores large human and AI corpora with the judge, then derives one proxy floor p
 deslop-corpus-floors score --per-domain 1000
 ```
 
-Live: scores human passages, AI outputs, and expert edits of those outputs. Needs [`OPENROUTER_API_KEY`](environment.md#OPENROUTER_API_KEY) and the downloaded corpora. See [where the floors come from](../learn/calibration.md#where-the-floors-come-from).
+Scores human passages, AI outputs, and expert edits using the pinned judge. It requires the downloaded corpora and [`OPENROUTER_API_KEY`](environment.md#OPENROUTER_API_KEY) for new scores. [Corpus files and checksums](../notes/evaluation-data.md) · [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
 
 ### `deslop-corpus-floors score --out`
 
-Where the scores go. Default: `data/external/scores/corpus.jsonl`. See [where the floors come from](../learn/calibration.md#where-the-floors-come-from).
+The score log defaults to `data/external/scores/corpus.jsonl`. It records the judge, rubric, corpus file checksums, sampling settings, and hashes of each passage and its original text. Use the same file and `--per-domain` setting to resume. Start a new file to rescore legacy evidence or changed inputs. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
 
 ### `deslop-corpus-floors score --per-domain`
 
@@ -292,7 +292,7 @@ Human passages per genre. Default: 1000. See [where the floors come from](../lea
 
 ### `deslop-corpus-floors score --concurrency`
 
-Simultaneous judge calls. Default: 12. See [where the floors come from](../learn/calibration.md#where-the-floors-come-from).
+The maximum number of simultaneous judge calls. Use a positive number. The default is 12. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
 
 ### `deslop-corpus-floors floors`
 
@@ -300,7 +300,7 @@ Simultaneous judge calls. Default: 12. See [where the floors come from](../learn
 deslop-corpus-floors floors
 ```
 
-Derives each parameter's floor: the 2nd percentile of its human scores on one half of the corpus, kept within 0.30–0.70, checked on the other half. See [where the floors come from](../learn/calibration.md#where-the-floors-come-from).
+Derives each parameter's floor from the second percentile of human scores in one half of the corpus, clamps it to 0.30–0.70, and checks it on the other half. It runs offline and needs the same local corpus files, score-time manifest, and current judge and rubric. If a partial study has enough scores for the calculation, the report records both the selected and scored counts. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
 
 ### `deslop-corpus-floors floors --scores`
 

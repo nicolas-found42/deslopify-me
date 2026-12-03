@@ -1,9 +1,10 @@
+mod evidence;
 mod pool;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    io::Read,
     path::Path,
     sync::{
         Mutex,
@@ -16,48 +17,24 @@ use std::{
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::{
-    battery::{self, DEFAULT_JUDGE},
-    calibration::{jsonl, path_arg, read_text, rounded, text_hash, word_count, write_output},
+    battery::{self, DEFAULT_JUDGE, NATIVE_SCORER_ORIGIN},
+    calibration::{path_arg, write_output},
     json::dumps,
-    providers::{JevScorer, ScoreRequest},
+    math::round,
+    providers::{JevScorer, PRODUCTION_JEV_ENDPOINT, ScoreRequest},
 };
+
+use evidence::{Header, Kind, Manifest, Score};
 
 type Result<T> = std::result::Result<T, String>;
 const PERCENTILE: f64 = 0.02;
 const MIN_FLOOR: f64 = 0.30;
 const MAX_FLOOR: f64 = 0.70;
 
-fn key(item: &Value) -> String {
-    let digest = text_hash(item["text"].as_str().unwrap_or_default());
-    format!(
-        "{}:{}",
-        item["kind"].as_str().unwrap_or_default(),
-        &digest[..16]
-    )
-}
-
-fn second_half(row: &Value) -> Result<bool> {
-    let hex = row["key"]
-        .as_str()
-        .and_then(|v| v.split(':').nth(1))
-        .ok_or_else(|| "missing score key hash".to_owned())?;
-    let hex = hex.trim().strip_prefix(['+', '-']).unwrap_or(hex.trim());
-    let hex = hex
-        .strip_prefix("0x")
-        .or_else(|| hex.strip_prefix("0X"))
-        .unwrap_or(hex);
-    let cleaned = hex.replace('_', "");
-    if cleaned.is_empty() || !cleaned.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("invalid score key hash: {hex}"));
-    }
-    Ok(cleaned.chars().last().unwrap().to_digit(16).unwrap() % 2 != 0)
-}
-
-fn score_for(row: &Value, id: &str) -> Result<f64> {
-    row["scores"][id]
+fn score_for(row: &Score, id: &str) -> Result<f64> {
+    row.scores[id]
         .as_f64()
         .ok_or_else(|| format!("missing or invalid score for {id}"))
 }
@@ -86,50 +63,11 @@ fn auc(human: &[f64], ai: &[f64]) -> f64 {
     (ranks - human * (human + 1.0) / 2.0) / (human * ai.len() as f64)
 }
 
-fn checksums(data: &Path) -> Result<Map<String, Value>> {
-    let mut result = Map::new();
-    for dataset in ["mage", "beemo"] {
-        let mut paths = match fs::read_dir(data.join(dataset)) {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok())
-                .map(|entry| entry.path())
-                .collect::<Vec<_>>(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(error.to_string()),
-        };
-        paths.sort();
-        for path in paths {
-            if !matches!(
-                path.extension().and_then(|ext| ext.to_str()),
-                Some("csv" | "parquet")
-            ) {
-                continue;
-            }
-            let mut file =
-                File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let mut hash = Sha256::new();
-            let mut buf = vec![0u8; 1 << 20];
-            loop {
-                let n = file.read(&mut buf).map_err(|error| error.to_string())?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buf[..n]);
-            }
-            result.insert(
-                format!("{dataset}/{}", path.file_name().unwrap().to_string_lossy()),
-                json!(format!("{:x}", hash.finalize())),
-            );
-        }
-    }
-    Ok(result)
-}
-
 fn proportion(count: usize, total: usize, digits: usize) -> Result<f64> {
     if total == 0 {
         return Err("division by zero".into());
     }
-    Ok(rounded(count as f64 / total as f64, digits))
+    Ok(round(count as f64 / total as f64, digits))
 }
 
 fn mean_delta(values: &[f64]) -> Option<f64> {
@@ -142,62 +80,58 @@ fn mean_delta(values: &[f64]) -> Option<f64> {
         .filter_map(|&value| BigRational::from_float(value))
         .sum();
     let count = BigRational::from_integer(values.len().into());
-    (sum / count).to_f64().map(|mean| rounded(mean, 3))
+    (sum / count).to_f64().map(|mean| round(mean, 3))
 }
 
-fn derive(rows: &[Value], data: &Path) -> Result<Value> {
-    let human: Vec<_> = rows.iter().filter(|r| r["kind"] == "human").collect();
-    let ai: Vec<_> = rows.iter().filter(|r| r["kind"] == "ai").collect();
-    let mut edited = HashMap::new();
-    for row in rows.iter().filter(|r| r["kind"] == "edited") {
-        let pair = row
-            .get("pair")
-            .ok_or_else(|| "KeyError: 'pair'".to_owned())?;
-        edited.insert(dumps(pair, None, false), row);
-    }
-    let mut pairs = Vec::new();
-    for row in &ai {
-        let pair = row
-            .get("pair")
-            .ok_or_else(|| "KeyError: 'pair'".to_owned())?;
-        if let Some(edit) = edited.get(&dumps(pair, None, false)) {
-            pairs.push((*row, *edit));
-        }
-    }
+fn derive(rows: &[Score], manifest: &Manifest, selected_count: usize) -> Result<Value> {
+    let human: Vec<_> = rows
+        .iter()
+        .filter(|r| r.sample.kind == Kind::Human)
+        .collect();
+    let ai: Vec<_> = rows.iter().filter(|r| r.sample.kind == Kind::Ai).collect();
+    let originals: HashMap<_, _> = ai
+        .iter()
+        .map(|&row| ((&row.sample.pair, &row.sample.text_hash), row))
+        .collect();
+    let pairs: Vec<_> = rows
+        .iter()
+        .filter(|row| row.sample.kind == Kind::Edited)
+        .filter_map(|edit| {
+            originals
+                .get(&(&edit.sample.pair, &edit.sample.source_hash))
+                .map(|&original| (original, edit))
+        })
+        .collect();
     let mut ids: Vec<_> = human
         .first()
-        .ok_or_else(|| "list index out of range".to_owned())?["scores"]
+        .ok_or("No human scores in the corpus study")?
+        .scores
         .as_object()
-        .ok_or_else(|| "missing human scores".to_owned())?
+        .expect("validated corpus scores")
         .keys()
         .map(String::as_str)
         .collect();
     ids.sort_unstable();
-    let (mut human_a, mut human_b, mut ai_b, mut edited_b) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for &row in &human {
-        if second_half(row)? {
-            human_b.push(row);
-        } else {
-            human_a.push(row);
-        }
-    }
-    for &row in &ai {
-        if second_half(row)? {
-            ai_b.push(row);
-        }
-    }
-    for &(_, edit) in &pairs {
-        if second_half(edit)? {
-            edited_b.push(edit);
-        }
-    }
+    let (human_b, human_a): (Vec<_>, Vec<_>) = human
+        .iter()
+        .copied()
+        .partition(|row| row.sample.second_half());
+    let ai_b: Vec<_> = ai
+        .iter()
+        .copied()
+        .filter(|row| row.sample.second_half())
+        .collect();
+    let edited_b: Vec<_> = pairs
+        .iter()
+        .map(|&(_, edit)| edit)
+        .filter(|row| row.sample.second_half())
+        .collect();
     let mut params = Map::new();
     let mut floors = Vec::new();
     for &id in &ids {
         let mut clean_a: Vec<_> = human_a
             .iter()
-            .map(|row| score_for(row, id).map(|score| (score, &row["scores"][id])))
+            .map(|row| score_for(row, id).map(|score| (score, &row.scores[id])))
             .collect::<Result<_>>()?;
         clean_a.sort_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap());
         if clean_a.is_empty() {
@@ -205,7 +139,7 @@ fn derive(rows: &[Value], data: &Path) -> Result<Value> {
         }
         let (raw, original_number) =
             clean_a[((PERCENTILE * clean_a.len() as f64) as usize).min(clean_a.len() - 1)];
-        let floor = rounded(raw.clamp(MIN_FLOOR, MAX_FLOOR), 2);
+        let floor = round(raw.clamp(MIN_FLOOR, MAX_FLOOR), 2);
         floors.push((id, floor));
         let param = battery::installed()
             .iter()
@@ -215,7 +149,7 @@ fn derive(rows: &[Value], data: &Path) -> Result<Value> {
             .iter()
             .map(|(a, e)| Ok(score_for(e, id)? - score_for(a, id)?))
             .collect::<Result<_>>()?;
-        let below_floor = |sample: &[&Value]| {
+        let below_floor = |sample: &[&Score]| {
             let mut count = 0;
             for row in sample {
                 count += usize::from(score_for(row, id)? < floor);
@@ -228,7 +162,7 @@ fn derive(rows: &[Value], data: &Path) -> Result<Value> {
             .collect::<Result<_>>()?;
         let negative: Vec<_> = ai.iter().map(|r| score_for(r, id)).collect::<Result<_>>()?;
         let human_p2 = if original_number.is_f64() {
-            json!(rounded(raw, 3))
+            json!(round(raw, 3))
         } else {
             original_number.clone()
         };
@@ -241,12 +175,12 @@ fn derive(rows: &[Value], data: &Path) -> Result<Value> {
                 "clamped_low": raw < MIN_FLOOR,
                 "human_false_reject_B": below_floor(&human_b)?,
                 "ai_flagged_B": below_floor(&ai_b)?,
-                "auc_human_vs_ai": rounded(auc(&positive, &negative), 3),
+                "auc_human_vs_ai": round(auc(&positive, &negative), 3),
                 "expert_edit_mean_delta": mean_delta(&delta),
             }),
         );
     }
-    let pass_all = |sample: &[&Value]| -> Result<f64> {
+    let pass_all = |sample: &[&Score]| -> Result<f64> {
         let mut count = 0;
         'rows: for row in sample {
             for &(id, floor) in &floors {
@@ -263,11 +197,13 @@ fn derive(rows: &[Value], data: &Path) -> Result<Value> {
             "percentile": PERCENTILE,
             "min_floor": MIN_FLOOR,
             "max_floor": MAX_FLOOR,
-            "split": "sha256(text) parity: even=A chooses, odd=B reports",
+            "split": "parity of the first 16 hex digits of sha256(text): even=A chooses, odd=B reports",
         },
-        "rubric_hash": battery::rubric_hash(battery::installed()),
-        "judge_model": DEFAULT_JUDGE,
-        "corpora": checksums(data)?,
+        "rubric_hash": manifest.rubric_hash,
+        "judge_model": manifest.judge_model,
+        "corpora": manifest.corpora,
+        "corpus_score_manifest_hash": manifest.digest(),
+        "study_coverage": { "selected": selected_count, "scored": rows.len() },
         "counts": {
             "human": human.len(),
             "human_A": human_a.len(),
@@ -282,9 +218,45 @@ fn derive(rows: &[Value], data: &Path) -> Result<Value> {
     }))
 }
 
+fn read_study(
+    data: &Path,
+    input: &str,
+    per_domain: Option<i64>,
+) -> Result<(Manifest, Vec<evidence::Entry>)> {
+    let mut lines = input.lines().filter(|line| !line.trim().is_empty());
+    let manifest = match (lines.next(), per_domain) {
+        (Some(line), per_domain) => {
+            let header = evidence::decode::<Header>(line).map_err(
+                |_| "Missing or invalid corpus score manifest; rescore the corpus into a new file",
+            )?;
+            let manifest = header.corpus_score_manifest;
+            let expected = Manifest::read(data, per_domain.unwrap_or(manifest.per_domain))?;
+            if manifest != expected {
+                return Err("Corpus score manifest does not match the current judge, rubric, corpus files, or sampling settings; rescore into a new file".into());
+            }
+            manifest
+        }
+        (None, Some(per_domain)) if input.is_empty() => Manifest::read(data, per_domain)?,
+        (None, _) => return Err("Corpus scores require a score-time manifest".into()),
+    };
+    let entries = evidence::load_entries(data, &manifest, lines.map(evidence::decode))?;
+    Ok((manifest, entries))
+}
+
 fn run_floors(args: &Value, data: &Path) -> Result<()> {
-    let rows = jsonl(&read_text(&path_arg(args, "scores"))?)?;
-    let result = derive(&rows, data)?;
+    let mut file = File::open(path_arg(args, "scores")).map_err(|error| error.to_string())?;
+    file.lock_shared().map_err(|error| error.to_string())?;
+    let mut input = String::new();
+    file.read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    drop(file);
+    let (manifest, entries) = read_study(data, &input, None)?;
+    let selected_count = entries.len();
+    let rows: Vec<_> = entries
+        .into_iter()
+        .filter_map(|entry| entry.score)
+        .collect();
+    let result = derive(&rows, &manifest, selected_count)?;
     write_output(
         &path_arg(args, "out"),
         dumps(&result, Some(1), true) + "\n",
@@ -323,66 +295,85 @@ fn report_progress(message: impl AsRef<str>) {
 
 fn run_score(args: &Value, data: &Path) -> Result<()> {
     let output = path_arg(args, "out");
-    let items = pool::build(data, args["per_domain"].as_i64().unwrap_or(1000))?;
-    let mut done = HashSet::new();
-    if output.exists() {
-        for row in jsonl(&read_text(&output)?)? {
-            done.insert(
-                row["key"]
-                    .as_str()
-                    .ok_or_else(|| "KeyError: 'key'".to_owned())?
-                    .to_owned(),
-            );
-        }
-    }
-    let todo: Vec<_> = items
-        .iter()
-        .filter(|item| !done.contains(&key(item)))
-        .collect();
-    if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    report_progress(format!(
-        "pool {}; {} already scored; {} to score",
-        items.len(),
-        done.len(),
-        todo.len()
-    ));
     let concurrency = args["concurrency"].as_i64().unwrap_or(12);
-    if concurrency < 0 {
-        return Err("Semaphore initial value must be >= 0".into());
+    if concurrency < 1 {
+        return Err("Corpus scoring concurrency must be positive".into());
+    }
+    if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .create(true)
+        .append(true)
+        .open(&output)
+        .map_err(|error| format!("{}: {error}", output.display()))?;
+    file.lock().map_err(|error| error.to_string())?;
+    let mut input = String::new();
+    file.read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    if !input.is_empty() && !input.ends_with('\n') {
+        return Err(
+            "Corpus score file has an unterminated record; repair it before resuming".into(),
+        );
+    }
+    let (manifest, entries) = read_study(
+        data,
+        &input,
+        Some(args["per_domain"].as_i64().unwrap_or(1000)),
+    )?;
+    let total = entries.len();
+    let todo: Vec<_> = entries
+        .into_iter()
+        .filter(|entry| entry.score.is_none())
+        .collect();
+    let n = todo.len();
+    report_progress(format!(
+        "pool {total}; {} already scored; {n} to score",
+        total - n
+    ));
+    let study_hash = manifest.digest();
+    if input.is_empty() {
+        evidence::save(
+            &mut file,
+            &Header {
+                corpus_score_manifest: manifest,
+            },
+        )?;
+    }
+    drop(input);
+    if n == 0 {
+        return Ok(());
     }
     let key_value = std::env::var("OPENROUTER_API_KEY")
         .map_err(|_| "KeyError: 'OPENROUTER_API_KEY'".to_owned())?;
     let scorer =
         JevScorer::new(&key_value, DEFAULT_JUDGE, None).map_err(|error| error.to_string())?;
-    let stats = Mutex::new(Stats::default());
+    if scorer.evidence_origin() != NATIVE_SCORER_ORIGIN
+        || scorer.evaluator_endpoint() != PRODUCTION_JEV_ENDPOINT
+    {
+        return Err("Corpus scoring requires the pinned production evaluator".into());
+    }
+    let output_and_stats = Mutex::new((file, Stats::default()));
     let next = AtomicUsize::new(0);
     let start = Instant::now();
-    let n = todo.len();
-    if n > 0 && concurrency == 0 {
-        // The original zero-permit semaphore never starts a queued item.
-        loop {
-            thread::park();
-        }
-    }
     thread::scope(|scope| -> Result<()> {
         let mut jobs = Vec::new();
         for _ in 0..concurrency.min(n as i64) {
             jobs.push(scope.spawn(|| -> Result<()> {
-                while let Some(item) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let text = item["text"].as_str().unwrap();
-                    let original = item["source"].as_str().unwrap_or(text);
+                while let Some(entry) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let item = &entry.passage;
+                    let (text, original) = pool::passage_texts(item);
                     let mut last_error = String::new();
                     let mut result = None;
                     for attempt in 1..=3 {
                         match scorer.score_detailed(ScoreRequest {
                             text,
                             original,
-                            profile: "general",
+                            profile: evidence::PROFILE,
                             allow: &[],
                             context: &json!({}),
-                            stage: "corpus_floor_study",
+                            stage: evidence::STAGE,
                             shuffle_seed: None,
                         }) {
                             Ok(scored) => {
@@ -399,7 +390,7 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
                             }
                         }
                     }
-                    let mut stats = stats.lock().unwrap();
+                    let (file, stats) = &mut *output_and_stats.lock().unwrap();
                     let Some((scores, cost)) = result else {
                         stats.error += 1;
                         report_progress(format!(
@@ -409,33 +400,18 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
                         ));
                         continue;
                     };
-                    let mut row = Map::new();
-                    row.insert("key".into(), json!(key(item)));
-                    row.extend(
-                        item.as_object()
-                            .unwrap()
-                            .iter()
-                            .filter(|(k, _)| !matches!(k.as_str(), "source" | "text"))
-                            .map(|(key, value)| (key.clone(), value.clone())),
-                    );
-                    row.insert("words".into(), json!(word_count(text)));
-                    row.insert("cost".into(), json!(cost));
-                    row.insert(
-                        "scores".into(),
-                        Value::Object(
+                    let row = Score {
+                        study_hash: study_hash.clone(),
+                        sample: entry.sample.clone(),
+                        scores: Value::Object(
                             scores
                                 .into_iter()
-                                .map(|(p, r)| (p, r["score"].clone()))
+                                .map(|(id, record)| (id, record["score"].clone()))
                                 .collect(),
                         ),
-                    );
-                    let mut file = OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&output)
-                        .map_err(|error| format!("{}: {error}", output.display()))?;
-                    file.write_all((dumps(&Value::Object(row), None, true) + "\n").as_bytes())
-                        .map_err(|error| error.to_string())?;
+                        cost,
+                    };
+                    evidence::save(file, &row)?;
                     stats.ok += 1;
                     stats.cost += cost;
                     if stats.ok % 250 == 0 {
@@ -457,7 +433,7 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
         }
         Ok(())
     })?;
-    let stats = stats.into_inner().unwrap();
+    let (_, stats) = output_and_stats.into_inner().unwrap();
     report_progress(format!(
         "done: {} scored, {} errors, ${:.3}",
         stats.ok, stats.error, stats.cost

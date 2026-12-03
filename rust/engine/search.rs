@@ -429,23 +429,7 @@ impl<'a, A: EngineApi> Context<'a, A> {
                 call,
             )
             .await?;
-        let mut scores = validate_scores(&response, ids)?;
-        for parameter in self
-            .config
-            .battery
-            .iter()
-            .filter(|parameter| parameter.kind == "computed")
-        {
-            let computed = spec::computed_scores(candidate, &[], &self.config.profile);
-            let score = computed
-                .get(&parameter.id)
-                .and_then(Value::as_f64)
-                .ok_or_else(|| {
-                    EngineError::evaluation(format!("{}: no computed scorer exists", parameter.id))
-                })?;
-            scores.insert(parameter.id.clone(), score);
-        }
-        Ok(scores)
+        validate_scores(&response, ids)
     }
 
     async fn full_score(
@@ -650,6 +634,11 @@ impl<'a, A: EngineApi> Context<'a, A> {
 
 mod terminal;
 
+enum Finish {
+    Verify,
+    Stopped(String),
+}
+
 impl<A: EngineApi> Context<'_, A> {
     fn assemble(&self, islands: &[Island]) -> Result<String> {
         let mut bodies: Vec<_> = self.parts.iter().map(|unit| unit.text.clone()).collect();
@@ -764,7 +753,7 @@ impl<A: EngineApi> Context<'_, A> {
                 )
             })
             .collect();
-        let avg = super::archive::accurate_sum(
+        let avg = crate::math::sum_with_finite_correction(
             islands
                 .iter()
                 .map(|island| mean(&island.archive.best().scores)),
@@ -1003,20 +992,8 @@ impl<A: EngineApi> Context<'_, A> {
             };
             islands.push(Island::new(index, name, source, self.config.archive_size));
         }
-        if islands.is_empty() {
-            let mut snapshot = self.state.lock();
-            snapshot.status = "done".into();
-            snapshot.phase = "done".into();
-            snapshot.outcome_code = "NO_EDITABLE_CONTENT".into();
-            snapshot.outcome = "NO EDITABLE CONTENT: protected content was preserved; no mandatory-parameter pass is claimed.".into();
-            snapshot.text = self.original.into();
-            snapshot.evaluation = json!({
-                "status": "NO_EDITABLE_CONTENT", "passed": false,
-                "candidate_hash": text_hash(self.original), "policy_hash": self.policy, "parameters": {}
-            });
-            return Ok(self.original.into());
-        }
         self.state.event("run_start", json!({
+            "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
             "writers": models, "k": self.config.count_value("k", self.config.k),
             "patience": self.config.count_value("patience", self.config.patience),
             "polish": self.config.count_value("polish", self.config.polish), "budget": self.config.budget, "time_limit": self.config.time_limit,
@@ -1031,6 +1008,19 @@ impl<A: EngineApi> Context<'_, A> {
             "jev_concurrency": self.config.jev_concurrency, "model_concurrency": self.config.model_concurrency,
             "policy_hash": self.policy, "source_hash": text_hash(self.original)
         }));
+        if islands.is_empty() {
+            let mut snapshot = self.state.lock();
+            snapshot.status = "done".into();
+            snapshot.phase = "done".into();
+            snapshot.outcome_code = "NO_EDITABLE_CONTENT".into();
+            snapshot.outcome = "NO EDITABLE CONTENT: protected content was preserved; no mandatory-parameter pass is claimed.".into();
+            snapshot.text = self.original.into();
+            snapshot.evaluation = json!({
+                "status": "NO_EDITABLE_CONTENT", "passed": false,
+                "candidate_hash": text_hash(self.original), "policy_hash": self.policy, "parameters": {}
+            });
+            return Ok(self.original.into());
+        }
         {
             let mut snapshot = self.state.lock();
             snapshot.status = "running".into();
@@ -1114,7 +1104,16 @@ pub async fn run(
     }
     let result = match Context::new(config, api, state, text) {
         Ok(context) => context.search().await,
-        Err(error) => Err(error),
+        Err(error) => {
+            state.event(
+                "run_start",
+                json!({
+                    "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
+                    "source_hash": text_hash(text),
+                }),
+            );
+            Err(error)
+        }
     };
     if let Err(error) = &result {
         {
@@ -1169,9 +1168,7 @@ impl<A: EngineApi> Context<'_, A> {
                 } else {
                     "Stopped by you."
                 };
-                return self
-                    .finish(&islands, "stopped", outcome.into(), false)
-                    .await;
+                return self.finish(&islands, Finish::Stopped(outcome.into())).await;
             }
             let reopened = !failed_finals.is_empty();
             for island in islands.iter_mut().filter(|island| !island.done) {
@@ -1183,15 +1180,7 @@ impl<A: EngineApi> Context<'_, A> {
                 && islands.iter().all(|island| island.passing || island.passed)
                 && !failed_finals.contains(&text_hash(&self.assemble(&islands)?))
             {
-                let text = self
-                    .finish(
-                        &islands,
-                        "done",
-                        "All mandatory unit floors pass again; verifying the final document."
-                            .into(),
-                        true,
-                    )
-                    .await?;
+                let text = self.finish(&islands, Finish::Verify).await?;
                 if self.state.lock().success
                     || self.state.stop_requested()
                     || self.state.abort_requested()
@@ -1203,14 +1192,7 @@ impl<A: EngineApi> Context<'_, A> {
             }
             if islands.iter().all(|island| island.done) {
                 if islands.iter().all(|island| island.passed) {
-                    let text = self
-                        .finish(
-                            &islands,
-                            "done",
-                            "All mandatory unit floors pass; verifying final document.".into(),
-                            true,
-                        )
-                        .await?;
+                    let text = self.finish(&islands, Finish::Verify).await?;
                     if !self.config.endless
                         || self.state.lock().success
                         || self.state.stop_requested()
@@ -1228,9 +1210,7 @@ impl<A: EngineApi> Context<'_, A> {
                 return self
                     .finish(
                         &islands,
-                        "stopped",
-                        format!("STOPPED: {}.", reasons.join("; ")),
-                        false,
+                        Finish::Stopped(format!("STOPPED: {}.", reasons.join("; "))),
                     )
                     .await;
             }
@@ -1265,10 +1245,9 @@ impl<A: EngineApi> Context<'_, A> {
                         }
                     })
                 {
-                    return self.finish(&islands, "done",
-                        "All mandatory unit floors pass (a limit ended the search for margin); verifying final document.".into(), true).await;
+                    return self.finish(&islands, Finish::Verify).await;
                 }
-                return self.finish(&islands, "stopped", outcome, false).await;
+                return self.finish(&islands, Finish::Stopped(outcome)).await;
             }
             for island in islands.iter_mut().filter(|island| {
                 !self.config.endless
@@ -1325,12 +1304,14 @@ impl<A: EngineApi> Context<'_, A> {
                         .map(|(name, issue)| format!(" {}: {issue}.", super::short(name)))
                         .collect::<String>()
                 };
+                self.state
+                    .event("writers_exhausted", json!({"iteration": iteration}));
                 return self
                     .finish(
                         &islands,
-                        "stopped",
-                        format!("STOPPED: all writers were skipped after repeated errors.{issues}"),
-                        false,
+                        Finish::Stopped(format!(
+                            "STOPPED: all writers were skipped after repeated errors.{issues}"
+                        )),
                     )
                     .await;
             }
@@ -1352,6 +1333,8 @@ impl<A: EngineApi> Context<'_, A> {
                 dead = if reached == 0 { dead + 1 } else { 0 };
             }
             if mostly_throttled || (reached == 0 && !cut) {
+                let terminal =
+                    reached == 0 && dead >= self.config.dead_rounds && !self.config.endless;
                 let mut wait = (self.config.backoff * dead.max(1) as f64)
                     .max(retry.unwrap_or(0.0))
                     .min(self.config.max_rate_wait);
@@ -1360,7 +1343,8 @@ impl<A: EngineApi> Context<'_, A> {
                 }
                 self.state.event(if reached == 0 { "writers_unreachable" } else { "writers_throttled" },
                     json!({"iteration": iteration, "streak": dead, "limit": self.config.dead_rounds,
-                        "throttled": throttled, "tries": planned, "retry_after": retry, "wait": round(wait, 2)}));
+                        "throttled": throttled, "tries": planned, "retry_after": retry, "wait": round(wait, 2),
+                        "terminal": terminal}));
                 if reached == 0 {
                     self.state.log(
                         format!(
@@ -1369,9 +1353,9 @@ impl<A: EngineApi> Context<'_, A> {
                         ),
                         "yellow",
                     );
-                    if dead >= self.config.dead_rounds && !self.config.endless {
-                        return self.finish(&islands, "stopped", format!(
-                            "STOPPED: the writers could not be reached in {} rounds in a row.", self.config.dead_rounds), false).await;
+                    if terminal {
+                        return self.finish(&islands, Finish::Stopped(format!(
+                            "STOPPED: the writers could not be reached in {} rounds in a row.", self.config.dead_rounds))).await;
                     }
                 } else {
                     self.state.log(format!("round {iteration}: {throttled} of {} writer calls throttled; not counted toward patience", planned), "yellow");

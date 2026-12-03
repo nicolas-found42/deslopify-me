@@ -1,5 +1,4 @@
 mod evidence;
-mod math;
 mod native;
 mod plan;
 mod report;
@@ -11,27 +10,24 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
-use crate::battery::{self, DEFAULT_JUDGE, Param, canonical_digest};
+use crate::battery::{self, DEFAULT_JUDGE, Param, canonical_digest, text_hash};
 use crate::json::dumps;
+use crate::preservation::{is_blank, is_line_break, is_space};
 
 type Result<T> = std::result::Result<T, String>;
 const SPLITS: &[&str] = &["development", "calibration", "frozen_test"];
 
-fn nonempty(value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|text| !text.trim_matches(calibration_whitespace).is_empty())
+fn frozen_confidence(confidence: f64, parameters: f64) -> f64 {
+    1.0 - (1.0 - confidence) / (2.0 * (parameters + 1.0))
 }
 
-pub(crate) fn calibration_whitespace(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+fn nonempty(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| !is_blank(text))
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(calibration_whitespace)
-        .filter(|word| !word.is_empty())
+    text.split(is_space).filter(|word| !word.is_empty())
 }
 
 pub(crate) fn word_count(text: &str) -> usize {
@@ -40,10 +36,6 @@ pub(crate) fn word_count(text: &str) -> usize {
 
 fn probability(value: &Value) -> bool {
     value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))
-}
-
-pub(crate) fn text_hash(bytes: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(bytes.as_ref()))
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String> {
@@ -57,14 +49,11 @@ pub(crate) fn jsonl(text: &str) -> Result<Vec<Value>> {
 }
 
 fn jsonl_with(text: &str, parse: impl Fn(&str) -> Option<Value>) -> Result<Vec<Value>> {
-    text.split([
-        '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
-        '\u{2029}',
-    ])
-    .enumerate()
-    .filter(|(_, line)| !line.trim_matches(calibration_whitespace).is_empty())
-    .map(|(n, line)| parse(line).ok_or_else(|| format!("invalid JSON on line {}", n + 1)))
-    .collect()
+    text.split(is_line_break)
+        .enumerate()
+        .filter(|(_, line)| !is_blank(line))
+        .map(|(n, line)| parse(line).ok_or_else(|| format!("invalid JSON on line {}", n + 1)))
+        .collect()
 }
 
 pub(crate) fn path_arg(args: &Value, key: &str) -> PathBuf {
@@ -194,7 +183,7 @@ fn load_dataset_for(
         diagnostic,
         &evidence::parent_directory(path)?,
     )?;
-    Ok((meta, records, text_hash(text)))
+    Ok((meta, records, text_hash(&text)))
 }
 
 fn has_exact_keys(value: &Value, keys: &HashSet<&str>) -> bool {
@@ -436,7 +425,7 @@ fn compare_framing(args: &Value) -> Result<()> {
         );
         counts.insert(framing.to_owned(), Value::Object(tally));
     }
-    let cost = rounded(cost, 5);
+    let cost = crate::math::round(cost, 5);
     let report = json!({
         "dataset_digest": digest, "records": records.len(), "threshold": threshold, "cost": cost,
         "summary": summary, "per_parameter": counts,
@@ -469,10 +458,6 @@ fn compare_framing(args: &Value) -> Result<()> {
     print_with_path(&format!("cost ${cost:.4}; wrote "), &out, "")
 }
 
-pub(crate) fn rounded(value: f64, digits: usize) -> f64 {
-    format!("{value:.digits$}").parse().unwrap_or(value)
-}
-
 fn risk_policy(source: &Value, params: &[Param]) -> Result<report::Policy> {
     let policy = report::Policy {
         false_accept: source["max_false_accept"].as_f64().unwrap_or(f64::NAN),
@@ -487,7 +472,7 @@ fn risk_policy(source: &Value, params: &[Param]) -> Result<report::Policy> {
             "risk targets and confidence must be finite and strictly between 0 and 1".into(),
         );
     }
-    if (1.0 + report::frozen_confidence(policy.confidence, params.len())) / 2.0 >= 1.0 {
+    if (1.0 + frozen_confidence(policy.confidence, params.len() as f64)) / 2.0 >= 1.0 {
         return Err("p must be in the range 0.0 < p < 1.0".into());
     }
     Ok(policy)

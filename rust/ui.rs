@@ -796,19 +796,7 @@ impl<'a> App<'a> {
                     && resolved
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            [
-                                "input.txt",
-                                "best.txt",
-                                "report.md",
-                                "evaluation.json",
-                                "history.json",
-                                "events.jsonl",
-                                "requests",
-                            ]
-                            .iter()
-                            .any(|reserved| focaccia::CaseFold::Full.case_eq(name, reserved))
-                        }))
+                        .is_some_and(runner::reserved_run_name))
         });
         let write = if path.as_os_str().as_encoded_bytes().contains(&0) {
             Err(io::Error::other("embedded null byte"))

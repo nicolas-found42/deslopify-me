@@ -37,7 +37,7 @@ fn parameter_name<'a>(id: &str, label: &'a str) -> &'a str {
 
 use super::dialog::Menu;
 use super::policy::{ParameterScore, Scorecard, parameters as active_parameters, valid_score};
-use super::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, Style, width, wrap};
+use super::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, Style, rgb, width, wrap};
 use crate::preservation::word_count;
 use crate::{
     engine::{Candidate, RunState, Snapshot},
@@ -50,46 +50,14 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const COLOR_WHITE: Color = Color::Rgb {
-    r: 196,
-    g: 197,
-    b: 181,
-};
-const COLOR_LINK: Color = Color::Rgb {
-    r: 175,
-    g: 199,
-    b: 222,
-};
-const COLOR_GOOD: Color = Color::Rgb {
-    r: 135,
-    g: 215,
-    b: 135,
-};
-const COLOR_WARN: Color = Color::Rgb {
-    r: 255,
-    g: 215,
-    b: 95,
-};
-const COLOR_BAD: Color = Color::Rgb {
-    r: 255,
-    g: 107,
-    b: 107,
-};
-const COLOR_CYAN: Color = Color::Rgb {
-    r: 88,
-    g: 209,
-    b: 235,
-};
-const ACCENT: Color = Color::Rgb {
-    r: 229,
-    g: 81,
-    b: 186,
-};
-const GREY_50: Color = Color::Rgb {
-    r: 128,
-    g: 128,
-    b: 128,
-};
+const COLOR_WHITE: Color = rgb(196, 197, 181);
+const COLOR_LINK: Color = rgb(175, 199, 222);
+const COLOR_GOOD: Color = rgb(135, 215, 135);
+const COLOR_WARN: Color = rgb(255, 215, 95);
+const COLOR_BAD: Color = rgb(255, 107, 107);
+const COLOR_CYAN: Color = rgb(88, 209, 235);
+const ACCENT: Color = rgb(229, 81, 186);
+const GREY_50: Color = rgb(128, 128, 128);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Section {
@@ -153,7 +121,7 @@ pub enum Action {
     Section(Section),
 }
 
-type Line = Vec<(String, Style)>;
+type Line<T = Style> = Vec<(String, T)>;
 
 fn text(text: impl Into<String>, style: Style) -> Line {
     vec![(text.into(), style)]
@@ -379,39 +347,36 @@ impl Dashboard {
             frame.fill(width, y, 1, 1, Style::new(Color::Reset, BACKGROUND));
             frame.widget_boundary(width, y);
         }
+        let position = if self.section == Some(Section::Log) && self.scroll > 0 {
+            self.log_rows.get(self.scroll).cloned().flatten()
+        } else {
+            None
+        };
         if self.section == Some(Section::Log) {
-            let position = (self.scroll > 0)
-                .then(|| self.log_rows.get(self.scroll).cloned().flatten())
-                .flatten();
-            let mut lines = vec![None];
-            let inner = if width < 28 {
-                width
-            } else {
-                width.saturating_sub(4)
-            };
-            lines.extend(
-                log_content(st, inner, PanelMode::default())
-                    .into_iter()
-                    .map(|(_, anchor)| anchor),
-            );
-            if width >= 28 {
-                lines.push(None);
-            }
-            if let Some(position) = position {
-                self.scroll = lines
-                    .iter()
-                    .position(|item| item.as_ref() == Some(&position))
-                    .unwrap_or_else(|| lines.len().saturating_sub(available));
-            }
-            self.log_rows = lines;
+            self.log_rows.clear();
         }
-        let grids = dashboard_flow(st, result, width, available, self.section, alive);
+        let grids = dashboard_flow(
+            st,
+            result,
+            width,
+            available,
+            self.section,
+            alive,
+            |anchor| self.log_rows.push(anchor),
+        );
+        if let Some(position) = position {
+            self.scroll = self
+                .log_rows
+                .iter()
+                .position(|item| item.as_ref() == Some(&position))
+                .unwrap_or_else(|| self.log_rows.len().saturating_sub(available));
+        }
         let max_height = grids.iter().map(DashboardGrid::height).sum::<usize>();
         self.scroll = self.scroll.min(max_height.saturating_sub(available));
         self.scrollbar_visible =
             max_height > available || (max_height == available && self.scrollbar_visible);
         if self.scrollbar_visible && max_height == available {
-            let track = Style::new(LIGHT, Color::Rgb { r: 0, g: 0, b: 0 });
+            let track = Style::new(LIGHT, rgb(0, 0, 0));
             frame.fill(width, header, 1, available, track);
         } else {
             super::setup::setup_layout::scrollbar(
@@ -456,9 +421,9 @@ impl Dashboard {
         y: usize,
         left: usize,
         w: usize,
-        entry: &(Line, Option<Action>),
+        entry: &(Line, Option<RowActions>),
     ) {
-        let (line, action) = entry;
+        let (line, actions) = entry;
         let mut x = left;
         for (segment, style) in line {
             let remaining = (left + w).saturating_sub(x);
@@ -473,50 +438,28 @@ impl Dashboard {
                 frame.text(x, y, segment, remaining, *style);
                 frame.segment(x, y);
             }
-            let len = width(segment);
-            if style.fg == COLOR_LINK && style.underline {
-                let action = match (self.section, segment.trim()) {
-                    (Some(Section::Result), "c Copy result") => Some(Action::Copy),
-                    (Some(Section::Result), "w Save result" | "w" | "Save result") => {
-                        Some(Action::Save)
-                    }
-                    (Some(Section::Result), "u Use result as input") => Some(Action::Reuse),
-                    (Some(Section::Result), "b Back to setup") => Some(Action::Back),
-                    (Some(Section::Result), "v Compare text") => Some(Action::Compare),
-                    (
-                        Some(Section::Result),
-                        "Run summary and reason" | "Run" | "summary and reason",
-                    ) => Some(Action::Section(Section::Summary)),
-                    (
-                        _,
-                        "t Read best text" | "Read best text" | "t View result" | "View result",
-                    ) => Some(Action::Best),
-                    _ => None,
-                };
-                if let Some(action) = action {
-                    self.hits.push((y, x..x + len, action));
-                }
-            }
-            x += len;
+            x += width(segment);
         }
         if x < left + w && (w < 28 || self.section.is_none()) {
             frame.segment(x, y);
         }
-        if let Some(action) = action {
-            self.hits.push((y, left..left + w, *action));
+        if let Some(actions) = actions {
+            let visible_width = w.min(frame.width.saturating_sub(left));
+            for (span, action) in &actions.spans {
+                let end = span.end.min(visible_width);
+                if span.start < end {
+                    self.hits.push((y, left + span.start..left + end, *action));
+                }
+            }
+            if let Some(action) = actions.row {
+                self.hits.push((y, left..left + w, action));
+            }
         }
     }
 
     fn footer(&mut self, frame: &mut Frame, st: &Snapshot, alive: bool, foot: usize) {
         let width = frame.width;
-        let footer = Style::new(
-            Color::Rgb {
-                r: 225,
-                g: 225,
-                b: 225,
-            },
-            super::terminal::SURFACE,
-        );
+        let footer = Style::new(rgb(225, 225, 225), super::terminal::SURFACE);
         frame.fill(0, foot, width, 1, Style::new(Color::Reset, footer.bg));
         let wide = width >= 66;
         let mut keys = vec![(
@@ -604,7 +547,22 @@ impl Dashboard {
     }
 }
 
-type Panel = Vec<(Line, Option<Action>)>;
+type Panel = Vec<(Line, Option<RowActions>)>;
+
+#[derive(Default)]
+struct RowActions {
+    row: Option<Action>,
+    spans: Vec<(Range<usize>, Action)>,
+}
+
+impl RowActions {
+    fn entire_row(action: Action) -> Self {
+        Self {
+            row: Some(action),
+            spans: Vec::new(),
+        }
+    }
+}
 
 fn push(rows: &mut Panel, value: impl Into<String>, style: Style) {
     rows.push((text(value, style), None));
@@ -645,6 +603,7 @@ fn dashboard_flow(
     height: usize,
     section: Option<Section>,
     alive: bool,
+    log_anchor: impl FnMut(Option<LogLocation>),
 ) -> Vec<DashboardGrid> {
     if section == Some(Section::Units) && st.units.len() > 1 {
         let mut instruction = Vec::new();
@@ -662,7 +621,15 @@ fn dashboard_flow(
         ];
     }
     if let Some(section) = section.filter(|s| *s != Section::Units) {
-        let rows = panel(section, st, result, width, PanelMode::default(), alive);
+        let rows = panel(
+            section,
+            st,
+            result,
+            width,
+            PanelMode::default(),
+            alive,
+            log_anchor,
+        );
         return vec![DashboardGrid::single(width, rows)];
     }
     if width < 28 || height < 6 {
@@ -676,7 +643,7 @@ fn dashboard_flow(
         let mut rows = Vec::new();
         summary(&mut rows, st, width, true);
         if let Some((_, action)) = rows.first_mut() {
-            *action = Some(Action::Section(Section::Summary));
+            *action = Some(RowActions::entire_row(Action::Section(Section::Summary)));
         }
         rows
     };
@@ -698,7 +665,7 @@ fn dashboard_flow(
                 };
                 let blocks = sections
                     .iter()
-                    .map(|&section| (section, panel(section, st, result, w, mode, alive)))
+                    .map(|&section| (section, panel(section, st, result, w, mode, alive, |_| {})))
                     .collect::<Vec<_>>();
                 (w, blocks)
             })
@@ -760,7 +727,10 @@ fn dashboard_flow(
                     ),
                     width,
                 ) {
-                    all.push((row, Some(Action::Section(Section::Units))));
+                    all.push((
+                        row,
+                        Some(RowActions::entire_row(Action::Section(Section::Units))),
+                    ));
                 }
                 grids.push(DashboardGrid::single(width, all));
             } else {
@@ -897,7 +867,10 @@ fn fit_panels(panels: &mut [(Section, Panel)], st: &Snapshot, w: usize, room: us
             ),
             w,
         ) {
-            rows.push((line, Some(Action::Section(*section))));
+            rows.push((
+                line,
+                Some(RowActions::entire_row(Action::Section(*section))),
+            ));
         }
     }
     left
@@ -949,7 +922,10 @@ fn activity_statuses(st: &Snapshot, width: usize) -> Panel {
         ),
         width,
     ) {
-        rows.push((line, Some(Action::Section(Section::Lanes))));
+        rows.push((
+            line,
+            Some(RowActions::entire_row(Action::Section(Section::Lanes))),
+        ));
     }
     rows
 }
@@ -1013,6 +989,7 @@ fn panel(
     w: usize,
     mode: PanelMode,
     alive: bool,
+    mut log_anchor: impl FnMut(Option<LogLocation>),
 ) -> Panel {
     let overview = mode.overview;
     let narrow = w < 28;
@@ -1030,7 +1007,16 @@ fn panel(
         Section::Lanes => lanes(&mut rows, st, inner, mode),
         Section::Funnel => funnel(&mut rows, st, inner, overview),
         Section::Writers => writers(&mut rows, st, inner, mode),
-        Section::Log => logs(&mut rows, st, inner, mode),
+        Section::Log => {
+            log_anchor(None); // Title row.
+            for (line, anchor) in log_content(st, inner, mode) {
+                rows.push((line, None));
+                log_anchor(anchor);
+            }
+            if !narrow {
+                log_anchor(None); // Bottom border.
+            }
+        }
         Section::Result => returned(&mut rows, st, result, inner, alive),
     }
     let label = panel_label(section, st);
@@ -1060,20 +1046,15 @@ fn panel(
                 title.push(("  ".into(), base));
                 title.push((
                     "─".repeat(rule),
-                    Style::new(
-                        Color::Rgb {
-                            r: 65,
-                            g: 74,
-                            b: 81,
-                        },
-                        BACKGROUND,
-                    )
-                    .bold(),
+                    Style::new(rgb(65, 74, 81), BACKGROUND).bold(),
                 ));
             }
         }
         for line in wrap_styled_rows(&title, w).into_iter().rev() {
-            rows.insert(0, (line, Some(Action::Section(section))));
+            rows.insert(
+                0,
+                (line, Some(RowActions::entire_row(Action::Section(section)))),
+            );
         }
         return rows;
     }
@@ -1117,8 +1098,8 @@ fn panel(
             rows.insert(0, (line, None));
         }
     }
-    let mut bordered = vec![(top, Some(Action::Section(section)))];
-    for (line, action) in rows {
+    let mut bordered = vec![(top, Some(RowActions::entire_row(Action::Section(section))))];
+    for (line, mut actions) in rows {
         let used = line.iter().map(|(s, _)| width(s)).sum::<usize>();
         let mut pieces = vec![("│".into(), border), (" ".into(), NORMAL)];
         pieces.extend(line);
@@ -1128,70 +1109,31 @@ fn panel(
         }
         pieces.push((" ".into(), NORMAL));
         pieces.push(("│".into(), border));
-        bordered.push((pieces, action));
+        if let Some(actions) = &mut actions {
+            for (span, _) in &mut actions.spans {
+                *span = span.start + 2..span.end + 2;
+            }
+        }
+        bordered.push((pieces, actions));
     }
     push(&mut bordered, format!("╰{}╯", "─".repeat(w - 2)), border);
     bordered
 }
 
-const INSERTED: Color = Color::Rgb {
-    r: 178,
-    g: 219,
-    b: 190,
-};
-const DELETED: Color = Color::Rgb {
-    r: 226,
-    g: 168,
-    b: 172,
-};
-const SPOTLIGHT_BG: Color = Color::Rgb {
-    r: 38,
-    g: 38,
-    b: 48,
-};
-const LANES_LINK: Color = Color::Rgb {
-    r: 183,
-    g: 187,
-    b: 255,
-};
-const RECENT: Color = Color::Rgb {
-    r: 21,
-    g: 21,
-    b: 21,
-};
+const INSERTED: Color = rgb(178, 219, 190);
+const DELETED: Color = rgb(226, 168, 172);
+const SPOTLIGHT_BG: Color = rgb(38, 38, 48);
+const LANES_LINK: Color = rgb(183, 187, 255);
+const RECENT: Color = rgb(21, 21, 21);
 
 const RUN_HELP: &str = "Writers propose edits. The judge checks meaning before it scores an edit.";
-const SCORE_INK: Color = Color::Rgb {
-    r: 228,
-    g: 228,
-    b: 228,
-};
-const GREY_78: Color = Color::Rgb {
-    r: 198,
-    g: 198,
-    b: 198,
-};
-const GREY_70: Color = Color::Rgb {
-    r: 178,
-    g: 178,
-    b: 178,
-};
-const GREY_74: Color = Color::Rgb {
-    r: 188,
-    g: 188,
-    b: 188,
-};
+const SCORE_INK: Color = rgb(228, 228, 228);
+const GREY_78: Color = rgb(198, 198, 198);
+const GREY_70: Color = rgb(178, 178, 178);
+const GREY_74: Color = rgb(188, 188, 188);
 
-const GREY_82: Color = Color::Rgb {
-    r: 208,
-    g: 208,
-    b: 208,
-};
-const FACT_BLUE: Color = Color::Rgb {
-    r: 180,
-    g: 214,
-    b: 231,
-};
+const GREY_82: Color = rgb(208, 208, 208);
+const FACT_BLUE: Color = rgb(180, 214, 231);
 
 fn run_title(st: &Snapshot, linked: bool) -> Line {
     let (status, color) = status(st);
@@ -1229,7 +1171,7 @@ fn line_width(line: &Line) -> usize {
 }
 
 /// Wrap styled spans on word boundaries and retain each word's trailing spaces.
-fn wrap_styled_rows(parts: &Line, columns: usize) -> Vec<Line> {
+fn wrap_styled_rows<T: Copy>(parts: &Line<T>, columns: usize) -> Vec<Line<T>> {
     static WORD: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\s*\S+\s*").unwrap());
     let sanitized = parts
@@ -1294,7 +1236,7 @@ fn needs_cell_sanitizing(c: char) -> bool {
     matches!(c, '\t' | '\u{7}' | '\u{8}' | '\u{b}' | '\u{c}' | '\r')
 }
 
-fn sanitize_styled_cells(parts: &Line) -> Line {
+fn sanitize_styled_cells<T: Copy>(parts: &Line<T>) -> Line<T> {
     let mut column = 0;
     let mut sanitized = Vec::with_capacity(parts.len());
     for (value, style) in parts {
@@ -1755,7 +1697,7 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
     }
     let mut rows: Panel = wrap_styled_rows(&title, w)
         .into_iter()
-        .map(|line| (line, Some(Action::Section(Summary))))
+        .map(|line| (line, Some(RowActions::entire_row(Action::Section(Summary)))))
         .collect();
     let mut split = facts.len();
     let mut span = w;
@@ -1812,7 +1754,7 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
                 };
                 wrap_styled_rows(&line, span)
                     .into_iter()
-                    .map(|l| (l, Some(Action::Section(f.section))))
+                    .map(|l| (l, Some(RowActions::entire_row(Action::Section(f.section)))))
             })
             .collect::<Panel>()
     };
@@ -1823,7 +1765,7 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
         for ((l, action), (r, alt)) in left.iter_mut().zip(right) {
             l.push((" ".repeat((span + 3).saturating_sub(line_width(l))), NORMAL));
             l.extend(r);
-            *action = action.or(alt);
+            *action = action.take().or(alt);
         }
     }
     rows.extend(left);
@@ -1840,7 +1782,7 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
             line.push(("   ".into(), NORMAL));
         }
         line.extend(next);
-        action.get_or_insert(Action::Section(f.section));
+        action.get_or_insert_with(|| RowActions::entire_row(Action::Section(f.section)));
     }
     if !line.is_empty() {
         rows.push((line, action));
@@ -2142,6 +2084,27 @@ fn push_wrapped_line(rows: &mut Panel, line: &Line, width: usize) {
     );
 }
 
+fn push_wrapped_links(rows: &mut Panel, parts: &[(&str, Style, Option<Action>)], columns: usize) {
+    let parts = parts
+        .iter()
+        .map(|&(label, style, action)| (label.to_owned(), (style, action)))
+        .collect();
+    for wrapped in wrap_styled_rows(&parts, columns) {
+        let mut line = Vec::with_capacity(wrapped.len());
+        let mut col = 0;
+        let mut actions = RowActions::default();
+        for (label, (style, action)) in wrapped {
+            let end = col + width(&label);
+            if let Some(action) = action {
+                actions.spans.push((col..end, action));
+            }
+            col = end;
+            line.push((label, style));
+        }
+        rows.push((line, (!actions.spans.is_empty()).then_some(actions)));
+    }
+}
+
 fn pad_rows<A>(rows: &mut [(Line, Option<A>)], width: usize, style: Style) {
     for (line, _) in rows {
         let width = width.saturating_sub(line_width(line));
@@ -2157,27 +2120,11 @@ fn pad_rows<A>(rows: &mut [(Line, Option<A>)], width: usize, style: Style) {
 
 fn unit_ink(st: &Snapshot, name: &str) -> Color {
     const COLORS: [Color; 6] = [
-        Color::Rgb {
-            r: 175,
-            g: 135,
-            b: 255,
-        },
-        Color::Rgb {
-            r: 95,
-            g: 215,
-            b: 255,
-        },
-        Color::Rgb {
-            r: 255,
-            g: 175,
-            b: 95,
-        },
+        rgb(175, 135, 255),
+        rgb(95, 215, 255),
+        rgb(255, 175, 95),
         COLOR_GOOD,
-        Color::Rgb {
-            r: 215,
-            g: 135,
-            b: 215,
-        },
+        rgb(215, 135, 215),
         COLOR_WARN,
     ];
     st.units
@@ -2358,11 +2305,11 @@ fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize
         },
         BACKGROUND,
     );
-    let action = Some(Action::Unit(i));
+    let action = || Some(RowActions::entire_row(Action::Unit(i)));
     if narrow {
         let mut heading: Panel = wrap_styled_rows(&text(name, title_style), columns)
             .into_iter()
-            .map(|row| (row, action))
+            .map(|row| (row, action()))
             .collect();
         pad_rows(&mut heading, columns, title_style);
         heading.extend(body);
@@ -2378,7 +2325,7 @@ fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize
                 (fill, border),
                 ("─╮".into(), border),
             ],
-            action,
+            action(),
         ));
     } else {
         push(&mut frame, format!("╭{}╮", "─".repeat(columns - 2)), border);
@@ -2386,7 +2333,7 @@ fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize
             .into_iter()
             .rev()
         {
-            body.insert(0, (line, action));
+            body.insert(0, (line, action()));
         }
     }
     for (line, action) in body {
@@ -2510,7 +2457,7 @@ fn part_register(st: &Snapshot, width: usize) -> DashboardGrid {
         }
         wrap_styled_rows(&line, width)
             .into_iter()
-            .map(|row| (row, Some(Action::Unit(index))))
+            .map(|row| (row, Some(RowActions::entire_row(Action::Unit(index)))))
             .collect()
     })
 }
@@ -2630,27 +2577,32 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
     let fresh = !previous.is_empty()
         && !clean
         && changed.is_some_and(|at| (0.0..12.0).contains(&(current_time() - at)));
-    let mut controls = text(
+    let mut controls = vec![(
         if !clean || done {
             "v Change text view · "
         } else {
             "v Change text view"
         },
         muted,
-    );
+        None,
+    )];
     if !clean || done {
         let link = if done {
             "t View result"
         } else {
             "t Read best text"
         };
-        controls.push((link.into(), Style::new(COLOR_LINK, BACKGROUND).underline()));
+        controls.push((
+            link,
+            Style::new(COLOR_LINK, BACKGROUND).underline(),
+            Some(Action::Best),
+        ));
     }
     if selected.is_some() {
-        controls.push((" · [ or ] Switch unit".into(), muted));
+        controls.push((" · [ or ] Switch unit", muted, None));
     }
     let start = rows.len();
-    push_wrapped_line(rows, &controls, display);
+    push_wrapped_links(rows, &controls, display);
     if latest && previous.is_empty() {
         add_wrapped(rows, "There is no new best text yet.", display, muted);
     }
@@ -2887,11 +2839,15 @@ fn candidate(rows: &mut Panel, c: &Candidate, st: &Snapshot, w: usize) {
     } else {
         "t Read best text"
     };
-    let controls = vec![
-        (best.into(), Style::new(COLOR_LINK, BACKGROUND).underline()),
-        (" · ← Previous · → Next".into(), grey),
+    let controls = [
+        (
+            best,
+            Style::new(COLOR_LINK, BACKGROUND).underline(),
+            Some(Action::Best),
+        ),
+        (" · ← Previous · → Next", grey, None),
     ];
-    push_wrapped_line(rows, &controls, display);
+    push_wrapped_links(rows, &controls, display);
     push_wrapped_line(rows, &try_outcome(st, c, true), display);
     let mut details = Vec::new();
     if !c.label.is_empty() {
@@ -3025,7 +2981,7 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, border
                 format!("View all {total} parameters ↗"),
                 Style::new(COLOR_LINK, BACKGROUND).underline(),
             ),
-            Some(Action::Section(Section::Parameters)),
+            Some(RowActions::entire_row(Action::Section(Section::Parameters))),
         ));
         return;
     }
@@ -3098,7 +3054,7 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, border
                 ),
                 Style::new(COLOR_LINK, BACKGROUND).underline(),
             ),
-            Some(Action::Section(Section::Parameters)),
+            Some(RowActions::entire_row(Action::Section(Section::Parameters))),
         ));
     }
 }
@@ -3629,7 +3585,7 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
                 "All tries and stages",
                 Style::new(LANES_LINK, BACKGROUND).underline(),
             ),
-            Some(Action::Section(Section::Lanes)),
+            Some(RowActions::entire_row(Action::Section(Section::Lanes))),
         ));
     }
 }
@@ -3749,7 +3705,7 @@ fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         if present.count() > 0 {
             rows.push((
                 text("All try outcomes", link),
-                Some(Action::Section(Section::Funnel)),
+                Some(RowActions::entire_row(Action::Section(Section::Funnel))),
             ));
         }
     } else {
@@ -3863,7 +3819,7 @@ fn writers(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
                 "Full writer statistics",
                 Style::new(COLOR_LINK, BACKGROUND).underline(),
             ),
-            Some(Action::Section(Section::Writers)),
+            Some(RowActions::entire_row(Action::Section(Section::Writers))),
         ));
     }
 }
@@ -3874,14 +3830,6 @@ struct LogLocation {
     message: String,
     appearance: usize,
     line: usize,
-}
-
-fn logs(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
-    rows.extend(
-        log_content(st, w, mode)
-            .into_iter()
-            .map(|(line, _)| (line, None)),
-    );
 }
 
 fn log_content(st: &Snapshot, w: usize, mode: PanelMode) -> Vec<(Line, Option<LogLocation>)> {
@@ -3929,11 +3877,7 @@ fn log_content(st: &Snapshot, w: usize, mode: PanelMode) -> Vec<(Line, Option<Lo
                 "red" => COLOR_BAD,
                 "yellow" => COLOR_WARN,
                 "green" => COLOR_GOOD,
-                "cyan" => crossterm::style::Color::Rgb {
-                    r: 141,
-                    g: 216,
-                    b: 248,
-                },
+                "cyan" => rgb(141, 216, 248),
                 "dim" => GREY_74,
                 _ => SCORE_INK,
             },
@@ -4128,21 +4072,26 @@ fn returned(rows: &mut Panel, st: &Snapshot, result: &str, w: usize, alive: bool
     };
     add_wrapped(rows, description, display, NORMAL);
     let link = Style::new(COLOR_LINK, BACKGROUND).underline();
-    for (left, right) in [
-        ("c Copy result", "w Save result"),
-        ("u Use result as input", "b Back to setup"),
-        ("v Compare text", "Run summary and reason"),
+    for ((left, left_action), (right, right_action)) in [
+        (
+            ("c Copy result", Action::Copy),
+            ("w Save result", Action::Save),
+        ),
+        (
+            ("u Use result as input", Action::Reuse),
+            ("b Back to setup", Action::Back),
+        ),
+        (
+            ("v Compare text", Action::Compare),
+            ("Run summary and reason", Action::Section(Section::Summary)),
+        ),
     ] {
-        let actions = vec![
-            (left.into(), link),
-            ("  ·  ".into(), NORMAL),
-            (right.into(), link),
+        let actions = [
+            (left, link, Some(left_action)),
+            ("  ·  ", NORMAL, None),
+            (right, link, Some(right_action)),
         ];
-        rows.extend(
-            wrap_styled_rows(&actions, display)
-                .into_iter()
-                .map(|line| (line, None)),
-        );
+        push_wrapped_links(rows, &actions, display);
     }
     push(rows, "", NORMAL);
     for line in wrap_styled_rows(&text(result, Style::new(COLOR_WHITE, BACKGROUND)), display) {
@@ -4560,6 +4509,135 @@ mod dashboard_fixture {
         dashboard.open(Section::Overview);
         assert!(dashboard.finish());
         assert_eq!(dashboard.section, Some(Section::Result));
+    }
+
+    #[test]
+    fn log_scroll_follows_the_message_across_append_resize_and_eviction() {
+        let mut state = busy(100.0);
+        state.logq = (0..300)
+            .map(|n| {
+                (
+                    n as f64,
+                    format!("message {n} with wrapped text"),
+                    "cyan".into(),
+                )
+            })
+            .collect();
+        let mut dashboard = Dashboard::default();
+        dashboard.open(Section::Log);
+        let render = |dashboard: &mut Dashboard, state: &Snapshot, width| {
+            dashboard.render(&mut Frame::new(width, 8), state, true, "");
+        };
+        render(&mut dashboard, &state, 80);
+        dashboard.scroll = dashboard
+            .log_rows
+            .iter()
+            .position(|row| {
+                row.as_ref()
+                    .is_some_and(|row| row.time == 250.0_f64.to_bits())
+            })
+            .unwrap();
+        let anchor = dashboard.log_rows[dashboard.scroll].clone();
+        state.logq.pop_front();
+        state
+            .logq
+            .push_back((300.0, "new message".into(), "cyan".into()));
+        for width in [80, 16, 29, 42] {
+            render(&mut dashboard, &state, width);
+            assert!(dashboard.log_rows[dashboard.scroll] == anchor);
+        }
+        state.logq.retain(|(time, _, _)| *time > 250.0);
+        render(&mut dashboard, &state, 42);
+        assert_eq!(
+            dashboard.scroll,
+            dashboard.log_rows.len() - dashboard.viewport.1
+        );
+    }
+
+    #[test]
+    fn wrapped_save_result_keeps_both_fragments_clickable() {
+        let mut finished = busy(current_time());
+        finished.status = "done".into();
+        finished.outcome_code = "PASS".into();
+        finished.success = true;
+        let mut dashboard = Dashboard::default();
+        dashboard.open(Section::Result);
+        dashboard.render(&mut Frame::new(16, 30), &finished, false, BEST);
+
+        let fragments: Vec<_> = dashboard
+            .hits
+            .iter()
+            .filter_map(|(y, span, action)| matches!(action, Action::Save).then_some((*y, span)))
+            .collect();
+        let [(first_row, first), (second_row, second)] = fragments.as_slice() else {
+            panic!("expected two clickable Save fragments, got {fragments:?}");
+        };
+        assert_eq!(*first, &(3..10));
+        assert_eq!(*second, &(0..6));
+        assert_eq!(*first_row + 1, *second_row);
+        assert!(matches!(dashboard.click(3, *first_row), Action::Save));
+        assert!(matches!(dashboard.click(5, *second_row), Action::Save));
+        assert!(matches!(dashboard.click(2, *first_row), Action::None));
+        assert!(matches!(dashboard.click(10, *first_row), Action::None));
+        assert!(matches!(dashboard.click(6, *second_row), Action::None));
+
+        dashboard.render(&mut Frame::new(36, 30), &finished, false, BEST);
+        let (row, _, _) = dashboard
+            .hits
+            .iter()
+            .find(|(_, span, action)| span.start == 2 && matches!(action, Action::Copy))
+            .expect("expected Copy inside the left border");
+        assert!(matches!(dashboard.click(1, *row), Action::None));
+        assert!(matches!(dashboard.click(14, *row), Action::Copy));
+        assert!(matches!(dashboard.click(15, *row), Action::None));
+        assert!(matches!(dashboard.click(20, *row), Action::Save));
+        assert!(matches!(dashboard.click(32, *row), Action::Save));
+        assert!(matches!(dashboard.click(33, *row), Action::None));
+    }
+
+    #[test]
+    fn wrapped_best_link_works_in_draft_and_candidate_views() {
+        let mut state = busy(current_time());
+        state.diff_mode = "source".into();
+        let mut dashboard = Dashboard::default();
+        for spotlight in [None, Some(0)] {
+            state.spotlight = spotlight;
+            dashboard.open(Section::Text);
+            dashboard.render(&mut Frame::new(12, 24), &state, true, "");
+
+            let fragments: Vec<_> = dashboard
+                .hits
+                .iter()
+                .filter(|(_, _, action)| matches!(action, Action::Best))
+                .collect();
+            assert_eq!(fragments.len(), 2, "spotlight: {spotlight:?}");
+            for (y, span, _) in fragments {
+                assert!(matches!(dashboard.click(span.start, *y), Action::Best));
+                assert!(matches!(dashboard.click(span.end - 1, *y), Action::Best));
+                assert!(matches!(dashboard.click(span.end, *y), Action::None));
+            }
+        }
+    }
+
+    #[test]
+    fn visible_span_takes_precedence_over_its_row_action() {
+        let mut dashboard = Dashboard::default();
+        let mut frame = Frame::new(8, 1);
+        let entry = (
+            text("an action", NORMAL),
+            Some(RowActions {
+                row: Some(Action::Section(Section::Summary)),
+                spans: vec![(3..9, Action::Best)],
+            }),
+        );
+        dashboard.draw_line(&mut frame, 0, 1, 6, &entry);
+        assert!(matches!(
+            dashboard.click(3, 0),
+            Action::Section(Section::Summary)
+        ));
+        assert!(matches!(dashboard.click(4, 0), Action::Best));
+        assert!(matches!(dashboard.click(6, 0), Action::Best));
+        assert!(matches!(dashboard.click(7, 0), Action::None));
     }
 
     #[test]

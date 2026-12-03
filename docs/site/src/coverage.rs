@@ -53,11 +53,10 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     outcomes.extend(quoted(status));
     references(site, "reference/outcomes.md", outcomes, problems);
 
-    let reserved = between(
-        source_function(&runner, "fn reserve("),
-        "let names = [",
-        "];",
-    );
+    let reserved = between(&runner, "const RUN_FILES: &[&str] = &[", "];");
+    if reserved.trim().is_empty() {
+        problems.push("Could not read the reserved run filenames".into());
+    }
     let mut artifacts = quoted(reserved).collect::<BTreeSet<_>>();
     let preferences = source_function(&runner, "fn preferences_path(");
     artifacts.extend(

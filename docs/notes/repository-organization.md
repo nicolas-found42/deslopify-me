@@ -50,7 +50,7 @@ The search loop decides whether to continue, wait for writers, or verify the doc
 
 The December architecture review compared 144 synthetic inputs before and after these changes. The comparisons covered detected spans, editable and semantic views, sentences, units, source facts, preservation reports, and diagnostic findings. All outputs matched byte for byte. The search fixtures separately compare returned text, prompt hashes, and saved run files. [Search fixture checks](../../rust/engine/search_parity.rs) · [Saved-file comparisons](../../rust/engine/artifact_parity.rs)
 
-The review also examined the six command entry points, terminal UI, observer, providers, calibration, benchmark, corpus floors, and documentation build. Several findings would change an observable contract. Examples include how the benchmark counts repeated writer IDs, how the observer diagnoses a cancelled round, and which saved corpus scores can establish floor provenance. These changes were deferred. [Benchmark settings](../../rust/bench.rs) · [Observer verdict](../../rust/observe/summary.rs) · [Saved corpus scores](../../rust/corpus_floors.rs)
+The benchmark counts repeated writers by their resolved provider and model. The observer reads versioned logs and uses writer-availability events to diagnose a stopped run. The corpus floor study checks the provenance recorded when each sample was scored before reusing that score. [Benchmark settings](../../rust/bench.rs) · [Observer verdict](../../rust/observe/summary.rs) · [Saved corpus scores](../../rust/corpus_floors.rs)
 
 ## Developer checks
 

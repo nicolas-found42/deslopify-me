@@ -1,11 +1,8 @@
 use crate::json::dumps;
+use crate::math::{binomial_upper, power};
 use serde_json::{Map, Value, json};
 
-use super::{
-    Result,
-    math::{binomial_upper, power},
-    write_jsonl,
-};
+use super::{Result, write_jsonl};
 
 const GENRES: &[&str] = &[
     "work email",
@@ -60,7 +57,7 @@ pub(super) fn compute(parameters: i64, target: f64, confidence: f64) -> Result<V
         );
     }
     let alpha = 1.0 - power(target, 1.0 / parameters as f64);
-    let promotion_confidence = 1.0 - (1.0 - confidence) / (2.0 * (parameters as f64 + 1.0));
+    let promotion_confidence = super::frozen_confidence(confidence, parameters as f64);
     let clean_pass = |rate: f64, units: i64| power(1.0 - rate, parameters as f64 * units as f64);
     let rates = [alpha, 0.005, 0.01, 0.02, 0.05, 0.10]
         .into_iter()

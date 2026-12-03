@@ -9,7 +9,7 @@ Each line of [`events.jsonl`](run-folder.md#events.jsonl) is one JSON event. Eve
 [Run records](../learn/run-records.md#events) explains how to use them.
 
 ```jsonl
-{"t": 0.0, "ts": 1796215503.1, "kind": "run_start", "k": 12, "patience": 6, "parameters": 31}
+{"t": 0.0, "ts": 1796215503.1, "kind": "run_start", "schema_version": 1, "k": 12, "patience": 6, "parameters": 31}
 {"t": 41.3, "ts": 1796215544.4, "kind": "try", "iteration": 1, "unit": "u0", "outcome": "semantic", "seconds": 9.8}
 ```
 
@@ -17,7 +17,9 @@ Each line of [`events.jsonl`](run-folder.md#events.jsonl) is one JSON event. Eve
 
 ### `run_start`
 
-The settings: writers, `k`, patience, polish, budget, time limit, profile, judge, the number of parameters, every floor, the meaning audit's floor, the writer failure limits, the word count, and each unit. See [the search](../learn/search.md).
+Every nonempty run log starts with a single `run_start` record. Its `schema_version` identifies the event format. Messages recorded during initialization follow that header and retain their original timestamps. The observer and native calibration replay require version 1. Generate a fresh run to inspect or replay an unversioned log.
+
+If initialization fails, the header records the source hash. After successful initialization it includes the settings: writers, `k`, patience, polish, budget, time limit, profile, judge, the number of parameters, every floor, the meaning audit's floor, the writer failure limits, the word count, and each unit. See [the search](../learn/search.md).
 
 ### `run_end`
 
@@ -79,7 +81,11 @@ A writer dropped for the rest of the run, with `why` (an account error, or error
 
 ### `writers_unreachable`
 
-A round in which no writer call got through, with the streak so far and the limit. See [when a writer fails](../learn/writer-team.md#when-a-writer-fails).
+A round in which no writer call got through. The record includes the round number, the streak so far, its limit, and whether it stopped the run. The observer counts this round even if the run stopped before writing the round summary. See [when a writer fails](../learn/writer-team.md#when-a-writer-fails).
+
+### `writers_exhausted`
+
+The run stopped because it ran out of available writers. The observer uses this event when explaining a terminal writer failure. See [run verdicts](../learn/run-records.md#verdicts).
 
 ### `writers_throttled`
 

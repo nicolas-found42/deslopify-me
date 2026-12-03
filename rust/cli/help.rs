@@ -1,5 +1,4 @@
 use super::{Action, ActionKind, Parser};
-use indexmap::IndexMap;
 use serde::Deserialize;
 use std::{collections::VecDeque, sync::LazyLock};
 
@@ -202,22 +201,13 @@ impl Parser {
         format!("{prefix}{}", lines.join("\n"))
     }
 
-    fn entries<'a>(
-        &'a self,
-        group: &'a IndexMap<String, Vec<String>>,
-        color: bool,
-    ) -> Vec<Entry<'a>> {
+    fn entries<'a>(&'a self, group: Vec<&'a Action>, color: bool) -> Vec<Entry<'a>> {
         let mut entries = Vec::new();
-        for (dest, words) in group {
-            let action = self
-                .actions
-                .iter()
-                .find(|action| &action.dest == dest)
-                .expect("help group references a command action");
+        for action in group {
             entries.push(Entry {
                 label: DisplayText::new(color, |c| action.label(c)),
                 indent: 2,
-                words,
+                words: &action.help,
             });
             if action.kind == ActionKind::SubParsers {
                 for (name, child) in &self.children {
@@ -245,10 +235,34 @@ impl Parser {
             }
             None => {}
         }
-        let groups: Vec<_> = self
-            .groups
+        let custom = self.groups.iter().map(|(name, members)| {
+            let actions = members
+                .iter()
+                .map(|dest| {
+                    self.actions
+                        .iter()
+                        .find(|action| &action.dest == dest)
+                        .expect("help group references a command action")
+                })
+                .collect();
+            (name.as_str(), actions)
+        });
+        let (positional, options): (Vec<_>, Vec<_>) = self
+            .actions
             .iter()
-            .map(|(name, group)| (name, self.entries(group, color)))
+            .filter(|action| {
+                !self
+                    .groups
+                    .values()
+                    .flatten()
+                    .any(|dest| dest == &action.dest)
+            })
+            .partition(|action| action.options.is_empty());
+        let groups: Vec<_> = [("positional arguments", positional), ("options", options)]
+            .into_iter()
+            .chain(custom)
+            .filter(|(_, actions)| !actions.is_empty())
+            .map(|(name, actions)| (name, self.entries(actions, color)))
             .collect();
         let max_label = groups
             .iter()

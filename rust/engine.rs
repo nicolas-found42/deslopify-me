@@ -237,40 +237,7 @@ impl EngineError {
     }
 
     pub fn classification(&self) -> &'static str {
-        let message = self.message.to_lowercase();
-        const FATAL_WORDS: [&str; 12] = [
-            "insufficient balance",
-            "insufficient_quota",
-            "no resource package",
-            "recharge",
-            "billing issue",
-            "billing_not_configured",
-            "subscription plan",
-            "invalid api key",
-            "incorrect api key",
-            "unauthorized",
-            "model_not_found",
-            "does not exist",
-        ];
-        if matches!(self.status, Some(401..=404))
-            || FATAL_WORDS.iter().any(|word| message.contains(word))
-        {
-            "fatal"
-        } else if matches!(
-            self.kind.as_str(),
-            "RateLimitError"
-                | "APIConnectionError"
-                | "APITimeoutError"
-                | "InternalServerError"
-                | "ServiceUnavailableError"
-                | "ConnectError"
-                | "ReadTimeout"
-                | "TimeoutError"
-        ) {
-            "transient"
-        } else {
-            "other"
-        }
+        crate::providers::classify_error(&self.kind, self.status, &self.message)
     }
 
     pub fn event_data(&self) -> Value {
@@ -451,9 +418,7 @@ pub(crate) fn probability(value: f64, name: &str) -> Result<f64, EngineError> {
     }
 }
 
-pub(crate) fn round(value: f64, digits: usize) -> f64 {
-    format!("{value:.digits$}").parse().unwrap_or(value)
-}
+pub(crate) use crate::math::round;
 
 pub(crate) fn prefix(value: &str, len: usize) -> &str {
     value

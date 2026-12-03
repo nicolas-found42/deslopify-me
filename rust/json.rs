@@ -4,6 +4,22 @@ use serde_json::Value;
 use std::fmt::Write;
 
 pub(crate) const COUNT_FIELDS: &[&str] = &["k", "patience", "polish", "max_iters", "unit_words"];
+pub(crate) const RUN_EVENT_SCHEMA_VERSION: u64 = 1;
+
+pub(crate) fn validate_run_event_version(events: &[Value]) -> Result<(), String> {
+    let Some((start, rest)) = events.split_first() else {
+        return Ok(());
+    };
+    if start["kind"] != "run_start"
+        || start["schema_version"].as_u64() != Some(RUN_EVENT_SCHEMA_VERSION)
+        || rest.iter().any(|event| event["kind"] == "run_start")
+    {
+        return Err(format!(
+            "expected the log to begin with its only run_start event with schema_version {RUN_EVENT_SCHEMA_VERSION}"
+        ));
+    }
+    Ok(())
+}
 
 /// Only these settings use decimal strings internally when they exceed the
 /// JSON library's native integer range. The strings are always canonical ASCII.
@@ -29,10 +45,45 @@ pub(crate) fn count_from_token(token: &str) -> Option<Value> {
     )
 }
 
+pub(crate) fn parse_event(line: &str) -> Option<Value> {
+    let ordinary: Option<Value> = serde_json::from_str(line).ok();
+    if ordinary
+        .as_ref()
+        .is_some_and(|event| event["kind"] != "run_start")
+    {
+        return ordinary;
+    }
+    let Some(members) = object_members(line) else {
+        return ordinary;
+    };
+    let is_start = members
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "kind")
+        .is_some_and(|(_, token)| {
+            serde_json::from_str::<String>(token).is_ok_and(|kind| kind == "run_start")
+        });
+    if !is_start {
+        return ordinary;
+    }
+    members
+        .into_iter()
+        .map(|(key, token)| {
+            let value = if COUNT_FIELDS.contains(&key.as_str()) {
+                observed_count(token)
+            } else {
+                serde_json::from_str(token).ok()
+            }?;
+            Some((key, value))
+        })
+        .collect::<Option<serde_json::Map<String, Value>>>()
+        .map(Value::Object)
+}
+
 // Keep exact integers distinguishable from quoted fields in older event logs.
 const OBSERVED_COUNT: &str = "\0deslop-count:";
 
-pub(crate) fn observed_count(token: &str) -> Option<Value> {
+fn observed_count(token: &str) -> Option<Value> {
     if let Some(value) = count_from_token(token) {
         if let Some(digits) = wide_count(&value) {
             return Some(format!("{OBSERVED_COUNT}{digits}").into());
@@ -157,6 +208,31 @@ fn quoted(output: &mut String, value: &str, ascii: bool, escaped: bool) {
         }
     }
     output.push('"');
+}
+
+pub(crate) fn repr(value: &Value, quote: fn(&str) -> String) -> String {
+    match value {
+        Value::String(s) => quote(s),
+        Value::Array(array) => format!(
+            "[{}]",
+            array
+                .iter()
+                .map(|value| repr(value, quote))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(map) => format!(
+            "{{{}}}",
+            map.iter()
+                .map(|(key, value)| format!("{}: {}", quote(key), repr(value, quote)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(_) => dumps(value, None, false),
+    }
 }
 
 pub fn dumps(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String {

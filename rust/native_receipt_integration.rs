@@ -1,21 +1,16 @@
 //! Receipt replay from unmodified artifacts saved by the real native CLI.
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use serde_json::{Value, json};
 
 use crate::calibration::replay_fixture_receipt;
 
-struct Scratch(PathBuf);
+use crate::test_support::Scratch;
 
 impl Scratch {
     fn copy(source: &Path) -> Self {
-        let path = env::temp_dir().join(format!("deslop-receipt-tamper-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        let scratch = Self(path);
+        let scratch = Scratch::new("receipt-tamper");
         let requests = scratch.0.join("requests");
         fs::create_dir(&requests).unwrap();
         for name in [
@@ -32,12 +27,6 @@ impl Scratch {
             fs::copy(entry.path(), requests.join(entry.file_name())).unwrap();
         }
         scratch
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -59,11 +48,40 @@ fn rejects(source: &Path, path: &Path, change: impl FnOnce(&mut Value)) {
     );
 }
 
+fn rejects_event_versions(source: &Path) {
+    let scratch = Scratch::copy(source);
+    replay_fixture_receipt(&scratch.0).expect("unmodified receipt copy must pass");
+    let file = scratch.0.join("events.jsonl");
+    let original = fs::read_to_string(&file).unwrap();
+    let mut events: Vec<Value> = original
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let start = events
+        .iter()
+        .position(|event| event["kind"] == "run_start")
+        .expect("CLI fixture has a run_start event");
+    let unsupported = crate::json::RUN_EVENT_SCHEMA_VERSION + 1;
+    for version in [None, Some(json!(unsupported))] {
+        let event = events[start].as_object_mut().unwrap();
+        if let Some(version) = version {
+            event.insert("schema_version".into(), version);
+        } else {
+            event.remove("schema_version");
+        }
+        let body = events.iter().map(Value::to_string).collect::<Vec<_>>();
+        fs::write(&file, body.join("\n") + "\n").unwrap();
+        let error = replay_fixture_receipt(&scratch.0).unwrap_err();
+        assert!(error.contains("schema_version"), "{error}");
+    }
+}
+
 #[test]
 #[ignore = "requires saved loopback CLI fixtures in DESLOP_NATIVE_RECEIPT_TEST_DIR"]
 fn real_native_cli_receipts() {
-    let root =
-        PathBuf::from(env::var_os("DESLOP_NATIVE_RECEIPT_TEST_DIR").expect("fixture directory"));
+    let root = std::path::PathBuf::from(
+        std::env::var_os("DESLOP_NATIVE_RECEIPT_TEST_DIR").expect("fixture directory"),
+    );
     verify_native_cli_receipts(&root);
 }
 
@@ -96,6 +114,7 @@ pub fn verify_native_cli_receipts(root: &Path) {
         );
     }
 
+    rejects_event_versions(&root.join("clean-source/run"));
     let multi = root.join("mixed-markdown-edit/run");
     rejects(&multi, Path::new("evaluation.json"), |eval| {
         eval["metadata"]["native_final_score_receipt"]["local_scores"]["voice"] = json!(0.032);

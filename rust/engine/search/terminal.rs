@@ -26,13 +26,7 @@ fn minimum(audit: &Audit) -> Result<f64> {
 }
 
 impl<A: EngineApi> Context<'_, A> {
-    pub(super) async fn finish(
-        &self,
-        islands: &[Island],
-        status: &str,
-        outcome: String,
-        success: bool,
-    ) -> Result<String> {
+    pub(super) async fn finish(&self, islands: &[Island], intent: Finish) -> Result<String> {
         self.publish(islands)?;
         if let Some(metadata) = self.state.lock().evaluation_metadata.as_object_mut() {
             metadata.shift_remove("native_final_score_receipt");
@@ -76,13 +70,12 @@ impl<A: EngineApi> Context<'_, A> {
             "full"
         };
         let resources_exhausted = self.out_of_budget() || self.out_of_time();
-        if !success || resources_exhausted {
-            let provisional = if success {
-                "INCOMPLETE: mandatory unit floors pass, but the resource limit prevented final document verification.".into()
-            } else {
-                outcome
-            };
-            let mut outcome = provisional;
+        let provisional = match intent {
+            Finish::Stopped(reason) => Some(reason),
+            Finish::Verify if resources_exhausted => Some("INCOMPLETE: mandatory unit floors pass, but the resource limit prevented final document verification.".into()),
+            Finish::Verify => None,
+        };
+        if let Some(mut outcome) = provisional {
             let mut preserved =
                 locked(&self.proofs).contains(&(text_hash(self.original), candidate_hash.clone()));
             if !preserved
@@ -129,7 +122,7 @@ impl<A: EngineApi> Context<'_, A> {
             );
             let final_report = verification_pair(result.clone(), returned, candidate, attempted);
             return Ok(self.complete(Completed {
-                status: if success { "stopped" } else { status },
+                status: "stopped",
                 code: "INCOMPLETE",
                 outcome,
                 text: returned,
@@ -145,19 +138,22 @@ impl<A: EngineApi> Context<'_, A> {
         let checked = self
             .verify_final(candidate, &candidate_hash, &snapshot.scores, &source, scope)
             .await;
+        let verification = Evaluate {
+            candidate,
+            exact: true,
+            repeated,
+            bound_hash: Some(&candidate_hash),
+            ..Evaluate::default()
+        };
         let combined = match checked {
             Ok(Verified::Scored(scores)) => scores,
             Ok(Verified::Rejected(problems)) => {
                 let result = self.evaluate(
                     &snapshot.scores,
                     Evaluate {
-                        candidate,
-                        exact: true,
-                        repeated,
                         final_verified: true,
-                        bound_hash: Some(&candidate_hash),
                         extra_errors: &problems,
-                        ..Evaluate::default()
+                        ..verification
                     },
                 );
                 return Ok(self.return_original(
@@ -171,12 +167,8 @@ impl<A: EngineApi> Context<'_, A> {
                 let result = self.evaluate(
                     &snapshot.scores,
                     Evaluate {
-                        candidate,
-                        exact: true,
-                        repeated,
-                        bound_hash: Some(&candidate_hash),
                         extra_errors: std::slice::from_ref(&error.message),
-                        ..Evaluate::default()
+                        ..verification
                     },
                 );
                 return Ok(self.return_original(
@@ -189,13 +181,9 @@ impl<A: EngineApi> Context<'_, A> {
         let result = self.evaluate(
             &combined,
             Evaluate {
-                candidate,
-                exact: true,
                 semantic,
-                repeated,
                 final_verified: true,
-                bound_hash: Some(&candidate_hash),
-                ..Evaluate::default()
+                ..verification
             },
         );
         if !semantic {

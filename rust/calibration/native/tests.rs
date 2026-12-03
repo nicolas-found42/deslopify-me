@@ -6,20 +6,7 @@ use crate::{
 };
 use serde_json::Map;
 
-struct Scratch(std::path::PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("deslop-native-evidence-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&root).unwrap();
-        Self(root)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_support::Scratch;
 
 fn save(path: &Path, value: &Value) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -299,9 +286,12 @@ fn fixture(root: &Path, source: &str, fail: bool) -> Value {
         "source_hash": source_hash, "candidate_hash": candidate_hash, "policy_hash": policy,
         "accepted": true, "probabilities": semantic,
     });
+    let start_event = json!({
+        "kind": "run_start", "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
+    });
     crate::calibration::write_jsonl(
         &root.join("events.jsonl"),
-        [&audit_event, &event].into_iter(),
+        [&start_event, &audit_event, &event].into_iter(),
     )
     .unwrap();
     fs::write(root.join("input.txt"), source).unwrap();
@@ -311,7 +301,7 @@ fn fixture(root: &Path, source: &str, fail: bool) -> Value {
 
 #[test]
 fn native_receipts_round_trip_prepare_freeze_and_report_replay() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("native-evidence");
     let root = &scratch.0;
     let cases = root.join("cases.jsonl");
     let params = battery::installed();
@@ -393,7 +383,7 @@ fn native_receipts_round_trip_prepare_freeze_and_report_replay() {
 
 #[test]
 fn native_receipt_checks_low_waiver_answers_without_applying_the_mandatory_floor() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("native-evidence");
     let root = &scratch.0;
     let source = "The tank held 17 liters. The tank remained sealed.";
     let saved = fixture(root, source, false);
@@ -501,7 +491,7 @@ fn semantic_replay_requires_exactly_the_replies_the_initial_audit_calls_for() {
 
 #[test]
 fn native_receipt_rejects_changed_candidate_scores_endpoint_and_disconnected_responses() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("native-evidence");
     let root = &scratch.0;
     let source = "The pressure valve on the cooling tank opened.";
     let saved = fixture(root, source, false);
@@ -573,7 +563,7 @@ fn native_receipt_rejects_changed_candidate_scores_endpoint_and_disconnected_res
 
 #[test]
 fn final_style_rechecks_bind_each_reading_to_the_matching_typed_round() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("native-evidence");
     let root = &scratch.0;
     let source = "The pressure valve on the cooling tank opened.";
     let saved = fixture(root, source, true);
@@ -650,7 +640,7 @@ fn unit_style_rechecks_use_all_failures_and_the_latest_search_confidence() {
     });
     type Round<'a> = (&'a str, &'a [(&'a str, f64, f64)]);
     let replay = |candidate: &str, rounds: &[Round<'_>]| {
-        let scratch = Scratch::new();
+        let scratch = Scratch::new("native-evidence");
         let root = &scratch.0;
         let mut ordinal = 0;
         for (index, &(stage, readings)) in rounds.iter().enumerate() {
@@ -719,4 +709,121 @@ fn unit_style_rechecks_use_all_failures_and_the_latest_search_confidence() {
     let settled = replay(source, &[near_pass, confirm]).unwrap();
     assert_eq!(settled["voice"], 0.3125);
     assert_eq!(settled["plain"], 1.0);
+}
+
+#[tokio::test]
+async fn style_replay_matches_live_polarity_and_confidence() {
+    use crate::providers::{JevClient, JevScorer, ScoreRequest, tests::typed_answers_fixture};
+
+    let mut params: Vec<_> = battery::installed()
+        .iter()
+        .filter(|param| matches!(param.id.as_str(), "plain" | "stock" | "voice"))
+        .cloned()
+        .collect();
+    let plain = params.iter_mut().find(|param| param.id == "plain").unwrap();
+    plain.kind = "jev".into();
+    let levels = std::mem::take(&mut plain.levels);
+    let acceptable_levels = std::mem::take(&mut plain.acceptable_levels);
+    plain.score_q.clear();
+    let voice = params.iter_mut().find(|param| param.id == "voice").unwrap();
+    voice.kind = "score".into();
+    voice.score_q.clone_from(&voice.q);
+    voice.levels = levels;
+    voice.acceptable_levels = acceptable_levels;
+
+    let source = "We examine the data.";
+    let candidate = "We delve into the data.";
+    let (url, finish) = typed_answers_fixture(2, |index, id, question| match id {
+        "plain" => json!({"type":"noul", "noul":0.875, "confidence":0.125}),
+        "stock" => json!({"type":"noul", "noul":0.0625}),
+        id if id.starts_with("stock__occurrence_") => {
+            json!({"type":"noul", "noul":0.125, "confidence":0.125})
+        }
+        "voice" => {
+            let levels = question["criteria"].as_array().unwrap();
+            let score = levels.len() - 1;
+            let mass = if index == 0 { 1.0 } else { 0.875 };
+            let legend = levels
+                .iter()
+                .enumerate()
+                .map(|(i, value)| (i.to_string(), value.clone()));
+            let probabilities = (0..levels.len()).map(|i| {
+                let probability = match i {
+                    0 => 1.0 - mass,
+                    i if i == score => mass,
+                    _ => 0.0,
+                };
+                (i.to_string(), json!(probability))
+            });
+            json!({
+                "type":"score", "score": score as f64 * mass,
+                "confidence": 0.125, "legend": legend.collect::<Map<_, _>>(),
+                "probabilities": probabilities.collect::<Map<_, _>>(),
+            })
+        }
+        _ => panic!("unexpected style question {id}"),
+    });
+
+    let scratch = Scratch::new("style-replay");
+    let client = JevClient::at("synthetic", DEFAULT_JUDGE, Some(scratch.0.clone()), &url).unwrap();
+    let scorer = JevScorer::from_client(client, "defect").unwrap();
+    let request = ScoreRequest {
+        text: candidate,
+        original: source,
+        ..Default::default()
+    };
+    let (live, _) = scorer
+        .score_detailed_with_battery(request, &params)
+        .await
+        .unwrap();
+    let repeat = ScoreRequest {
+        stage: "repeatability",
+        ..request
+    };
+    let (repeated, _) = scorer
+        .score_detailed_with_battery(repeat, &params)
+        .await
+        .unwrap();
+    finish();
+
+    let pairs: Vec<_> = (1..=2)
+        .map(|ordinal| Pair {
+            ordinal,
+            request: read_receipt(&scratch.0.join(format!("{ordinal:05}-request.json"))).unwrap(),
+            response: read_receipt(&scratch.0.join(format!("{ordinal:05}-response.json"))).unwrap(),
+        })
+        .collect();
+    let sets = score_sets(&pairs).unwrap();
+    let round = style_scores(&sets[&1], &params, source, candidate, "general", &[]).unwrap();
+    assert_eq!(live["plain"]["score"], 0.875);
+    assert!(live["plain"]["confidence"].is_null());
+    assert_eq!(live["plain"]["raw"]["confidence"], 0.125);
+    assert_eq!(live["stock"]["score"], 0.875);
+    assert_eq!(live["stock"]["evidence"].as_array().unwrap().len(), 1);
+    assert_eq!(live["stock"]["evidence"][0]["raw"]["confidence"], 0.125);
+    assert!(live["stock"]["confidence"].is_null());
+    assert_eq!(live["voice"]["confidence"], 0.125);
+    for (id, score) in &round.scores {
+        assert_eq!(live[id]["score"], *score, "{id}");
+    }
+    let rechecks = StyleRechecks::plan(
+        StyleStage::Repeatability,
+        &style_recheck_inputs(&round, &params),
+    );
+    assert_eq!(rechecks.ids().collect::<Vec<_>>(), ["voice"]);
+    let scores = replay_unit_style(
+        &sets.values().collect::<Vec<_>>(),
+        source,
+        candidate,
+        "general",
+        &[],
+        &params,
+    )
+    .unwrap();
+    assert_eq!(
+        scores["voice"],
+        repeated["voice"]["score"].as_f64().unwrap()
+    );
+    assert_eq!(scores["plain"], round.scores["plain"]);
+    assert_eq!(scores["stock"], round.scores["stock"]);
 }

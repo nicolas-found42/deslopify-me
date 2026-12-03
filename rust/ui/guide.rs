@@ -1,6 +1,6 @@
 //! Offline guide and its keyboard navigation.
 
-use super::terminal::{DamageRegion, Frame, GuideGeometry, LIGHT, SURFACE, Style, width};
+use super::terminal::{DamageRegion, Frame, GuideGeometry, LIGHT, SURFACE, Style, rgb, width};
 use crate::observe::wrap_terminal as wrap;
 use crossterm::event::{KeyCode, KeyEvent};
 use crossterm::style::Color;
@@ -148,24 +148,9 @@ impl Guide {
             return;
         }
         let outside = Style::new(Color::Reset, SURFACE);
-        let base = Style::new(
-            Color::Rgb {
-                r: 225,
-                g: 225,
-                b: 225,
-            },
-            SURFACE,
-        );
+        let base = Style::new(rgb(225, 225, 225), SURFACE);
         let button = Style::new(LIGHT, SURFACE).underline();
-        let highlight = Style::new(
-            LIGHT,
-            Color::Rgb {
-                r: 39,
-                g: 39,
-                b: 39,
-            },
-        )
-        .bold();
+        let highlight = Style::new(LIGHT, rgb(39, 39, 39)).bold();
         let region = DamageRegion {
             rows: top..top + h,
             columns: left..left + w,

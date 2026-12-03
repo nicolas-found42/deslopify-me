@@ -9,6 +9,7 @@ pub mod corpus_floors;
 pub mod deslop;
 pub mod engine;
 pub mod json;
+mod math;
 pub mod observe;
 mod output;
 pub mod preservation;
@@ -22,6 +23,10 @@ pub mod units;
 #[cfg(any(test, feature = "parity-fixtures"))]
 #[doc(hidden)]
 pub mod native_receipt_integration;
+
+#[cfg(any(test, feature = "parity-fixtures"))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 
 use std::path::{Path, PathBuf};
 

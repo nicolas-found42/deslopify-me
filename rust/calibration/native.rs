@@ -15,8 +15,8 @@ use crate::{
     engine::{AuditRechecks, LOW_CONFIDENCE, Scores, StyleRechecks, StyleScore, StyleStage},
     preservation,
     providers::{
-        TypedAudit, production_occurrence_questions, production_questions,
-        receipt_score_state_matches,
+        TypedAudit, production_answer_options, production_occurrence_questions,
+        production_questions, receipt_score_state_matches,
     },
     units,
 };
@@ -239,6 +239,12 @@ fn digest_text(value: &str) -> bool {
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+#[derive(Default)]
+struct StyleRound {
+    scores: BTreeMap<String, f64>,
+    low_confidence: HashSet<String>,
+}
+
 fn style_scores(
     set: &ScoreSet<'_>,
     params: &[Param],
@@ -246,7 +252,7 @@ fn style_scores(
     candidate: &str,
     profile: &str,
     declared_allow: &[String],
-) -> Result<BTreeMap<String, f64>> {
+) -> Result<StyleRound> {
     if set.source_hash != text_hash(source) || set.candidate_hash != text_hash(candidate) {
         return Err("saved style request does not match source and candidate".into());
     }
@@ -256,7 +262,7 @@ fn style_scores(
     let allowed: Vec<_> = allowed.into_iter().collect();
     let (findings, occurrence_questions) =
         production_occurrence_questions(params, candidate, &allowed, profile);
-    let mut base = BTreeMap::new();
+    let mut round = StyleRound::default();
     let mut occurrences = BTreeMap::<String, f64>::new();
     let mut seen = HashSet::new();
     for pair in &set.pairs {
@@ -302,13 +308,7 @@ fn style_scores(
             let record = answer_record(
                 pid,
                 &pair.response["answers"][key],
-                AnswerOptions {
-                    kind: &param.kind,
-                    levels: &param.levels,
-                    acceptable_levels: &param.acceptable_levels,
-                    invert: matches!(param.kind.as_str(), "jev" | "hybrid"),
-                    ..Default::default()
-                },
+                production_answer_options(param),
             )?;
             let value = record["score"].as_f64().unwrap();
             if occurrence {
@@ -317,25 +317,23 @@ fn style_scores(
                     .and_modify(|worst| *worst = worst.min(value))
                     .or_insert(value);
             } else {
-                base.insert(pid.to_owned(), value);
+                round.scores.insert(pid.to_owned(), value);
+                if record["confidence"]
+                    .as_f64()
+                    .is_some_and(|confidence| confidence < LOW_CONFIDENCE)
+                {
+                    round.low_confidence.insert(pid.to_owned());
+                }
             }
         }
     }
     if occurrence_questions.keys().any(|key| !seen.contains(key)) {
         return Err("saved style score set omitted mandatory occurrence answers".into());
     }
-    fn headings(text: &str) -> Vec<&str> {
-        preservation::protected_spans(text)
-            .into_iter()
-            .filter(|span| span.kind == "heading")
-            .map(|span| span.text.trim())
-            .collect()
-    }
     if params.iter().any(|p| p.id == "heading_style")
-        && !source.is_empty()
-        && headings(source) == headings(candidate)
+        && preservation::headings_unchanged(source, candidate)
     {
-        if base.insert("heading_style".into(), 1.0).is_some() {
+        if round.scores.insert("heading_style".into(), 1.0).is_some() {
             return Err(
                 "saved style evidence replaced the exact heading check with a judgment".into(),
             );
@@ -345,14 +343,15 @@ fn style_scores(
         .iter()
         .filter(|p| matches!(p.kind.as_str(), "jev" | "hybrid" | "score"))
     {
-        let score = base
+        let score = round
+            .scores
             .get_mut(&param.id)
             .ok_or_else(|| format!("{}: missing typed style evidence", param.id))?;
         if let Some(worst) = occurrences.get(&param.id) {
             *score = score.min(*worst);
         }
     }
-    Ok(base)
+    Ok(round)
 }
 
 fn semantic_values(
@@ -462,20 +461,9 @@ fn exact_scores(value: &Value, params: &[Param]) -> Result<BTreeMap<String, f64>
     battery::evaluation::collect_scores(value, params.iter().map(|p| p.id.as_str()))
 }
 
-fn low_confidence(set: &ScoreSet<'_>, id: &str) -> bool {
-    set.pairs.iter().any(|pair| {
-        pair.response["answers"][id]["confidence"]
-            .as_f64()
-            .is_some_and(|confidence| confidence < LOW_CONFIDENCE)
-    })
-}
-
-fn style_recheck_inputs<'a>(
-    scores: &'a BTreeMap<String, f64>,
-    params: &[Param],
-    set: &ScoreSet<'_>,
-) -> Vec<StyleScore<'a>> {
-    scores
+fn style_recheck_inputs<'a>(round: &'a StyleRound, params: &[Param]) -> Vec<StyleScore<'a>> {
+    round
+        .scores
         .iter()
         .map(|(id, &value)| StyleScore {
             id,
@@ -486,7 +474,7 @@ fn style_recheck_inputs<'a>(
                 .expect("verified style parameter")
                 .floor(),
             judged: true, // style_scores has already selected the judged parameters.
-            low_confidence: low_confidence(set, id),
+            low_confidence: round.low_confidence.contains(id),
         })
         .collect()
 }
@@ -503,20 +491,21 @@ fn replay_unit_style(
         .split_first()
         .filter(|(initial, _)| initial.stage == "search")
         .ok_or("saved unit lacks its first typed score set")?;
-    let mut scores = style_scores(initial, params, source, candidate, profile, declared_allow)?;
+    let mut round = style_scores(initial, params, source, candidate, profile, declared_allow)?;
     let repeat = |sets: &[&ScoreSet<'_>],
                   mut rechecks: StyleRechecks,
-                  scores: &mut BTreeMap<String, f64>|
+                  round: &mut StyleRound|
      -> Result<()> {
         for set in sets {
             if !rechecks.needs_reply() {
                 return Err("saved unit has unexpected repeatability scoring requests".into());
             }
             let typed = style_scores(set, params, source, candidate, profile, declared_allow)?;
-            rechecks.record(|id| typed[id]);
+            rechecks.record(|id| typed.scores[id]);
+            round.low_confidence = typed.low_confidence;
         }
         rechecks
-            .finish(|id, value| *scores.get_mut(id).unwrap() = value)
+            .finish(|id, value| *round.scores.get_mut(id).unwrap() = value)
             .ok_or("saved unit repeatability scoring requests are incomplete")?;
         Ok(())
     };
@@ -531,19 +520,15 @@ fn replay_unit_style(
     let search_plan = if source == candidate {
         StyleRechecks::default()
     } else {
-        StyleRechecks::plan(
-            StyleStage::Search,
-            &style_recheck_inputs(&scores, params, initial),
-        )
+        StyleRechecks::plan(StyleStage::Search, &style_recheck_inputs(&round, params))
     };
-    repeat(search, search_plan, &mut scores)?;
-    let last_search = search.last().unwrap_or(initial);
+    repeat(search, search_plan, &mut round)?;
     let repeatability = StyleRechecks::plan(
         StyleStage::Repeatability,
-        &style_recheck_inputs(&scores, params, last_search),
+        &style_recheck_inputs(&round, params),
     );
-    repeat(repeated, repeatability, &mut scores)?;
-    Ok(scores)
+    repeat(repeated, repeatability, &mut round)?;
+    Ok(round.scores)
 }
 
 fn local_scores(
@@ -664,11 +649,12 @@ fn fresh_scores(
     if !check_scope(first) {
         return Err("saved final score request has a mismatched document context".into());
     }
-    let mut scores = style_scores(first, params, source, candidate, profile, declared_allow)?;
+    let round = style_scores(first, params, source, candidate, profile, declared_allow)?;
     let evidence = saved["final_recheck_readings"]
         .as_object()
         .ok_or("invalid final recheck receipts")?;
-    let local = scores
+    let local = round
+        .scores
         .keys()
         .map(|id| {
             let value = saved["local_scores"][id]
@@ -679,8 +665,9 @@ fn fresh_scores(
         .collect::<Result<Scores>>()?;
     let mut rechecks = StyleRechecks::plan(
         StyleStage::Document(&local),
-        &style_recheck_inputs(&scores, params, first),
+        &style_recheck_inputs(&round, params),
     );
+    let mut scores = round.scores;
     if evidence.len() != rechecks.ids().len() || !rechecks.ids().all(|id| evidence.contains_key(id))
     {
         return Err("saved final rechecks do not cover the parameters requiring a repeat".into());
@@ -706,7 +693,7 @@ fn fresh_scores(
         pending.sort_unstable_by(|a, b| a.0.cmp(b.0));
         for (id, row) in pending {
             let expected = evidence[id].as_array().unwrap();
-            let value = reading[id];
+            let value = reading.scores[id];
             if expected.get(row.len()).and_then(Value::as_f64) != Some(value) {
                 return Err(format!(
                     "{id}: saved final recheck differs from the typed response"
@@ -887,10 +874,10 @@ fn replay_saved(
             "saved final scores or certification flags differ from verified native evidence".into(),
         );
     }
-    let events = jsonl_with(
-        &read_text(&root.join("events.jsonl"))?,
-        crate::observe::parse_event,
-    )?;
+    let event_path = root.join("events.jsonl");
+    let events = jsonl_with(&read_text(&event_path)?, crate::json::parse_event)?;
+    crate::json::validate_run_event_version(&events)
+        .map_err(|error| format!("{}: {error}", event_path.display()))?;
     let final_event = events
         .iter()
         .rev()

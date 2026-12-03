@@ -1,17 +1,11 @@
 //! Public command contracts exercised from a working directory outside the checkout.
 use serde_json::{Value, json};
-use std::{fs, io, path::PathBuf, process::Command};
-use uuid::Uuid;
+use std::{fs, io, process::Command};
 
-struct WorkingDir(PathBuf);
+mod support;
+use support::Scratch;
 
-impl WorkingDir {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("deslop-commands-{}", Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
+impl Scratch {
     fn command(&self, binary: &str, args: &[&str]) -> Command {
         let mut command = Command::new(binary);
         command
@@ -40,15 +34,9 @@ impl WorkingDir {
     }
 }
 
-impl Drop for WorkingDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn help_advertises_each_installed_command() {
-    let dir = WorkingDir::new();
+    let dir = Scratch::new("commands");
     for (name, binary) in [
         ("deslop", env!("CARGO_BIN_EXE_deslop")),
         ("deslop-observe", env!("CARGO_BIN_EXE_deslop-observe")),
@@ -70,7 +58,7 @@ fn help_advertises_each_installed_command() {
 
 #[test]
 fn offline_preservation_identifies_changed_numbers() {
-    let dir = WorkingDir::new();
+    let dir = Scratch::new("commands");
     fs::write(dir.0.join("source.txt"), "The study enrolled 42 students.").unwrap();
     fs::write(dir.0.join("edited.txt"), "The study enrolled 43 students.").unwrap();
     for (candidate, code, passed) in [("source.txt", 0, true), ("edited.txt", 1, false)] {
@@ -87,7 +75,7 @@ fn offline_preservation_identifies_changed_numbers() {
 
 #[test]
 fn closed_stdout_preserves_command_exit_and_diagnostic() {
-    let dir = WorkingDir::new();
+    let dir = Scratch::new("commands");
     fs::write(dir.0.join("events.jsonl"), "").unwrap();
     fs::write(dir.0.join("source.txt"), "The study enrolled 42 students.").unwrap();
     let observe = env!("CARGO_BIN_EXE_deslop-observe");
@@ -112,8 +100,83 @@ fn closed_stdout_preserves_command_exit_and_diagnostic() {
 }
 
 #[test]
+fn observer_reports_only_the_current_event_format() {
+    let dir = Scratch::new("observe");
+    let observe = env!("CARGO_BIN_EXE_deslop-observe");
+    let path = dir.0.join("events.jsonl");
+    for header in [
+        json!({"kind": "log", "t": 0, "ts": 100, "msg": "PASS: old log"}),
+        json!({"kind": "run_start", "t": 0, "ts": 100}),
+        json!({"kind": "run_start", "t": 0, "ts": 100, "schema_version": 2}),
+    ] {
+        fs::write(&path, format!("{header}\n")).unwrap();
+        let result = dir
+            .command(observe, &["report", "events.jsonl", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("schema_version"));
+    }
+
+    let header = json!({"kind": "run_start", "t": 0, "ts": 100, "schema_version": 1});
+    fs::write(&path, format!("{header}\n{{")).unwrap();
+    let result = dir
+        .command(observe, &["report", "events.jsonl", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid run event on line 2"));
+}
+
+#[test]
+fn observer_uses_structured_writer_failures_and_keeps_the_terminal_round() {
+    let dir = Scratch::new("observe");
+    let observe = env!("CARGO_BIN_EXE_deslop-observe");
+    let path = dir.0.join("events.jsonl");
+    let start = json!({"kind": "run_start", "t": 0, "ts": 100, "schema_version": 1});
+    let cancelled = json!({"kind": "round", "t": 1, "ts": 101, "iteration": 1, "tries": 1,
+        "cut": true, "outcomes": {"cancelled": 1}});
+    let log = json!({"kind": "log", "t": 2, "ts": 102,
+        "msg": "no writer call got through in round 1"});
+    let end = json!({"kind": "run_end", "t": 3, "ts": 103, "status": "stopped",
+        "outcome_code": "INCOMPLETE", "success": false, "outcome": "Stopped."});
+    let read = |events: &[&Value]| {
+        let mut records = String::new();
+        for event in events {
+            records.push_str(&format!("{event}\n"));
+        }
+        fs::write(&path, records).unwrap();
+        let output = dir.run(observe, &["report", "events.jsonl", "--json"], 0);
+        let runs: Value = serde_json::from_str(&output).unwrap();
+        runs.as_object().unwrap().values().next().unwrap().clone()
+    };
+    let cut = read(&[&start, &cancelled, &log, &end]);
+    assert_eq!(cut["verdict"], "valid");
+    assert_eq!(cut["reasons"], json!([]));
+
+    let unreachable = json!({"kind": "writers_unreachable", "t": 2, "ts": 102,
+        "iteration": 2, "terminal": true, "tries": 1});
+    let unavailable = read(&[&start, &cancelled, &unreachable, &end]);
+    assert_eq!(unavailable["verdict"], "invalid");
+    assert_eq!(unavailable["rounds"], 2);
+    assert_eq!(unavailable["round_table"][1]["iteration"], 2);
+    assert_eq!(unavailable["round_table"][1]["writers_unreachable"], true);
+    assert!(
+        unavailable["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("rounds with no writer call through: [2]"))
+    );
+
+    let exhausted = json!({"kind": "writers_exhausted", "t": 2, "ts": 102, "iteration": 1});
+    let unavailable = read(&[&start, &exhausted, &end]);
+    assert_eq!(unavailable["verdict"], "invalid");
+}
+
+#[test]
 fn diagnostic_evidence_cannot_promote_policy() {
-    let dir = WorkingDir::new();
+    let dir = Scratch::new("commands");
     fs::write(
         dir.0.join("cases.jsonl"),
         include_bytes!("fixtures/calibration-diagnostic.jsonl"),
@@ -148,30 +211,217 @@ fn diagnostic_evidence_cannot_promote_policy() {
     assert_eq!(dir.json("battery.json"), original);
 }
 
+const CORPUS_FLOORS: &str = env!("CARGO_BIN_EXE_deslop-corpus-floors");
+const DERIVE_FLOORS: &[&str] = &["floors", "--scores", "scores.jsonl", "--out", "floors.json"];
+const SCORE_CORPUS: &[&str] = &["score", "--out", "scores.jsonl"];
+
+fn passage(label: &str, second_half: bool) -> String {
+    use deslopify_me::battery::text_hash;
+
+    (0..)
+        .map(|salt| format!("{label} {salt} {}", "word ".repeat(150)))
+        .find(|text| {
+            let parity = u8::from_str_radix(&text_hash(text)[14..16], 16).unwrap() % 2;
+            parity == u8::from(second_half)
+        })
+        .unwrap()
+}
+
+fn corpus_fixture(dir: &Scratch) -> Vec<Value> {
+    use deslopify_me::battery::{canonical_digest, installed, text_hash};
+    use parquet::data_type::{ByteArray, ByteArrayType};
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::parser::parse_message_type;
+    use std::sync::Arc;
+
+    let root = dir.0.join("data/external");
+    fs::create_dir_all(root.join("mage")).unwrap();
+    fs::create_dir_all(root.join("beemo")).unwrap();
+    let human_a = passage("human a", false);
+    let human_b = passage("human b", true);
+    let ai_a = passage("model a", false);
+    let ai_b = passage("model b", true);
+    // The same edited text is evaluated twice against different original texts.
+    let edit = passage("edited", true);
+    fs::write(
+        root.join("mage/train.csv"),
+        format!("label,text,src\n1,{human_a},sample_one\n1,{human_b},sample_two\n"),
+    )
+    .unwrap();
+    for split in ["valid", "test"] {
+        fs::write(root.join(format!("mage/{split}.csv")), "label,text,src\n").unwrap();
+    }
+
+    let schema = Arc::new(
+        parse_message_type(
+            "message test {
+                REQUIRED BYTE_ARRAY model_output (UTF8);
+                REQUIRED BYTE_ARRAY human_edits (UTF8);
+                REQUIRED BYTE_ARRAY id (UTF8);
+                REQUIRED BYTE_ARRAY category (UTF8);
+            }",
+        )
+        .unwrap(),
+    );
+    let file = fs::File::create(root.join("beemo/train-00000-of-00001.parquet")).unwrap();
+    let mut writer = SerializedFileWriter::new(file, schema, Default::default()).unwrap();
+    let mut group = writer.next_row_group().unwrap();
+    for values in [
+        [&*ai_a, &*ai_b],
+        [&*edit, &*edit],
+        ["first", "second"],
+        ["sample", "sample"],
+    ] {
+        let mut column = group.next_column().unwrap().unwrap();
+        column
+            .typed::<ByteArrayType>()
+            .write_batch(&values.map(ByteArray::from), None, None)
+            .unwrap();
+        column.close().unwrap();
+    }
+    group.close().unwrap();
+    writer.close().unwrap();
+
+    let missing_key = dir.command(CORPUS_FLOORS, SCORE_CORPUS).output().unwrap();
+    assert_eq!(missing_key.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing_key.stderr).contains("OPENROUTER_API_KEY"));
+    let header = dir.json("scores.jsonl");
+    let study_hash = canonical_digest(&header["corpus_score_manifest"]);
+    let score = |kind: &str, text: &str, source: &str, pair: Option<&str>, probability: f64| {
+        let scores: serde_json::Map<String, Value> = installed()
+            .iter()
+            .filter(|param| matches!(param.kind.as_str(), "jev" | "score" | "hybrid"))
+            .map(|param| (param.id.clone(), json!(probability)))
+            .collect();
+        json!({
+            "study_hash": study_hash,
+            "sample": {
+                "kind": kind, "group": "sample", "pair": pair,
+                "split": (kind == "human").then_some("train"),
+                "text_hash": text_hash(text), "source_hash": text_hash(source),
+                "words": text.split_whitespace().count()
+            },
+            "scores": scores, "cost": 0.0
+        })
+    };
+    vec![
+        header,
+        score("human", &human_a, &human_a, None, 0.50),
+        score("human", &human_b, &human_b, None, 0.40),
+        score("ai", &ai_a, &ai_a, Some("first"), 0.20),
+        score("ai", &ai_b, &ai_b, Some("second"), 0.20),
+        score("edited", &edit, &ai_a, Some("first"), 0.70),
+        score("edited", &edit, &ai_b, Some("second"), 0.70),
+    ]
+}
+
+fn write_scores(dir: &Scratch, rows: &[Value]) -> String {
+    let contents = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    fs::write(dir.0.join("scores.jsonl"), &contents).unwrap();
+    contents
+}
+
 #[test]
 fn floors_read_saved_corpus_scores() {
-    let dir = WorkingDir::new();
-    let mut rows = String::new();
-    for i in 0..10 {
-        for (kind, base) in [("human", 0.5), ("ai", 0.1), ("edited", 0.2)] {
-            rows.push_str(
-                &json!({
-                    "key": format!("{kind}:{i:016x}"), "kind": kind, "group": "sample",
-                    "pair": i.to_string(), "scores": {"voice": base + f64::from(i) / 30.0}
-                })
-                .to_string(),
-            );
-            rows.push('\n');
-        }
-    }
-    fs::write(dir.0.join("scores.jsonl"), rows).unwrap();
-    dir.run(
-        env!("CARGO_BIN_EXE_deslop-corpus-floors"),
-        &["floors", "--scores", "scores.jsonl", "--out", "floors.json"],
-        0,
+    let dir = Scratch::new("commands");
+    let rows = corpus_fixture(&dir);
+    let saved = write_scores(&dir, &rows);
+    dir.run(CORPUS_FLOORS, SCORE_CORPUS, 0);
+    assert_eq!(
+        fs::read_to_string(dir.0.join("scores.jsonl")).unwrap(),
+        saved
     );
+    dir.run(CORPUS_FLOORS, DERIVE_FLOORS, 0);
     let result = dir.json("floors.json");
-    assert_eq!(result["counts"]["human"], 10);
-    assert_eq!(result["counts"]["ai"], 10);
-    assert!(result["parameters"]["voice"]["floor"].as_f64().unwrap() > 0.0);
+    assert_eq!(
+        result["counts"],
+        json!({"human": 2, "human_A": 1, "human_B": 1, "ai": 2, "pairs": 2})
+    );
+    let voice = &result["parameters"]["voice"];
+    assert_eq!(voice["floor"], 0.50);
+    assert_eq!(voice["human_false_reject_B"], 1.0);
+    assert_eq!(voice["expert_edit_mean_delta"], 0.50);
+    assert_eq!(
+        result["held_out_pass_all_B"],
+        json!({"human": 0.0, "ai": 0.0, "edited": 1.0})
+    );
+    assert_eq!(
+        result["study_coverage"],
+        json!({"selected": 6, "scored": 6})
+    );
+
+    write_scores(&dir, &rows[..rows.len() - 1]);
+    dir.run(CORPUS_FLOORS, DERIVE_FLOORS, 0);
+    let result = dir.json("floors.json");
+    assert_eq!(result["counts"]["pairs"], 1);
+    assert_eq!(
+        result["study_coverage"],
+        json!({"selected": 6, "scored": 5})
+    );
+}
+
+fn reject_scores(dir: &Scratch, args: &[&str], diagnostic: &str) {
+    let output = dir.command(CORPUS_FLOORS, args).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(diagnostic), "{args:?}\n{stderr}");
+    assert!(!stderr.contains("OPENROUTER_API_KEY"));
+    assert!(!dir.0.join("floors.json").exists());
+}
+
+#[test]
+fn floors_and_resume_reject_unbound_or_stale_scores() {
+    use deslopify_me::battery::text_hash;
+
+    let dir = Scratch::new("commands");
+    reject_scores(
+        &dir,
+        &["score", "--out", "scores.jsonl", "--concurrency", "0"],
+        "Corpus scoring concurrency must be positive",
+    );
+    assert!(!dir.0.join("scores.jsonl").exists());
+    let rows = corpus_fixture(&dir);
+    let reject_both = |expected| {
+        let path = dir.0.join("scores.jsonl");
+        let saved = fs::read(&path).unwrap();
+        reject_scores(&dir, DERIVE_FLOORS, expected);
+        reject_scores(&dir, SCORE_CORPUS, expected);
+        assert_eq!(fs::read(path).unwrap(), saved);
+    };
+
+    write_scores(
+        &dir,
+        &[json!({"key": "human:001", "scores": {"voice": 0.5}})],
+    );
+    reject_both("Missing or invalid corpus score manifest");
+    for field in ["judge_model", "rubric_hash"] {
+        let mut changed = rows.clone();
+        changed[0]["corpus_score_manifest"][field] = json!("stale");
+        write_scores(&dir, &changed);
+        reject_both("does not match the current judge, rubric, corpus files, or sampling settings");
+    }
+    let mut mixed = rows.clone();
+    mixed[1]["study_hash"] = json!(text_hash("other study"));
+    write_scores(&dir, &mixed);
+    reject_both("belongs to a different study");
+
+    let mut swapped = rows.clone();
+    swapped[5]["sample"]["source_hash"] = rows[4]["sample"]["text_hash"].clone();
+    write_scores(&dir, &swapped);
+    reject_both("does not match a selected passage and original source");
+
+    write_scores(&dir, &rows);
+    reject_scores(
+        &dir,
+        &["score", "--out", "scores.jsonl", "--per-domain", "1"],
+        "does not match the current judge, rubric, corpus files, or sampling settings",
+    );
+    let input = dir.0.join("data/external/mage/train.csv");
+    fs::write(&input, "label,text,src\n").unwrap();
+    reject_both("does not match the current judge, rubric, corpus files, or sampling settings");
+    fs::remove_file(input).unwrap();
+    reject_both("mage/train.csv");
 }

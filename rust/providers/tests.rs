@@ -5,6 +5,17 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 
+fn fixture_writer(url: &str) -> ChatGenerator {
+    ChatGenerator::for_member_at(
+        &Member::from_spec("deepseek/deepseek-v4-flash"),
+        "synthetic",
+        None,
+        "general",
+        url,
+    )
+    .unwrap()
+}
+
 struct Request {
     line: String,
     headers: HashMap<String, String>,
@@ -67,6 +78,25 @@ fn json_response(body: Value) -> Response {
         headers: "",
         body: body.to_string(),
     }
+}
+
+pub(crate) fn typed_answers_fixture(
+    count: usize,
+    answer: impl Fn(usize, &str, &Value) -> Value + Send + 'static,
+) -> (String, impl FnOnce()) {
+    let (url, worker) = fixture(count, move |index, request| {
+        let sent: Value = serde_json::from_str(&request.body).unwrap();
+        let answers = sent["questions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, question)| (id.clone(), answer(index, id, question)))
+            .collect::<Map<_, _>>();
+        json_response(json!({"model": DEFAULT_JUDGE, "answers": answers, "usage": {"cost": 0}}))
+    });
+    (url, move || {
+        worker.join().unwrap();
+    })
 }
 
 fn writer_reply() -> Response {
@@ -536,14 +566,7 @@ fn metered_writer_uses_tokens_and_reported_writer_rejects_missing_cost() {
         Member::from_spec("groq:openai/gpt-oss-20b").with_price(Some(0.1), Some(0.5), false);
     let metered =
         ChatGenerator::for_member_at(&member, "synthetic", None, "general", &url).unwrap();
-    let reported = ChatGenerator::for_member_at(
-        &Member::from_spec("deepseek/deepseek-v4-flash"),
-        "synthetic",
-        None,
-        "general",
-        &url,
-    )
-    .unwrap();
+    let reported = fixture_writer(&url);
     assert_eq!(
         metered.rewrite("example", 0.5, |_| {}).unwrap().cost,
         (15.0 * 0.1 + 12.0 * 0.5) / 1e6
@@ -619,33 +642,9 @@ async fn stalled_response(
     (url, ready, worker)
 }
 
-#[tokio::test]
-async fn canceling_live_writer_closes_a_stalled_sse_response() {
-    let first = format!(
-        "data: {}\r\n\r\n",
-        json!({"choices":[{"delta":{"content":"préface"}}]})
-    );
-    let bytes = first.as_bytes();
-    let accent_start = first.find('é').unwrap() + 1;
-    let carriage_return = first.find('\r').unwrap();
-    let (url, sent, cleanup) = stalled_response(
-        "text/event-stream",
-        None,
-        vec![
-            bytes[..accent_start].to_vec(),
-            bytes[accent_start..=carriage_return].to_vec(),
-            bytes[carriage_return + 1..].to_vec(),
-        ],
-    )
-    .await;
-    let writer = ChatGenerator::for_member_at(
-        &Member::from_spec("deepseek/deepseek-v4-flash"),
-        "synthetic",
-        None,
-        "general",
-        &url,
-    )
-    .unwrap();
+async fn assert_stalled_writer_cancels(encoding: Option<&'static str>, parts: Vec<Vec<u8>>) {
+    let (url, sent, cleanup) = stalled_response("text/event-stream", encoding, parts).await;
+    let writer = fixture_writer(&url);
     let seen = tokio::sync::Notify::new();
     tokio::select! {
         _ = async { sent.await.unwrap(); seen.notified().await; } => {}
@@ -659,6 +658,26 @@ async fn canceling_live_writer_closes_a_stalled_sse_response() {
         .await
         .expect("canceling the writer did not close the HTTP connection")
         .unwrap();
+}
+
+#[tokio::test]
+async fn canceling_live_writer_closes_a_stalled_sse_response() {
+    let first = format!(
+        "data: {}\r\n\r\n",
+        json!({"choices":[{"delta":{"content":"préface"}}]})
+    );
+    let bytes = first.as_bytes();
+    let accent_start = first.find('é').unwrap() + 1;
+    let carriage_return = first.find('\r').unwrap();
+    assert_stalled_writer_cancels(
+        None,
+        vec![
+            bytes[..accent_start].to_vec(),
+            bytes[accent_start..=carriage_return].to_vec(),
+            bytes[carriage_return + 1..].to_vec(),
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -909,14 +928,7 @@ async fn writer_reads_compressed_sse_and_reuses_the_connection() {
             send_encoded(&mut stream, "text/event-stream", "gzip", &compressed).await;
         }
     });
-    let writer = ChatGenerator::for_member_at(
-        &Member::from_spec("deepseek/deepseek-v4-flash"),
-        "synthetic",
-        None,
-        "general",
-        &url,
-    )
-    .unwrap();
+    let writer = fixture_writer(&url);
     tokio::time::timeout(Duration::from_secs(3), async {
         for _ in 0..2 {
             let mut raw = String::new();
@@ -1030,29 +1042,7 @@ async fn writer_delivers_flushed_compressed_fragment_before_end_and_cancels() {
     encoder.write_all(first.as_bytes()).await.unwrap();
     encoder.flush().await.unwrap();
     let compressed = encoder.get_ref().clone();
-    let (url, sent, cleanup) =
-        stalled_response("text/event-stream", Some("gzip"), vec![compressed]).await;
-    let writer = ChatGenerator::for_member_at(
-        &Member::from_spec("deepseek/deepseek-v4-flash"),
-        "synthetic",
-        None,
-        "general",
-        &url,
-    )
-    .unwrap();
-    let seen = tokio::sync::Notify::new();
-    tokio::select! {
-        _ = async { sent.await.unwrap(); seen.notified().await; } => {}
-        reply = writer.rewrite_async("sample", 0.2, |fragment| {
-            assert_eq!(fragment, "préface");
-            seen.notify_one();
-        }) => panic!("writer completed before cancellation: {reply:?}"),
-        _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("writer buffered the compressed fragment"),
-    }
-    tokio::time::timeout(Duration::from_secs(1), cleanup)
-        .await
-        .expect("canceling the compressed stream did not close the connection")
-        .unwrap();
+    assert_stalled_writer_cancels(Some("gzip"), vec![compressed]).await;
 }
 
 /// The environment probes run in child processes so other test threads

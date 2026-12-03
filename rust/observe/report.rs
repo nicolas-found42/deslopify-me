@@ -8,8 +8,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::summary::{OUTCOMES, STAGES};
 use super::{array, display, items, num, repr, string, truth};
 
-static OUTCOME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(PASS|FAIL|INCOMPLETE|NO_EDITABLE_CONTENT)\b").unwrap());
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\S+\s*").unwrap());
 pub(super) fn fmt_seconds(seconds: &Value) -> String {
     if seconds.is_null() {
@@ -49,18 +47,9 @@ pub(super) fn parameter_label(key: &str) -> String {
 }
 
 pub(super) fn recorded_outcome(summary: &Value) -> Option<&str> {
-    if truth(&summary["outcome_code"]) {
-        return summary["outcome_code"].as_str();
-    }
-    if truth(&summary["success"]) {
-        return Some("PASS");
-    }
-    if !truth(&summary["running"]) {
-        return OUTCOME
-            .find(string(&summary["outcome"]))
-            .map(|matched| matched.as_str());
-    }
-    None
+    summary["outcome_code"]
+        .as_str()
+        .filter(|code| !code.is_empty())
 }
 
 pub(super) fn verdict_text(summary: &Value) -> &'static str {
@@ -149,12 +138,6 @@ fn report_rows(name: &str, summary: &Value) -> Lines {
     }
     text(&mut rows, round_counts(s));
     add_time_and_cost(&mut rows, &s["wall_s"], s);
-    if truth(&s["from_log"]) {
-        text(
-            &mut rows,
-            "This older run records tries as log messages. Detailed timings are unavailable.",
-        );
-    }
     add_try_outcomes(&mut rows, &s["outcomes"]);
 
     add_stage_times(&mut rows, &s["stage_seconds"], StageView::Report);
@@ -272,14 +255,16 @@ fn report_rows(name: &str, summary: &Value) -> Lines {
             } else {
                 "Input check".to_owned()
             };
-            bold(
-                &mut rows,
+            let label = if entry["t"].is_null() {
+                label
+            } else {
                 format!(
                     "{label} · started at {} · took {}",
                     fmt_seconds(&entry["t"]),
                     fmt_seconds(&entry["seconds"]),
-                ),
-            );
+                )
+            };
+            bold(&mut rows, label);
             if !entry["tries"].is_null() {
                 text(&mut rows, format!("{} tries", display(&entry["tries"])));
             }

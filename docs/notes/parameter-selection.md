@@ -1,6 +1,6 @@
 # Which parameters measure slop
 
-Rubric 3.1 keeps a parameter only if it separates AI-style prose from human prose. This page records the measurements, the selection rule, the 27 parameters removed, the 2 added, and how the floors were set. Data provenance is in [evaluation-data.md](evaluation-data.md). The [corpus floor command](../reference/tools.md#deslop-corpus-floors) reproduces the floor calculation. [External resources](external-resources.md) records related work.
+Rubric 3.1 keeps a parameter only if it separates AI-style prose from human prose. This page records the measurements, the selection rule, the 27 parameters removed, the 2 added, and how the floors were set. The corpus floor command applies the same calculation to scores saved with a current provenance manifest. [Evaluation data](evaluation-data.md) · [Corpus floor command](../reference/tools.md#deslop-corpus-floors) · [Related work](external-resources.md)
 
 ## Why
 
@@ -84,7 +84,7 @@ Twelve research-based candidate questions were scored on 743 human and 715 older
 
 ## Floors
 
-`deslop-corpus-floors floors` derives one floor per judged parameter from the rubric-3.1 scores of 7,152 human and 609 AI texts (`proxy_floors.json`; each floor carries its parameter's definition hash, and `deslop-make-battery` drops a floor whose parameter's question changed). Each floor is the 2nd percentile of the parameter's human scores on half A of the corpus (split by content hash), kept within **0.30–0.70**, TypeSafe's documented Noul thresholds: no floor demands P(defect) ≤ 0.30 or less, and none passes a defect the judge rates ≥ 0.70. The numbers below are measured on half B, which did not choose them. `faithful` is not scored by the corpus and uses 0.70; the per-passage meaning audit keeps its measured 0.55.
+The bundled `proxy_floors.json` records the historical rubric-3.1 study of 7,152 human and 609 AI texts. Each floor carries its parameter's definition hash. The battery builder applies a floor when the definition matches. Each floor is the second percentile of the parameter's human scores on half A, split by content hash, kept within **0.30–0.70**. The numbers below are measured on half B. The corpus study omits the per-passage meaning audit, which uses 0.55.
 
 **Held-out result:** 62.7% of human passages pass all 30 judged parameters (rubric 3.0 at 0.80: 0%), against 20.0% of older-model AI outputs. 15.8% of Beemo's expert edits pass, slightly below the AI originals; that has not been investigated.
 

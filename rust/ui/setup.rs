@@ -5,7 +5,7 @@ pub(super) mod setup_layout;
 
 use super::edit::{Editor, first_line, layout, locate};
 use super::terminal::{
-    BACKGROUND, FOCUS, Frame, LIGHT, NORMAL, RED, SURFACE, SetupGeometry, Style, width, wrap,
+    BACKGROUND, FOCUS, Frame, LIGHT, NORMAL, RED, SURFACE, SetupGeometry, Style, rgb, width, wrap,
 };
 use crate::{
     providers::{self, Member, ModelInfo},
@@ -145,14 +145,22 @@ struct WriterRefresh {
 
 const FOCUSED_WRITER_SURFACE: crossterm::style::Color = rgb(39, 39, 39);
 
-const PROBLEM_INK: Style = Style::new(
-    crossterm::style::Color::Rgb {
-        r: 209,
-        g: 126,
-        b: 146,
-    },
-    BACKGROUND,
-);
+const PROBLEM_INK: Style = Style::new(rgb(209, 126, 146), BACKGROUND);
+
+// Provisional rendering starts from the current viewport and restores it afterward.
+#[derive(Clone, Copy, Default)]
+struct Viewport {
+    mounted: bool,
+    deferred_mount_scroll: usize,
+    offset: usize,
+    team_offset: usize,
+    draft_offset: usize,
+    draft_top: usize,
+    draft_columns: usize,
+    previous_width: Option<usize>,
+    suspended_measurement_width: Option<usize>,
+    scroll_to: Option<Control>,
+}
 
 pub struct Setup {
     pub draft: Editor,
@@ -160,7 +168,6 @@ pub struct Setup {
     pub team: Vec<Member>,
     pub fallback: Option<Member>,
     pub team_row: usize,
-    team_offset: usize,
     writer_hits: Vec<(usize, usize)>,
     pub writer_status: HashMap<String, String>,
     pub focus: Control,
@@ -174,18 +181,10 @@ pub struct Setup {
     pub reveal_problems: bool,
     pub refresh_validation: bool,
     pub start_problem: Option<String>,
-    offset: usize,
-    mounted: bool,
-    deferred_mount_scroll: usize,
-    previous_width: Option<usize>,
-    suspended_measurement_width: Option<usize>,
-    draft_offset: usize,
     draft_scrolled: bool,
-    draft_top: usize,
-    draft_columns: usize,
-    scroll_to: Option<Control>,
     hits: Vec<(Control, usize, Range<usize>)>,
     controls: Vec<Control>,
+    viewport: Viewport,
 }
 
 impl Setup {
@@ -225,7 +224,6 @@ impl Setup {
             team,
             fallback,
             team_row: 0,
-            team_offset: 0,
             writer_hits: Vec::new(),
             writer_status: HashMap::new(),
             focus: Control::Draft,
@@ -239,16 +237,11 @@ impl Setup {
             reveal_problems: false,
             refresh_validation: false,
             start_problem: None,
-            offset: 0,
-            mounted: false,
-            deferred_mount_scroll: 0,
-            previous_width: None,
-            suspended_measurement_width: None,
-            draft_offset: 0,
             draft_scrolled: false,
-            draft_top: 0,
-            draft_columns: 1,
-            scroll_to: None,
+            viewport: Viewport {
+                draft_columns: 1,
+                ..Viewport::default()
+            },
             hits: Vec::new(),
             controls: Vec::new(),
         }
@@ -256,26 +249,27 @@ impl Setup {
 
     pub fn replace_draft(&mut self, text: String) {
         self.draft = Editor::new(text);
-        self.draft_offset = 0;
+        self.viewport.draft_offset = 0;
         self.draft_scrolled = false;
         self.select(Control::Draft);
     }
 
     pub fn scroll(&mut self, amount: isize) {
-        self.offset = self.offset.saturating_add_signed(amount);
-        self.scroll_to = None;
+        self.viewport.offset = self.viewport.offset.saturating_add_signed(amount);
+        self.viewport.scroll_to = None;
     }
 
     pub fn scroll_at(&mut self, amount: isize, x: usize, y: usize, height: usize) {
         if self.hit(x, y) == Some(Control::Draft) {
-            let rows = layout(&self.draft.text, self.draft_columns).len();
+            let rows = layout(&self.draft.text, self.viewport.draft_columns).len();
             let viewport = setup_layout::editor_height(height).saturating_sub(2);
             let offset = self
+                .viewport
                 .draft_offset
                 .saturating_add_signed(amount)
                 .min(rows.saturating_sub(viewport));
-            if offset != self.draft_offset {
-                self.draft_offset = offset;
+            if offset != self.viewport.draft_offset {
+                self.viewport.draft_offset = offset;
                 self.draft_scrolled = true;
                 return;
             }
@@ -289,9 +283,10 @@ impl Setup {
             return;
         }
         let viewport = setup_layout::editor_height(height).saturating_sub(2);
-        let lines = layout(&self.draft.text, self.draft_columns);
+        let lines = layout(&self.draft.text, self.viewport.draft_columns);
         let distance = direction * viewport as isize;
-        self.draft_offset = self
+        self.viewport.draft_offset = self
+            .viewport
             .draft_offset
             .saturating_add_signed(distance)
             .min(lines.len().saturating_sub(viewport));
@@ -307,7 +302,7 @@ impl Setup {
             self.fields[index].select_all();
         }
         self.focus = control;
-        self.scroll_to = Some(control);
+        self.viewport.scroll_to = Some(control);
     }
 
     pub fn tab(&mut self, back: bool) {
@@ -348,10 +343,11 @@ impl Setup {
         let target = match control {
             Control::Draft => {
                 let left = setup_layout::sheet_left(width) + 2;
-                let first_row = self.draft_top + 1;
-                let row = (y + self.offset).saturating_sub(first_row) + self.draft_offset;
+                let first_row = self.viewport.draft_top + 1;
+                let row = (y + self.viewport.offset).saturating_sub(first_row)
+                    + self.viewport.draft_offset;
                 self.draft
-                    .visual_target(self.draft_columns, row, x.saturating_sub(left))
+                    .visual_target(self.viewport.draft_columns, row, x.saturating_sub(left))
             }
             Control::Field(i) if !matches!(i, 0 | 3) => {
                 let Some((_, _, span)) = self
@@ -368,7 +364,7 @@ impl Setup {
         };
         if down {
             self.focus = control;
-            self.scroll_to = None;
+            self.viewport.scroll_to = None;
         }
         match control {
             Control::Draft => {
@@ -447,7 +443,7 @@ impl Setup {
         match self.focus {
             Control::Draft => {
                 let before = self.draft.cursor;
-                if self.draft.handle(event, true, self.draft_columns) {
+                if self.draft.handle(event, true, self.viewport.draft_columns) {
                     self.start_problem = None;
                     self.draft_scrolled = false;
                 }
@@ -739,7 +735,7 @@ impl Setup {
     }
 
     pub fn settle_initial_layout(&mut self) {
-        self.deferred_mount_scroll = 0;
+        self.viewport.deferred_mount_scroll = 0;
     }
 
     fn layout_snapshot(
@@ -751,19 +747,7 @@ impl Setup {
         editor_height: usize,
         provisional: bool,
     ) -> Frame {
-        let state = (
-            self.mounted,
-            self.deferred_mount_scroll,
-            self.offset,
-            self.draft_offset,
-            self.draft_top,
-            self.draft_columns,
-            self.previous_width,
-            self.suspended_measurement_width,
-            self.scroll_to,
-            self.reveal_problems,
-            self.refresh_validation,
-        );
+        let state = (self.viewport, self.reveal_problems, self.refresh_validation);
         let controls = std::mem::take(&mut self.controls);
         let hits = std::mem::take(&mut self.hits);
         let writer_hits = std::mem::take(&mut self.writer_hits);
@@ -775,19 +759,7 @@ impl Setup {
             editor_height,
             provisional,
         );
-        (
-            self.mounted,
-            self.deferred_mount_scroll,
-            self.offset,
-            self.draft_offset,
-            self.draft_top,
-            self.draft_columns,
-            self.previous_width,
-            self.suspended_measurement_width,
-            self.scroll_to,
-            self.reveal_problems,
-            self.refresh_validation,
-        ) = state;
+        (self.viewport, self.reveal_problems, self.refresh_validation) = state;
         (self.controls, self.hits, self.writer_hits) = (controls, hits, writer_hits);
         frame
     }
@@ -800,13 +772,14 @@ impl Setup {
         editor_height: usize,
         provisional: bool,
     ) {
-        if self.previous_width != Some(frame.width) {
-            self.suspended_measurement_width = self.previous_width.filter(|_| suspended);
-            self.previous_width = Some(frame.width);
+        if self.viewport.previous_width != Some(frame.width) {
+            self.viewport.suspended_measurement_width =
+                self.viewport.previous_width.filter(|_| suspended);
+            self.viewport.previous_width = Some(frame.width);
         }
-        let mounted_scroll = std::mem::take(&mut self.deferred_mount_scroll);
+        let mounted_scroll = std::mem::take(&mut self.viewport.deferred_mount_scroll);
         if mounted_scroll > 0 {
-            self.offset = mounted_scroll;
+            self.viewport.offset = mounted_scroll;
         }
         let heading = usize::from(style_height >= 14);
         frame.fill(0, 0, frame.width, frame.height, setup_layout::CANVAS);
@@ -834,10 +807,10 @@ impl Setup {
             Some(first..end)
         })
         .flatten();
-        if !self.mounted {
-            self.deferred_mount_scroll =
+        if !self.viewport.mounted {
+            self.viewport.deferred_mount_scroll =
                 setup_layout::mount_focus_scroll(sheet, body_height, rows.len());
-            self.mounted = true;
+            self.viewport.mounted = true;
         }
         self.controls.clear();
         for control in [
@@ -860,12 +833,13 @@ impl Setup {
                 self.controls.push(control);
             }
         }
-        if let Some(control) = self.scroll_to.take()
+        if let Some(control) = self.viewport.scroll_to.take()
             && let Some(start) = rows
                 .iter()
                 .position(|row| row.iter().any(|item| item.control == Some(control)))
         {
-            self.offset = self
+            self.viewport.offset = self
+                .viewport
                 .offset
                 .min(start)
                 .max((start + 1).saturating_sub(body_height));
@@ -876,20 +850,29 @@ impl Setup {
             if let Some(start) = rows.iter().position(problem_row) {
                 let end = rows.iter().rposition(problem_row).unwrap_or(start) + 1;
                 let visible_end = end.min(start + body_height);
-                self.offset = self
+                self.viewport.offset = self
+                    .viewport
                     .offset
                     .min(start)
                     .max(visible_end.saturating_sub(body_height));
             }
         }
-        self.offset = self.offset.min(rows.len().saturating_sub(body_height));
+        self.viewport.offset = self
+            .viewport
+            .offset
+            .min(rows.len().saturating_sub(body_height));
         self.hits.clear();
         self.writer_hits.clear();
-        for (index, row) in rows.iter().skip(self.offset).take(body_height).enumerate() {
+        for (index, row) in rows
+            .iter()
+            .skip(self.viewport.offset)
+            .take(body_height)
+            .enumerate()
+        {
             let y = index + heading;
             let writer_focus = focused_writer_scope
                 .as_ref()
-                .filter(|scope| scope.contains(&(index + self.offset)));
+                .filter(|scope| scope.contains(&(index + self.viewport.offset)));
             if writer_focus.is_some() {
                 frame.fill(
                     left,
@@ -951,7 +934,7 @@ impl Setup {
             if let Some(scope) = writer_focus {
                 frame.segment(left + 1, y);
                 frame.segment(left + sheet.saturating_sub(1), y);
-                if index + self.offset > scope.start + 1 {
+                if index + self.viewport.offset > scope.start + 1 {
                     let content = left + 4.min(sheet.saturating_sub(1) / 2);
                     frame.segment(content, y);
                     frame.widget_boundary(content, y);
@@ -960,7 +943,7 @@ impl Setup {
             }
             frame.segment(left.saturating_sub(1), y);
             frame.segment(left + sheet + 1, y);
-            if self.offset + index + 1 < rows.len() {
+            if self.viewport.offset + index + 1 < rows.len() {
                 frame.segment(left, y);
                 frame.segment(left + sheet, y);
             }
@@ -976,7 +959,13 @@ impl Setup {
                 }
             }
         }
-        setup_layout::scrollbar(frame, heading, body_height, rows.len(), self.offset);
+        setup_layout::scrollbar(
+            frame,
+            heading,
+            body_height,
+            rows.len(),
+            self.viewport.offset,
+        );
         let has_scrollbar = rows.len() > body_height;
         if has_scrollbar {
             for y in heading..frame.height {
@@ -988,12 +977,12 @@ impl Setup {
                 .iter()
                 .position(|row| row.iter().any(|item| item.control == Some(Control::Draft)))
                 .unwrap_or(1 + usize::from(frame.width < 32));
-        self.draft_top = editor_top;
+        self.viewport.draft_top = editor_top;
         let editor_end = editor_top + editor_height;
         let tools_height = if frame.width < 32 { 3 } else { 1 };
         let readiness = editor_end + 1 + tools_height + heading;
         let readiness_height = setup_layout::text_lines(self.readiness().0, sheet).len();
-        let visible_row = |row: usize| row.saturating_sub(self.offset).max(heading);
+        let visible_row = |row: usize| row.saturating_sub(self.viewport.offset).max(heading);
         let relabeled_regions =
             if frame.width >= 32 && editor_height == setup_layout::DEFAULT_EDITOR_HEIGHT {
                 setup_layout::startup_relabels(&rows, left, sheet, frame.width, frame.height)
@@ -1096,7 +1085,10 @@ impl Setup {
         provisional: bool,
     ) -> (Rows, Option<WriterRefresh>) {
         let mut rows = Vec::new();
-        let measured_width = self.suspended_measurement_width.unwrap_or(screen_width);
+        let measured_width = self
+            .viewport
+            .suspended_measurement_width
+            .unwrap_or(screen_width);
         setup_layout::body_heading(&mut rows, sheet, screen_width, measured_width, provisional);
         self.editor_rows(&mut rows, sheet, editor_height);
         let words = word_count(&self.draft.text);
@@ -1189,13 +1181,13 @@ impl Setup {
         }
         let viewport = editor_height.saturating_sub(2);
         let mut inner = sheet.saturating_sub(4);
-        self.draft_columns = inner.saturating_sub(1).max(1);
-        let mut content_rows = layout(&self.draft.text, self.draft_columns);
+        self.viewport.draft_columns = inner.saturating_sub(1).max(1);
+        let mut content_rows = layout(&self.draft.text, self.viewport.draft_columns);
         let has_scrollbar = inner >= 3 && content_rows.len() > viewport;
         if has_scrollbar {
             inner -= 2;
-            self.draft_columns = inner.saturating_sub(1).max(1);
-            content_rows = layout(&self.draft.text, self.draft_columns);
+            self.viewport.draft_columns = inner.saturating_sub(1).max(1);
+            content_rows = layout(&self.draft.text, self.viewport.draft_columns);
         }
         let focused = self.focus == Control::Draft;
         let border = setup_layout::editor_border(focused, SURFACE);
@@ -1219,13 +1211,15 @@ impl Setup {
             locate(&self.draft.text, &content_rows, self.draft.cursor)
         };
         let visible = viewport;
-        self.draft_offset = if placeholder {
+        self.viewport.draft_offset = if placeholder {
             0
         } else if self.draft_scrolled {
-            self.draft_offset
+            self.viewport
+                .draft_offset
                 .min(content_rows.len().saturating_sub(visible))
         } else {
-            self.draft_offset
+            self.viewport
+                .draft_offset
                 .min(cursor_row)
                 .max((cursor_row + 1).saturating_sub(visible))
         };
@@ -1237,9 +1231,14 @@ impl Setup {
             .map_or(self.draft.text.len(), |end| self.draft.cursor + end);
         let selection = self.draft.selection();
         let mut scrollbar = has_scrollbar.then(|| {
-            setup_layout::scrollbar_cells(visible, content_rows.len(), self.draft_offset, SURFACE)
+            setup_layout::scrollbar_cells(
+                visible,
+                content_rows.len(),
+                self.viewport.draft_offset,
+                SURFACE,
+            )
         });
-        for number in self.draft_offset..self.draft_offset + visible {
+        for number in self.viewport.draft_offset..self.viewport.draft_offset + visible {
             let mut row = vec![
                 Fragment::new("▊", 0, 1, side.reverse(), control),
                 Fragment::new("", 1, sheet - 2, setup_layout::EDITOR_MARGIN, control),
@@ -1432,7 +1431,8 @@ impl Setup {
             None,
         ));
         const VISIBLE_ROWS: usize = 11;
-        self.team_offset = self
+        self.viewport.team_offset = self
+            .viewport
             .team_offset
             .min(self.team_row)
             .max((self.team_row + 1).saturating_sub(VISIBLE_ROWS))
@@ -1441,7 +1441,7 @@ impl Setup {
             .team
             .iter()
             .enumerate()
-            .skip(self.team_offset)
+            .skip(self.viewport.team_offset)
             .take(VISIBLE_ROWS)
         {
             let (status, warn) = state_of(member);
@@ -1715,10 +1715,6 @@ pub fn commas(value: usize) -> String {
     grouped
 }
 
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::Rgb { r, g, b }
-}
-
 pub(super) fn general_price(value: f64) -> String {
     let text = format!("{value:.5e}");
     let Some((mantissa, exponent)) = text.split_once('e') else {
@@ -1911,6 +1907,30 @@ mod tests {
             Some(out_price),
             false,
         )
+    }
+
+    #[test]
+    fn provisional_layout_restores_scrolled_writer_team() {
+        use crossterm::event::KeyModifiers;
+
+        let team: Vec<_> = (0..16)
+            .map(|index| Member::from_spec(&format!("groq:fixture/writer-{index}")))
+            .collect();
+        let mut setup = Setup::new(json!({"team": team}), "");
+        setup.toggle(Control::Writers);
+        setup.select(Control::Team);
+        setup.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let mut frame = Frame::new(80, 60);
+        setup.render(&mut frame, false);
+        assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(5));
+
+        setup.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        setup.initial_layout(frame.width, frame.height);
+        assert_eq!(setup.viewport.team_offset, 5);
+
+        setup.render(&mut frame, false);
+        assert_eq!(setup.viewport.team_offset, 0);
+        assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(0));
     }
 
     #[test]

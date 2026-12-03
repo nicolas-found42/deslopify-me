@@ -6,15 +6,25 @@ use parquet::{
 };
 use serde_json::{Value, json};
 
-use crate::{
-    calibration::{calibration_whitespace, word_count},
-    engine::Mt19937,
-};
+use crate::{calibration::word_count, engine::Mt19937, preservation::trim};
+
+pub(super) const MAGE_SPLITS: [&str; 3] = ["train", "valid", "test"];
+pub(super) const BEEMO_PATH: &str = "beemo/train-00000-of-00001.parquet";
+
+pub(super) fn mage_path(split: &str) -> String {
+    format!("mage/{split}.csv")
+}
+
+pub(super) fn passage_texts(passage: &Value) -> (&str, &str) {
+    let text = passage["text"].as_str().expect("corpus passage text");
+    let original = passage["source"].as_str().unwrap_or(text);
+    (text, original)
+}
 
 pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> {
     let mut by_domain: BTreeMap<String, BTreeMap<String, &str>> = BTreeMap::new();
-    for split in ["train", "valid", "test"] {
-        let path = data.join("mage").join(format!("{split}.csv"));
+    for split in MAGE_SPLITS {
+        let path = data.join(mage_path(split));
         let mut csv = csv::ReaderBuilder::new()
             .flexible(true)
             .from_path(&path)
@@ -55,7 +65,7 @@ pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> 
         }
     }
 
-    let path = data.join("beemo/train-00000-of-00001.parquet");
+    let path = data.join(BEEMO_PATH);
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let reader = SerializedFileReader::new(file).map_err(|error| error.to_string())?;
     for row in reader
@@ -80,8 +90,7 @@ pub(super) fn build(data: &Path, per_domain: i64) -> Result<Vec<Value>, String> 
         }
         if (120..=260).contains(&word_count(output))
             && (80..=300).contains(&word_count(edit))
-            && output.trim_matches(calibration_whitespace)
-                != edit.trim_matches(calibration_whitespace)
+            && trim(output) != trim(edit)
         {
             items.push(json!({"kind": "ai", "group": category, "pair": id, "text": output}));
             items.push(json!({"kind": "edited", "group": category, "pair": id, "text": edit, "source": output}));

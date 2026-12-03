@@ -24,15 +24,19 @@ enum ActionKind {
     SubParsers,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Action {
+    #[serde(default)]
     dest: String,
+    #[serde(default)]
+    help: Vec<String>,
     metavar: Option<String>,
+    #[serde(default)]
     options: Vec<String>,
     #[serde(default)]
     kind: ActionKind,
     #[serde(rename = "type")]
-    ty: String,
+    ty: Option<String>,
     #[serde(default)]
     choices: Vec<String>,
     #[serde(default)]
@@ -46,13 +50,21 @@ struct Parser {
     description: Option<help::Description>,
     summary: Option<Vec<String>>,
     epilog: Option<String>,
-    groups: IndexMap<String, IndexMap<String, Vec<String>>>,
+    #[serde(default)]
+    groups: IndexMap<String, Vec<String>>,
+    #[serde(default)]
     actions: Vec<Action>,
     #[serde(default)]
     children: IndexMap<String, Parser>,
 }
 static PARSERS: LazyLock<IndexMap<String, Parser>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("resources/commands.json")).expect("valid command grammar")
+    let mut parsers: IndexMap<String, Parser> =
+        serde_json::from_str(include_str!("resources/commands.json"))
+            .expect("valid command grammar");
+    for parser in parsers.values_mut() {
+        parser.complete_grammar();
+    }
+    parsers
 });
 
 fn width() -> usize {
@@ -78,6 +90,41 @@ fn color_enabled() -> bool {
 }
 
 impl Parser {
+    fn complete_grammar(&mut self) {
+        for action in &mut self.actions {
+            if action.dest.is_empty() {
+                let name = action
+                    .options
+                    .iter()
+                    .find_map(|option| option.strip_prefix("--"))
+                    .expect("a positional or short-only argument needs a destination");
+                action.dest = name.replace('-', "_");
+            }
+        }
+        if !self.children.is_empty() {
+            self.actions.push(Action {
+                dest: "command".into(),
+                kind: ActionKind::SubParsers,
+                choices: self.children.keys().cloned().collect(),
+                required: true,
+                ..Action::default()
+            });
+        }
+        self.actions.insert(
+            0,
+            Action {
+                dest: "help".into(),
+                help: vec!["show this help message and exit".into()],
+                options: vec!["-h".into(), "--help".into()],
+                kind: ActionKind::Help,
+                ..Action::default()
+            },
+        );
+        for child in self.children.values_mut() {
+            child.complete_grammar();
+        }
+    }
+
     fn error(&self, message: &str) -> i32 {
         crate::output::print_argument_stderr(format_args!(
             "{}\n{}: error: {message}",
@@ -182,14 +229,22 @@ pub(crate) fn parse_int(raw: &str) -> Option<Value> {
 }
 
 pub fn repr(s: &str) -> String {
-    repr_characters(s, s.chars().map(Character::Text))
+    repr_with(s, printable)
+}
+
+pub(crate) fn repr_with(s: &str, printable: impl Fn(char) -> bool) -> String {
+    repr_characters(s, s.chars().map(Character::Text), printable)
 }
 
 pub(crate) fn repr_arg(s: &str) -> String {
-    repr_characters(s, arguments::characters(s))
+    repr_characters(s, arguments::characters(s), printable)
 }
 
-fn repr_characters(s: &str, characters: impl Iterator<Item = Character>) -> String {
+fn repr_characters(
+    s: &str,
+    characters: impl Iterator<Item = Character>,
+    printable: impl Fn(char) -> bool,
+) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
         '"'
     } else {
@@ -242,15 +297,16 @@ impl Action {
         }
     }
     fn value(&self, raw: &str) -> Result<Value, String> {
+        let ty = self.ty.as_deref().unwrap_or("str");
         let fail = || {
             format!(
                 "argument {}: invalid {} value: {}",
                 self.name(),
-                self.ty,
+                ty,
                 repr_arg(raw)
             )
         };
-        let value = match self.ty.as_str() {
+        let value = match ty {
             "int" => parse_int(raw).ok_or_else(fail)?,
             "float" => {
                 let f = parse_float(raw).ok_or_else(fail)?;
@@ -482,8 +538,8 @@ fn store(
     };
     if action.kind == ActionKind::Append {
         attrs
-            .get_mut(&action.dest)
-            .unwrap()
+            .entry(action.dest.clone())
+            .or_insert_with(|| action.default.clone())
             .as_array_mut()
             .unwrap()
             .push(value);
@@ -498,6 +554,7 @@ fn consume(
     args: &[String],
     attrs: &mut Map<String, Value>,
     extras: &mut Vec<String>,
+    include_defaults: bool,
 ) -> Result<(), i32> {
     let mut used = HashSet::new();
     let mut positional = parser
@@ -547,8 +604,11 @@ fn consume(
                     used.insert(&action.dest);
                     index = start + 1;
                     if let Some(child) = parser.children.get(value) {
-                        attrs.extend(defaults(child));
-                        consume(child, &args[index..], attrs, extras).map_err(Outcome::Exit)?;
+                        if include_defaults {
+                            attrs.extend(defaults(child));
+                        }
+                        consume(child, &args[index..], attrs, extras, include_defaults)
+                            .map_err(Outcome::Exit)?;
                         break;
                     }
                     if matches!(tokens.get(index), Some(Token::Delimiter)) {
@@ -581,10 +641,22 @@ fn consume(
 }
 
 pub fn parse(name: &str, args: &[String]) -> Result<Value, i32> {
+    parse_arguments(name, args, true)
+}
+
+pub(crate) fn parse_explicit(name: &str, args: &[String]) -> Result<Value, i32> {
+    parse_arguments(name, args, false)
+}
+
+fn parse_arguments(name: &str, args: &[String], include_defaults: bool) -> Result<Value, i32> {
     let p = parser(name, args);
-    let mut attrs = defaults(p);
+    let mut attrs = if include_defaults {
+        defaults(p)
+    } else {
+        Map::new()
+    };
     let mut extras = vec![];
-    consume(p, args, &mut attrs, &mut extras)?;
+    consume(p, args, &mut attrs, &mut extras, include_defaults)?;
     if !extras.is_empty() {
         return Err(p.error(&format!("unrecognized arguments: {}", extras.join(" "))));
     }
@@ -630,6 +702,22 @@ mod tests {
         assert_eq!(
             family.children["template"].usage(1000, false),
             "usage: deslop-calibrate template [-h] --out OUT [--per-genre PER_GENRE]"
+        );
+    }
+
+    #[test]
+    fn custom_help_groups_follow_their_declared_member_order() {
+        let mut parser: Parser = serde_json::from_value(json!({
+            "prog": "example",
+            "actions": [{"options": ["--alpha"]}, {"options": ["--beta"]}],
+            "groups": {"Custom": ["beta", "alpha"]}
+        }))
+        .unwrap();
+        parser.complete_grammar();
+        assert!(
+            parser
+                .help(80, false)
+                .ends_with("Custom:\n  --beta BETA\n  --alpha ALPHA\n")
         );
     }
 

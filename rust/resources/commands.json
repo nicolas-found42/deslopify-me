@@ -4,312 +4,198 @@
     "description": "Edit formulaic writing while keeping its meaning. To paste a draft and choose settings, open the app from a terminal with: deslop",
     "epilog": "Edit a UTF-8 plain-text file: deslop draft.txt -o edited.txt\nCheck protected details offline: deslop edited.txt --check-against draft.txt\nOnline editing sends the text to your writers and the Jev checker. The checker requires OPENROUTER_API_KEY. Open F1 help in the app for connection instructions.",
     "groups": {
-      "options": {
-        "help": ["show this help message and exit"]
-      },
-      "Open the app or supply text": {
-        "input": ["text file to deslopify, or - for stdin; with no input on a terminal the app opens"],
-        "tui": ["the app instead of a plain log: with a file it runs it at once, with none it opens the setup screen"],
-        "no_hold": ["TUI only: exit when the run ends instead of waiting for a key"],
-        "here": ["open the app in this terminal (default)"]
-      },
-      "Save or copy the result": {
-        "output": ["write the result here instead of stdout"],
-        "out_dir": ["where the run files go (default runs/<timestamp>)"],
-        "copy": ["copy the result to the clipboard when the run ends"]
-      },
-      "Choose writers and checks": {
-        "profile": ["choose the writing context; both profiles require all parameters and bidirectional semantic review"],
-        "audience": ["intended reader, such as \"statistics researchers\"; default preserves the source audience"],
-        "check_against": ["offline preservation check; prints JSON without API calls"],
-        "threshold": ["removed override: supplying it is an error; edit versioned per-", "parameter floors in the battery"],
-        "allow": ["comma-", "separated terms allowed in context; shared by localization, judging and writer feedback (for example 'robust,landscape')"],
-        "writers": ["comma-", "separated writer models, each `provider:model` (providers: openrouter, groq, zai, zai-", "coding, ollama, meta, opencode-", "go); a bare id is an OpenRouter model"],
-        "price": ["$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the budget; repeatable"],
-        "escalate": ["a stronger writer, `provider:model`, for the one-", "sentence edits of a unit that has stalled for two rounds; priced like --writers (default: none)"],
-        "system_file": ["a writer system prompt to use instead of engine.SYSTEM_PROMPT (compare prompts with deslop-bench --system-", "file)"],
-        "jev_model": ["model ID for the Jev checker (default typesafe/jev-1.14-20261014)"],
-        "battery": ["battery json (default battery_deslop.json)"]
-      },
-      "Adjust the search and spending limits": {
-        "budget": ["spending target in US dollars for the checker and writers, checked between rounds; 0 = no limit (default 1.00)"],
-        "k": ["number of edits proposed per text section in each round (default 12)"],
-        "patience": ["a unit stops after this many rounds without a new best (default 6)"],
-        "tolerance": ["compatibility option; only 0 is valid because every parameter is mandatory"],
-        "polish": ["optional extra search after all floors pass; stop after this many rounds without improvement (default 0)"],
-        "max_iters": ["stop after this many rounds; 0 = none (default)"],
-        "time_limit": ["stop after this long, cutting a round in progress: 90s, 5m, 1h (default: none)"],
-        "target_grade": ["optional diagnostic mean target for polishing; cannot bypass any floor or final validation (default: none)"],
-        "unit_words": ["a long text is split into units of about this many words (default 220)"],
-        "temp": ["how much writer responses can vary; enter low,high from 0 to 2 (equal numbers use a fixed value) (default 0.2,0.5)"]
-      }
+      "Open the app or supply text": ["input", "tui", "no_hold", "here"],
+      "Save or copy the result": ["output", "out_dir", "copy"],
+      "Choose writers and checks": ["profile", "audience", "check_against", "threshold", "allow", "writers", "price", "escalate", "system_file", "jev_model", "battery"],
+      "Adjust the search and spending limits": ["budget", "k", "patience", "tolerance", "polish", "max_iters", "time_limit", "target_grade", "unit_words", "temp"]
     },
     "actions": [
       {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
         "dest": "input",
-        "options": [],
-        "type": "str"
+        "help": ["text file to deslopify, or - for stdin; with no input on a terminal the app opens"]
       },
       {
-        "dest": "profile",
         "options": ["--profile"],
-        "type": "str",
         "choices": ["general", "academic"],
-        "default": "general"
+        "default": "general",
+        "help": ["choose the writing context; both profiles require all parameters and bidirectional semantic review"]
       },
       {
-        "dest": "audience",
         "options": ["--audience"],
-        "type": "str",
-        "default": "source"
+        "default": "source",
+        "help": ["intended reader, such as \"statistics researchers\"; default preserves the source audience"]
       },
       {
-        "dest": "check_against",
         "options": ["--check-against"],
-        "type": "Path"
+        "type": "Path",
+        "help": ["offline preservation check; prints JSON without API calls"]
       },
       {
-        "dest": "output",
         "options": ["-o", "--output"],
-        "type": "Path"
+        "type": "Path",
+        "help": ["write the result here instead of stdout"]
       },
       {
-        "dest": "budget",
         "options": ["--budget"],
         "type": "float",
-        "default": 1.0
+        "default": 1.0,
+        "help": ["spending target in US dollars for the checker and writers, checked between rounds; 0 = no limit (default 1.00)"]
       },
       {
-        "dest": "k",
         "options": ["--k"],
         "type": "int",
-        "default": 12
+        "default": 12,
+        "help": ["number of edits proposed per text section in each round (default 12)"]
       },
       {
-        "dest": "patience",
         "options": ["--patience"],
         "type": "int",
-        "default": 6
+        "default": 6,
+        "help": ["a unit stops after this many rounds without a new best (default 6)"]
       },
       {
-        "dest": "tolerance",
         "options": ["--tolerance"],
         "type": "int",
-        "default": 0
+        "default": 0,
+        "help": ["compatibility option; only 0 is valid because every parameter is mandatory"]
       },
       {
-        "dest": "polish",
         "options": ["--polish"],
         "type": "int",
-        "default": 0
+        "default": 0,
+        "help": ["optional extra search after all floors pass; stop after this many rounds without improvement (default 0)"]
       },
       {
-        "dest": "max_iters",
         "options": ["--max-iters", "--max-rounds"],
         "type": "int",
-        "default": 0
+        "default": 0,
+        "help": ["stop after this many rounds; 0 = none (default)"]
       },
       {
-        "dest": "time_limit",
         "options": ["--time-limit"],
-        "type": "str",
-        "metavar": "DURATION"
+        "metavar": "DURATION",
+        "help": ["stop after this long, cutting a round in progress: 90s, 5m, 1h (default: none)"]
       },
       {
-        "dest": "target_grade",
         "options": ["--target-grade"],
         "type": "float",
-        "metavar": "MEAN"
+        "metavar": "MEAN",
+        "help": ["optional diagnostic mean target for polishing; cannot bypass any floor or final validation (default: none)"]
       },
       {
-        "dest": "threshold",
         "options": ["--threshold"],
-        "type": "float"
+        "type": "float",
+        "help": ["removed override: supplying it is an error; edit versioned per-", "parameter floors in the battery"]
       },
       {
-        "dest": "unit_words",
         "options": ["--unit-words"],
         "type": "int",
-        "default": 220
+        "default": 220,
+        "help": ["a long text is split into units of about this many words (default 220)"]
       },
       {
-        "dest": "temp",
         "options": ["--temp"],
-        "type": "str",
-        "default": "0.2,0.5"
+        "default": "0.2,0.5",
+        "help": ["how much writer responses can vary; enter low,high from 0 to 2 (equal numbers use a fixed value) (default 0.2,0.5)"]
       },
       {
-        "dest": "allow",
         "options": ["--allow"],
-        "type": "str",
-        "default": ""
+        "default": "",
+        "help": ["comma-", "separated terms allowed in context; shared by localization, judging and writer feedback (for example 'robust,landscape')"]
       },
       {
-        "dest": "writers",
         "options": ["--writers"],
-        "type": "str",
-        "default": "deepseek/deepseek-v4-flash,mistralai/mistral-nemo"
+        "default": "deepseek/deepseek-v4-flash,mistralai/mistral-nemo",
+        "help": ["comma-", "separated writer models, each `provider:model` (providers: openrouter, groq, zai, zai-", "coding, ollama, meta, opencode-", "go); a bare id is an OpenRouter model"]
       },
       {
-        "dest": "price",
         "options": ["--price"],
         "kind": "Append",
-        "type": "str",
         "default": [],
-        "metavar": "SPEC=IN,OUT"
+        "metavar": "SPEC=IN,OUT",
+        "help": ["$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the budget; repeatable"]
       },
       {
-        "dest": "escalate",
         "options": ["--escalate"],
-        "type": "str",
         "default": "",
-        "metavar": "SPEC"
+        "metavar": "SPEC",
+        "help": ["a stronger writer, `provider:model`, for the one-", "sentence edits of a unit that has stalled for two rounds; priced like --writers (default: none)"]
       },
       {
-        "dest": "system_file",
         "options": ["--system-file"],
-        "type": "Path"
+        "type": "Path",
+        "help": ["a writer system prompt to use instead of engine.SYSTEM_PROMPT (compare prompts with deslop-bench --system-", "file)"]
       },
       {
-        "dest": "jev_model",
         "options": ["--jev-model"],
-        "type": "str",
-        "default": "typesafe/jev-1.14-20261014"
+        "default": "typesafe/jev-1.14-20261014",
+        "help": ["model ID for the Jev checker (default typesafe/jev-1.14-20261014)"]
       },
       {
-        "dest": "battery",
         "options": ["--battery"],
         "type": "Path",
-        "default": "@battery"
+        "default": "@battery",
+        "help": ["battery json (default battery_deslop.json)"]
       },
       {
-        "dest": "out_dir",
         "options": ["--out-dir"],
-        "type": "Path"
+        "type": "Path",
+        "help": ["where the run files go (default runs/<timestamp>)"]
       },
       {
-        "dest": "tui",
         "options": ["--tui"],
         "kind": "StoreTrue",
-        "type": "str",
-        "default": false
+        "default": false,
+        "help": ["the app instead of a plain log: with a file it runs it at once, with none it opens the setup screen"]
       },
       {
-        "dest": "no_hold",
         "options": ["--no-hold"],
         "kind": "StoreTrue",
-        "type": "str",
-        "default": false
+        "default": false,
+        "help": ["TUI only: exit when the run ends instead of waiting for a key"]
       },
       {
-        "dest": "here",
         "options": ["--here"],
         "kind": "StoreTrue",
-        "type": "str",
-        "default": false
+        "default": false,
+        "help": ["open the app in this terminal (default)"]
       },
       {
-        "dest": "copy",
         "options": ["--copy"],
         "kind": "StoreTrue",
-        "type": "str",
-        "default": false
+        "default": false,
+        "help": ["copy the result to the clipboard when the run ends"]
       }
     ]
   },
   "observe": {
     "prog": "deslop-observe",
     "description": "Explain a run from its events.jsonl: whether the result measures the deslopper at all, where every try ended, where the time went,\nwhich parameters moved, why the meaning audit rejected tries, and how each writer behaved.\n\n    deslop-observe report runs/<timestamp>              # one run\n    deslop-observe report bench/<timestamp>-<tag>       # every text of a benchmark, then each text\n    deslop-observe report <dir> --json                  # the same, as data\n    deslop-observe watch bench/<timestamp>-<tag>        # live view with progress bars\n\nValidity comes first because a run whose writers never got through reports \"unchanged\", which reads like a deslopping failure but measures\nnothing. Runs recorded before the `try` event existed are summarised from their log lines, and say so.\n",
-    "groups": {
-      "positional arguments": {
-        "command": []
-      },
-      "options": {
-        "help": ["show this help message and exit"]
-      }
-    },
-    "actions": [
-      {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
-        "dest": "command",
-        "options": [],
-        "kind": "SubParsers",
-        "type": "str",
-        "choices": ["report", "watch"],
-        "required": true
-      }
-    ],
     "children": {
       "report": {
         "prog": "deslop-observe report",
-        "groups": {
-          "positional arguments": {
-            "path": []
-          },
-          "options": {
-            "help": ["show this help message and exit"],
-            "json": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
             "dest": "path",
-            "options": [],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "json",
             "options": ["--json"],
             "kind": "StoreTrue",
-            "type": "str",
             "default": false
           }
         ]
       },
       "watch": {
         "prog": "deslop-observe watch",
-        "groups": {
-          "positional arguments": {
-            "path": []
-          },
-          "options": {
-            "help": ["show this help message and exit"],
-            "every": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
             "dest": "path",
-            "options": [],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "every",
             "options": ["--every"],
             "type": "float",
             "default": 1.0
@@ -321,106 +207,71 @@
   "bench": {
     "prog": "deslop-bench",
     "description": "Benchmark: run the whole deslopifier (live: Jev and the selected writers) on the corpus and report what it did.\n\nFor every text: the loop's own verdict (required parameters passing, mean, rounds, cost, time) plus checks the loop never saw, so the result is\nnot just the loop grading itself:\n  holdout_slop   mean over Jev phrasings of each parameter that the battery does NOT use, input vs output\n  holdout_faith  two fidelity phrasings the gate does not use, output against input\n  computed       deterministic candidate signals (not final quality judgments), input vs output\n  words, the share of the input's words kept in order, and whether the output is the input unchanged\n\n    deslop-bench                            # corpus pairs (sloppy side) + held-out texts\n    deslop-bench --set heldout --tag run2   # one set\n    deslop-bench --writers meta-llama/llama-3.1-8b-instruct --tag llama\n    deslop-bench --set heldout --writers ollama:gpt-oss:20b,ollama:deepseek-v4.1-flash\nResults: bench/<timestamp>-<tag>/{summary.md,results.json,<id>/report.md}. The key is OPENROUTER_API_KEY and is never printed.\n",
-    "groups": {
-      "options": {
-        "help": ["show this help message and exit"],
-        "set": [],
-        "ids": ["comma-", "separated text ids to run"],
-        "writers": [],
-        "budget": ["$ per text (default 0.25)"],
-        "k": [],
-        "patience": [],
-        "polish": [],
-        "tolerance": ["only 0 is valid; every parameter is mandatory"],
-        "threshold": ["removed override; supplying it is an error"],
-        "temp": ["writer temperature range 'low,high'"],
-        "parallel": ["texts processed at the same time"],
-        "system_file": ["a writer system prompt to test instead of engine.SYSTEM_PROMPT"],
-        "tag": []
-      }
-    },
     "actions": [
       {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
-        "dest": "set",
         "options": ["--set"],
-        "type": "str",
         "choices": ["pairs", "heldout", "all"],
         "default": "all"
       },
       {
-        "dest": "ids",
         "options": ["--ids"],
-        "type": "str",
-        "default": ""
+        "default": "",
+        "help": ["comma-", "separated text ids to run"]
       },
       {
-        "dest": "writers",
         "options": ["--writers"],
-        "type": "str",
         "default": "deepseek/deepseek-v4-flash,mistralai/mistral-nemo"
       },
       {
-        "dest": "budget",
         "options": ["--budget"],
         "type": "float",
-        "default": 0.25
+        "default": 0.25,
+        "help": ["$ per text (default 0.25)"]
       },
       {
-        "dest": "k",
         "options": ["--k"],
         "type": "int",
         "default": 12
       },
       {
-        "dest": "patience",
         "options": ["--patience"],
         "type": "int",
         "default": 6
       },
       {
-        "dest": "polish",
         "options": ["--polish"],
         "type": "int",
         "default": 0
       },
       {
-        "dest": "tolerance",
         "options": ["--tolerance"],
         "type": "int",
-        "default": 0
+        "default": 0,
+        "help": ["only 0 is valid; every parameter is mandatory"]
       },
       {
-        "dest": "threshold",
         "options": ["--threshold"],
-        "type": "float"
+        "type": "float",
+        "help": ["removed override; supplying it is an error"]
       },
       {
-        "dest": "temp",
         "options": ["--temp"],
-        "type": "str",
-        "default": "0.2,0.5"
+        "default": "0.2,0.5",
+        "help": ["writer temperature range 'low,high'"]
       },
       {
-        "dest": "parallel",
         "options": ["--parallel"],
         "type": "int",
-        "default": 4
+        "default": 4,
+        "help": ["texts processed at the same time"]
       },
       {
-        "dest": "system_file",
         "options": ["--system-file"],
-        "type": "Path"
+        "type": "Path",
+        "help": ["a writer system prompt to test instead of engine.SYSTEM_PROMPT"]
       },
       {
-        "dest": "tag",
         "options": ["--tag"],
-        "type": "str",
         "default": ""
       }
     ]
@@ -428,126 +279,57 @@
   "calibration": {
     "prog": "deslop-calibrate",
     "description": ["Offline, grouped calibration of mandatory decision floors. Input is JSONL: one metadata record, then independently labeled document records. No model calls are made. Synthetic diagnostics can never validate a production floor."],
-    "groups": {
-      "positional arguments": {
-        "dataset": []
-      },
-      "options": {
-        "help": ["show this help message and exit"],
-        "out": [],
-        "max_false_accept": [],
-        "max_false_reject": [],
-        "confidence": [],
-        "diagnostic": ["allow explicitly synthetic fixtures without validating floors"]
-      }
-    },
     "actions": [
       {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
         "dest": "dataset",
-        "options": [],
         "type": "Path",
         "required": true
       },
       {
-        "dest": "out",
         "options": ["--out"],
         "type": "Path",
         "required": true
       },
       {
-        "dest": "max_false_accept",
         "options": ["--max-false-accept"],
         "type": "float",
         "required": true
       },
       {
-        "dest": "max_false_reject",
         "options": ["--max-false-reject"],
         "type": "float",
         "required": true
       },
       {
-        "dest": "confidence",
         "options": ["--confidence"],
         "type": "float",
         "default": 0.95
       },
       {
-        "dest": "diagnostic",
         "options": ["--diagnostic"],
         "kind": "StoreTrue",
-        "type": "str",
-        "default": false
+        "default": false,
+        "help": ["allow explicitly synthetic fixtures without validating floors"]
       }
     ]
   },
   "calibration_prepare": {
     "prog": "deslop-calibrate",
     "description": ["Prepare real run evidence for independent human labels, or freeze completed annotations."],
-    "groups": {
-      "positional arguments": {
-        "command": []
-      },
-      "options": {
-        "help": ["show this help message and exit"]
-      }
-    },
-    "actions": [
-      {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
-        "dest": "command",
-        "options": [],
-        "kind": "SubParsers",
-        "type": "str",
-        "choices": ["prepare", "freeze"],
-        "required": true
-      }
-    ],
     "children": {
       "prepare": {
         "prog": "deslop-calibrate prepare",
-        "groups": {
-          "positional arguments": {
-            "cases": []
-          },
-          "options": {
-            "help": ["show this help message and exit"],
-            "name": [],
-            "out": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
             "dest": "cases",
-            "options": [],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "name",
             "options": ["--name"],
-            "type": "str",
             "required": true
           },
           {
-            "dest": "out",
             "options": ["--out"],
             "type": "Path",
             "required": true
@@ -556,30 +338,13 @@
       },
       "freeze": {
         "prog": "deslop-calibrate freeze",
-        "groups": {
-          "positional arguments": {
-            "annotations": []
-          },
-          "options": {
-            "help": ["show this help message and exit"],
-            "out": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
             "dest": "annotations",
-            "options": [],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "out",
             "options": ["--out"],
             "type": "Path",
             "required": true
@@ -591,71 +356,28 @@
   "calibration_plan": {
     "prog": "deslop-calibrate",
     "description": "Planning and comparison tools for calibrating the mandatory battery.\n\n    deslop-calibrate plan                          # false-positive budget and sample sizes for the battery\n    deslop-calibrate template --out cases.jsonl    # a multi-genre case manifest to fill and run\n    deslop-calibrate compare-framing labeled.jsonl --out framing.json   # live: defect vs clean questions\n\nNone of these promote a floor. `plan` is arithmetic. `template` writes an empty case\nmanifest for `deslop-calibrate prepare`. `compare-framing` scores labelled records with\nboth question framings and reports false acceptance and false rejection per framing;\nit makes Jev calls and needs OPENROUTER_API_KEY.\n",
-    "groups": {
-      "positional arguments": {
-        "command": []
-      },
-      "options": {
-        "help": ["show this help message and exit"]
-      }
-    },
-    "actions": [
-      {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
-        "dest": "command",
-        "options": [],
-        "kind": "SubParsers",
-        "type": "str",
-        "choices": ["plan", "template", "compare-framing"],
-        "required": true
-      }
-    ],
     "children": {
       "plan": {
         "prog": "deslop-calibrate plan",
-        "groups": {
-          "options": {
-            "help": ["show this help message and exit"],
-            "parameters": ["default: the installed battery size"],
-            "target_pass": [],
-            "confidence": [],
-            "json": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
-            "dest": "parameters",
             "options": ["--parameters"],
-            "type": "int"
+            "type": "int",
+            "help": ["default: the installed battery size"]
           },
           {
-            "dest": "target_pass",
             "options": ["--target-pass"],
             "type": "float",
             "default": 0.9
           },
           {
-            "dest": "confidence",
             "options": ["--confidence"],
             "type": "float",
             "default": 0.95
           },
           {
-            "dest": "json",
             "options": ["--json"],
             "kind": "StoreTrue",
-            "type": "str",
             "default": false
           }
         ],
@@ -663,28 +385,13 @@
       },
       "template": {
         "prog": "deslop-calibrate template",
-        "groups": {
-          "options": {
-            "help": ["show this help message and exit"],
-            "out": [],
-            "per_genre": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
-            "dest": "out",
             "options": ["--out"],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "per_genre",
             "options": ["--per-genre"],
             "type": "int",
             "default": 40
@@ -694,48 +401,27 @@
       },
       "compare-framing": {
         "prog": "deslop-calibrate compare-framing",
-        "groups": {
-          "positional arguments": {
-            "dataset": []
-          },
-          "options": {
-            "help": ["show this help message and exit"],
-            "out": [],
-            "threshold": [],
-            "diagnostic": ["allow the synthetic fixture"]
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
             "dest": "dataset",
-            "options": [],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "out",
             "options": ["--out"],
             "type": "Path",
             "required": true
           },
           {
-            "dest": "threshold",
             "options": ["--threshold"],
             "type": "float",
             "default": 0.8
           },
           {
-            "dest": "diagnostic",
             "options": ["--diagnostic"],
             "kind": "StoreTrue",
-            "type": "str",
-            "default": false
+            "default": false,
+            "help": ["allow the synthetic fixture"]
           }
         ],
         "summary": ["live: defect vs clean question framing against labels"]
@@ -745,27 +431,13 @@
   "make_battery": {
     "prog": "deslop-make-battery",
     "description": ["Build the complete mandatory manifest without making API calls. Synthetic screening may suggest experimental phrasings but cannot change requirements or floors. A validated offline calibration report can update floors."],
-    "groups": {
-      "options": {
-        "help": ["show this help message and exit"],
-        "calibration": ["validated human-", "labeled calibration report"],
-        "out": []
-      }
-    },
     "actions": [
       {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
-        "dest": "calibration",
         "options": ["--calibration"],
-        "type": "Path"
+        "type": "Path",
+        "help": ["validated human-", "labeled calibration report"]
       },
       {
-        "dest": "out",
         "options": ["--out"],
         "type": "Path",
         "default": "@workspace/battery_deslop.json"
@@ -775,62 +447,21 @@
   "corpus_floors": {
     "prog": "deslop-corpus-floors",
     "description": "Proxy floors from large external corpora: score them, then derive one floor per judged parameter.\n\n    deslop-corpus-floors score  --out data/external/scores/corpus.jsonl [--per-domain 1000]\n    deslop-corpus-floors floors --scores data/external/scores/corpus.jsonl [--out proxy_floors.json]\n\nPools (150-250 words; provenance and checksums in docs/notes/evaluation-data.md):\n  human   MAGE human passages, all splits, up to --per-domain per genre: text that should pass.\n  ai      Beemo instruction-tuned model outputs: text that usually carries AI style.\n  edited  Beemo expert edits of those outputs, paired by id and judged against the output they edit.\n\nFloor policy (half A by content hash chooses, half B reports): each parameter's floor is the 2nd percentile of its\nhuman scores on half A, kept inside [0.30, 0.70]. 0.70 is TypeSafe's documented \"no defect\" line (P(defect) <= 0.30),\nso no floor is stricter; 0.30 is its \"defect\" line, so no floor passes a defect the judge rates >= 0.70.\n\"Human\" is a strong prior, not a label: these are proxy floors. calibration_status stays \"pending\" until\nindependently human-labelled per-parameter evidence validates them (deslop-calibrate).\n",
-    "groups": {
-      "positional arguments": {
-        "command": []
-      },
-      "options": {
-        "help": ["show this help message and exit"]
-      }
-    },
-    "actions": [
-      {
-        "dest": "help",
-        "options": ["-h", "--help"],
-        "kind": "Help",
-        "type": "str"
-      },
-      {
-        "dest": "command",
-        "options": [],
-        "kind": "SubParsers",
-        "type": "str",
-        "choices": ["score", "floors"],
-        "required": true
-      }
-    ],
     "children": {
       "score": {
         "prog": "deslop-corpus-floors score",
-        "groups": {
-          "options": {
-            "help": ["show this help message and exit"],
-            "out": [],
-            "per_domain": [],
-            "concurrency": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
-            "dest": "out",
             "options": ["--out"],
             "type": "Path",
             "default": "@workspace/data/external/scores/corpus.jsonl"
           },
           {
-            "dest": "per_domain",
             "options": ["--per-domain"],
             "type": "int",
             "default": 1000
           },
           {
-            "dest": "concurrency",
             "options": ["--concurrency"],
             "type": "int",
             "default": 12
@@ -839,28 +470,13 @@
       },
       "floors": {
         "prog": "deslop-corpus-floors floors",
-        "groups": {
-          "options": {
-            "help": ["show this help message and exit"],
-            "scores": [],
-            "out": []
-          }
-        },
         "actions": [
           {
-            "dest": "help",
-            "options": ["-h", "--help"],
-            "kind": "Help",
-            "type": "str"
-          },
-          {
-            "dest": "scores",
             "options": ["--scores"],
             "type": "Path",
             "default": "@workspace/data/external/scores/corpus.jsonl"
           },
           {
-            "dest": "out",
             "options": ["--out"],
             "type": "Path",
             "default": "@workspace/proxy_floors.json"

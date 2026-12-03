@@ -3,7 +3,7 @@
 use super::edit::{Editor, input_start};
 use super::terminal::{
     BACKGROUND, DamageRegion, Frame, GuideGeometry, LIGHT, MenuGeometry, PromptMount,
-    ReadingGeometry, SURFACE, Style, width,
+    ReadingGeometry, SURFACE, Style, rgb, width,
 };
 use crate::observe::wrap_terminal;
 use crate::providers::Member;
@@ -21,10 +21,6 @@ const INPUT_BG: Color = rgb(39, 39, 39);
 const COMPACT_INPUT_BG: Color = rgb(38, 38, 38);
 const PRIMARY_BG: Color = rgb(0, 83, 170);
 const CARET_INTERVAL: Duration = Duration::from_millis(500);
-
-const fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::Rgb { r, g, b }
-}
 
 const OPEN_INSTRUCTIONS: &str =
     "Enter the path of a plain text or Markdown file. The file replaces the text in the editor.";

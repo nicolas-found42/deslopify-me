@@ -129,7 +129,7 @@ fn wait(run: &mut runner::Run) -> Result<String, String> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let options = match cli::parse("deslop", args) {
+    let options = match cli::parse_explicit("deslop", args) {
         Ok(v) => v,
         Err(code) => return code,
     };
@@ -182,7 +182,7 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     };
-    let settings = match runner::settings_from_args(&options, interactive) {
+    let settings = match runner::settings_from_explicit_args(&options, interactive) {
         Ok(s) => s,
         Err(e) => {
             output::print_stdio_stderr(&e);

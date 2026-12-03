@@ -164,13 +164,42 @@ pub fn duration(input: &str) -> Result<f64, String> {
     }
 }
 
+/// Resolve settings from the default-filled result of `cli::parse`.
+/// Values equal to parser defaults and null values leave saved settings intact.
 pub fn settings_from_args(args: &Value, interactive: bool) -> Result<Value, String> {
-    let mut s = if interactive {
+    settings_from_explicit_args(&nondefault_args(args), interactive)
+}
+
+fn nondefault_args(args: &Value) -> Value {
+    let defaults = cli::parse("deslop", &[]).expect("default command arguments");
+    Value::Object(
+        args.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, value)| {
+                !value.is_null()
+                    && defaults.get(key.as_str()) != Some(*value)
+                    && !(key.as_str() == "escalate"
+                        && value.as_str().is_some_and(|spec| spec.trim().is_empty()))
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
+}
+
+pub(crate) fn settings_from_explicit_args(
+    args: &Value,
+    interactive: bool,
+) -> Result<Value, String> {
+    let settings = if interactive {
         load_settings()
     } else {
         default_settings()
     };
-    let defaults = cli::parse("deslop", &[]).expect("default command arguments");
+    apply_args(settings, args)
+}
+
+fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
     let mut overrides = HashMap::new();
     for price in args["price"]
         .as_array()
@@ -184,23 +213,30 @@ pub fn settings_from_args(args: &Value, interactive: bool) -> Result<Value, Stri
             .ok_or_else(|| format!("--price {}: write SPEC=IN,OUT", cli::repr_arg(price)))?;
         overrides.insert(providers::canonical(name), providers::parse_price(amount)?);
     }
-    if args["writers"] != defaults["writers"] || !overrides.is_empty() {
-        let names: Vec<_> = args["writers"]
-            .as_str()
-            .unwrap_or("")
+    let apply_price = |member: Member| match overrides.get(&member.spec()) {
+        Some(&(input, output, unmetered)) => member.with_price(input, output, unmetered),
+        None => member,
+    };
+    if let Some(writers) = args["writers"].as_str() {
+        let names: Vec<_> = writers
             .split(',')
             .map(crate::preservation::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
         s["team"] = json!(providers::resolve_members(&names, &overrides));
+    } else if !overrides.is_empty() {
+        s["team"] = json!(team(&s).into_iter().map(apply_price).collect::<Vec<_>>());
     }
-    if let Some(spec) = args["escalate"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        s["escalate"] = json!(providers::resolve_members(&[spec.into()], &overrides).first());
+    if let Some(spec) = args["escalate"].as_str() {
+        let spec = spec.trim();
+        s["escalate"] = if spec.is_empty() {
+            Value::Null
+        } else {
+            json!(providers::resolve_members(&[spec.into()], &overrides).first())
+        };
+    } else if !overrides.is_empty() {
+        s["escalate"] = json!(escalation(&s).map(apply_price));
     }
     for key in [
         "profile",
@@ -219,8 +255,8 @@ pub fn settings_from_args(args: &Value, interactive: bool) -> Result<Value, Stri
         "battery",
         "target_grade",
     ] {
-        if args[key] != defaults[key] {
-            s[if key == "jev_model" { "judge" } else { key }] = args[key].clone();
+        if let Some(value) = args.get(key) {
+            s[if key == "jev_model" { "judge" } else { key }] = value.clone();
         }
     }
     if let Some(v) = args["time_limit"].as_str() {
@@ -403,6 +439,22 @@ fn new_folder(root: &Path) -> io::Result<PathBuf> {
     unreachable!()
 }
 
+const RUN_FILES: &[&str] = &[
+    "input.txt",
+    "best.txt",
+    "report.md",
+    "evaluation.json",
+    "history.json",
+    "events.jsonl",
+    "requests",
+];
+
+pub(crate) fn reserved_run_name(name: &str) -> bool {
+    RUN_FILES
+        .iter()
+        .any(|reserved| focaccia::CaseFold::Full.case_eq(name, reserved))
+}
+
 fn reserve(text: &str, out_dir: Option<&Path>) -> Result<PathBuf, String> {
     let root = crate::workspace().join("runs");
     let error = |folder: &Path, e: io::Error| {
@@ -425,23 +477,11 @@ fn reserve(text: &str, out_dir: Option<&Path>) -> Result<PathBuf, String> {
             crate::arguments::display(&dir)
         )
     };
-    let names = [
-        "input.txt",
-        "best.txt",
-        "report.md",
-        "evaluation.json",
-        "history.json",
-        "events.jsonl",
-        "requests",
-    ];
     for item in fs::read_dir(&dir).map_err(|e| error(&dir, e))? {
         let item = item.map_err(|e| error(&dir, e))?;
         let file_name = item.file_name();
         let name = file_name.to_string_lossy();
-        if names
-            .iter()
-            .any(|reserved| focaccia::CaseFold::Full.case_eq(&name, reserved))
-        {
+        if reserved_run_name(&name) {
             return Err(in_use());
         }
     }
@@ -636,6 +676,89 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_filled_library_args_keep_saved_values_and_ignore_nulls() {
+        let args = ["--k=3", "--escalate", " "].map(str::to_owned);
+        let mut args = cli::parse("deslop", &args).unwrap();
+        args["budget"] = Value::Null;
+        args["patience"] = Value::Null;
+
+        let mut saved = default_settings();
+        saved["profile"] = json!("academic");
+        saved["budget"] = json!(0.35);
+        saved["patience"] = json!(9);
+        saved["target_grade"] = json!(0.9);
+        saved["escalate"] = json!(Member::from_spec("saved-fallback"));
+        let mut expected = saved.clone();
+        expected["k"] = json!(3);
+
+        assert_eq!(
+            apply_args(saved, &nondefault_args(&args)).unwrap(),
+            expected
+        );
+        let mut expected = default_settings();
+        expected["k"] = json!(3);
+        assert_eq!(settings_from_args(&args, false).unwrap(), expected);
+    }
+
+    #[test]
+    fn explicitly_supplied_defaults_replace_saved_run_settings() {
+        let mut saved = default_settings();
+        saved["profile"] = json!("academic");
+        saved["allow"] = json!("robust");
+        saved["judge"] = json!("saved-judge");
+        saved["max_iters"] = json!(10);
+        saved["k"] = json!(7);
+        saved["team"] = json!([Member::from_spec("saved-writer")]);
+        saved["escalate"] = json!(Member::from_spec("saved-fallback"));
+
+        let writers = providers::DEFAULT_WRITERS.join(",");
+        let args = [
+            "--profile=general",
+            "--allow=",
+            "--max-rounds=0",
+            "--writers",
+            &writers,
+            "--escalate=",
+        ]
+        .map(str::to_owned);
+        let args = cli::parse_explicit("deslop", &args).unwrap();
+        let settings = apply_args(saved, &args).unwrap();
+
+        assert_eq!(settings["profile"], "general");
+        assert_eq!(settings["allow"], "");
+        assert_eq!(settings["max_iters"], 0);
+        assert_eq!(settings["team"], default_settings()["team"]);
+        assert!(settings["escalate"].is_null());
+        assert_eq!(settings["judge"], "saved-judge");
+        assert_eq!(settings["k"], 7);
+    }
+
+    #[test]
+    fn price_overrides_keep_the_saved_team_and_fallback() {
+        let writer = Member::from_spec("groq:custom-writer");
+        let fallback = Member::from_spec("groq:custom-fallback");
+        let mut saved = default_settings();
+        saved["team"] = json!([writer.clone(), writer.clone()]);
+        saved["escalate"] = json!(fallback);
+
+        let args = [
+            "--price",
+            "groq:custom-writer=skip",
+            "--price=groq:custom-fallback=free",
+        ]
+        .map(str::to_owned);
+        let args = cli::parse_explicit("deslop", &args).unwrap();
+        let settings = apply_args(saved, &args).unwrap();
+
+        let writer = writer.with_price(None, None, true);
+        assert_eq!(team(&settings), vec![writer.clone(), writer]);
+        assert_eq!(
+            escalation(&settings),
+            Some(fallback.with_price(Some(0.0), Some(0.0), false))
+        );
+    }
 
     #[test]
     fn preferences_keep_huge_counts_as_exact_json_integers() {

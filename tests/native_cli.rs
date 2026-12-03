@@ -26,21 +26,8 @@ const MARKDOWN: &str = "## Water samples\n\nThe cooler held 12 water samples at 
 const WATER: &str = "The cooler held 12 water samples at 4 °C.";
 const ORIGIN: &str = "typesafe_rust_fixture";
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("deslop-native-cli-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+mod support;
+use support::Scratch;
 
 #[derive(Clone)]
 struct Case {
@@ -542,7 +529,7 @@ fn capture(root: &Path, case: Case) {
 
 #[test]
 fn native_cli_loopback() {
-    let scratch = Scratch::new();
+    let scratch = Scratch::new("native-cli");
     let huge = format!("1{}567", "0".repeat(62));
     for case in [
         Case::clean("clean-source"),

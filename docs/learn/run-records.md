@@ -22,6 +22,8 @@ A run's **verdict** says whether it measured any editing at all:
 - **degraded**: more than 20% of writer calls failed, a writer was skipped, or a round got no call through;
 - **invalid**: no writer call succeeded, or the run ended because the writers were unavailable. Its result says nothing about editing.
 
+The engine records writer unavailability explicitly. Cancelling a round does not by itself count as a writer outage.
+
 [`deslop-observe report`](../reference/tools.md#deslop-observe-report) reads the events and gives the verdict first. [Find out why a run did not pass](../guides/why-a-run-did-not-pass.md) walks through it.
 
 Next: [calibration](calibration.md), where the floors come from.

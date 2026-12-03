@@ -18,6 +18,7 @@ enum Scenario {
     MixedFinalRechecks,
     WrongScoreBinding,
     Unpriced,
+    UnavailableWriter,
 }
 
 struct Fixture {
@@ -157,6 +158,11 @@ impl EngineApi for Fixture {
             "write:{model}:{}",
             if repair { "repair" } else { "first" }
         ));
+        if matches!(self.scenario, Scenario::UnavailableWriter) {
+            let mut error = EngineError::new("RateLimitError", "fixture writer unavailable");
+            error.status = Some(429);
+            return Err(error);
+        }
         let rewritten = match self.scenario {
             Scenario::BrokenNumbers => "The valve keeps 6 tanks cool.",
             Scenario::Repair if !repair => "The valve keeps 6 tanks cool.",
@@ -457,13 +463,80 @@ async fn invalid_bound_evidence_or_missing_cost_fails_closed() {
 
 #[tokio::test]
 async fn fully_protected_input_never_calls_an_adapter() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     let text = "# Results\n\n```text\nRelease 24\n```\n";
-    let (config, state) = setup(text);
+    let (config, _) = setup(text);
+    let scratch = crate::test_support::Scratch::new("protected-run");
+    let clock = AtomicU32::new(100);
+    let state = RunState::with_clock(
+        config.state_metadata(),
+        Some(scratch.0.clone()),
+        text,
+        move || f64::from(clock.fetch_add(1, Ordering::Relaxed)),
+    );
+    state.request_stop();
+    state.log("Stop requested during startup", "yellow");
+    state.event("diagnostic_error", json!({"why": "startup diagnostic"}));
+    assert!(!scratch.0.join("events.jsonl").exists());
     let fixture = Fixture::new(Scenario::AcceptSource);
     assert_eq!(run(&config, &state, &fixture, text).await.unwrap(), text);
     assert!(fixture.called().is_empty());
     assert_eq!(state.snapshot().outcome_code, "NO_EDITABLE_CONTENT");
     assert!(!state.snapshot().success);
+    let events = crate::observe::load(&scratch.0).unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["kind"], "run_start");
+    assert_eq!(
+        events[0]["schema_version"],
+        crate::json::RUN_EVENT_SCHEMA_VERSION
+    );
+    assert!(events[0]["ts"].as_f64().unwrap() > 103.0);
+    assert_eq!(events[1]["kind"], "log");
+    assert_eq!(events[1]["msg"], "Stop requested during startup");
+    assert_eq!(events[1]["ts"].as_f64(), Some(102.0));
+    assert_eq!(events[1]["t"].as_f64(), Some(2.0));
+    assert_eq!(events[2]["kind"], "diagnostic_error");
+    assert_eq!(events[2]["ts"].as_f64(), Some(103.0));
+    assert_eq!(events[3]["kind"], "run_end");
+    assert_eq!(events[3]["outcome_code"], "NO_EDITABLE_CONTENT");
+}
+
+#[tokio::test]
+async fn terminal_writer_outage_is_recorded_without_a_completed_round() {
+    let (mut config, _) = setup(SOURCE);
+    config.dead_rounds = 2;
+    let scratch = crate::test_support::Scratch::new("writer-outage");
+    let state = RunState::with_clock(
+        config.state_metadata(),
+        Some(scratch.0.clone()),
+        SOURCE,
+        || 100.0,
+    );
+    let fixture = Fixture::new(Scenario::UnavailableWriter);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        SOURCE
+    );
+    let events = crate::observe::load(&scratch.0).unwrap();
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "writers_unreachable")
+        .collect();
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[0]["iteration"], 1);
+    assert_eq!(failures[0]["terminal"], false);
+    assert_eq!(failures[1]["iteration"], 2);
+    assert_eq!(failures[1]["terminal"], true);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["kind"] == "round" && event["iteration"] == 2)
+    );
+    let summary = crate::observe::summarize(&events, true);
+    assert_eq!(summary["verdict"], "invalid");
+    assert_eq!(summary["rounds"], 2);
+    assert_eq!(summary["round_table"][2]["iteration"], 2);
 }
 
 struct PausedCandidate {

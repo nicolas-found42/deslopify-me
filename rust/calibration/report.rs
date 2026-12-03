@@ -1,11 +1,9 @@
+use crate::math::{binomial_upper, compensated_sum, power, wilson_interval};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use super::{
-    SPLITS,
-    math::{binomial_upper, compensated_sum, power, wilson_interval},
-};
+use super::SPLITS;
 use crate::battery::{self, Param};
 
 #[derive(Clone, Copy)]
@@ -246,10 +244,6 @@ fn evaluate(rows: &Records<'_>, thresholds: &Map<String, Value>, confidence: f64
     })
 }
 
-pub(super) fn frozen_confidence(confidence: f64, params_count: usize) -> f64 {
-    1.0 - (1.0 - confidence) / (2 * (params_count + 1)) as f64
-}
-
 pub(super) fn create(
     meta: &Value,
     rows: &[Value],
@@ -278,7 +272,7 @@ pub(super) fn create(
         })
         .collect();
     let comparisons = 2 * (params.len() + 1);
-    let frozen_confidence = frozen_confidence(policy.confidence, params.len());
+    let frozen_confidence = super::frozen_confidence(policy.confidence, params.len() as f64);
     let evaluations: Map<_, _> = SPLITS
         .iter()
         .map(|split| {

@@ -3,8 +3,8 @@ mod report;
 mod summary;
 mod watch;
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use serde_json::{Map, Value};
 
@@ -12,58 +12,54 @@ pub(crate) use report::wrap as wrap_terminal;
 pub use report::{render, render_built};
 pub use summary::summarize;
 
-pub fn load(path: &Path) -> std::io::Result<Vec<Value>> {
+pub fn load(path: &Path) -> io::Result<Vec<Value>> {
+    read_events(path, false)
+}
+
+fn read_events(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
     let path = if path.is_dir() {
         path.join("events.jsonl")
     } else {
         path.to_owned()
     };
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let contents = fs::read_to_string(path)?;
-    Ok(contents
-        .split([
-            '\r', '\n', '\u{000b}', '\u{000c}', '\u{001c}', '\u{001d}', '\u{001e}', '\u{0085}',
-            '\u{2028}', '\u{2029}',
-        ])
-        .filter_map(parse_event)
-        .collect())
-}
-
-pub(crate) fn parse_event(line: &str) -> Option<Value> {
-    let ordinary: Option<Value> = serde_json::from_str(line).ok();
-    if ordinary
-        .as_ref()
-        .is_some_and(|event| event["kind"] != "run_start")
-    {
-        return ordinary;
-    }
-    let Some(members) = crate::json::object_members(line) else {
-        return ordinary;
+    let contents = match fs::read(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
-    let is_start = members
-        .iter()
-        .rev()
-        .find(|(key, _)| key == "kind")
-        .is_some_and(|(_, token)| {
-            serde_json::from_str::<String>(token).is_ok_and(|kind| kind == "run_start")
-        });
-    if !is_start {
-        return ordinary;
+    let invalid = |message: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {message}", path.display()),
+        )
+    };
+    let mut events = Vec::new();
+    for (index, line) in contents.split_inclusive(|byte| *byte == b'\n').enumerate() {
+        // Polling may catch an incomplete JSON or UTF-8 record before the writer's newline.
+        let may_be_partial = follow && !line.ends_with(b"\n");
+        let line = match std::str::from_utf8(line) {
+            Ok(line) => line,
+            Err(_) if may_be_partial => break,
+            Err(_) => return Err(invalid(&format!("invalid UTF-8 on line {}", index + 1))),
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let event = match crate::json::parse_event(line) {
+            Some(event) => event,
+            None if may_be_partial => break,
+            None => return Err(invalid(&format!("invalid run event on line {}", index + 1))),
+        };
+        if event["kind"].as_str().is_none_or(str::is_empty)
+            || !event["t"].is_number()
+            || !event["ts"].is_number()
+        {
+            return Err(invalid(&format!("invalid run event on line {}", index + 1)));
+        }
+        events.push(event);
     }
-    members
-        .into_iter()
-        .map(|(key, token)| {
-            let value = if crate::json::COUNT_FIELDS.contains(&key.as_str()) {
-                crate::json::observed_count(token)
-            } else {
-                serde_json::from_str(token).ok()
-            }?;
-            Some((key, value))
-        })
-        .collect::<Option<Map<String, Value>>>()
-        .map(Value::Object)
+    crate::json::validate_run_event_version(&events).map_err(|error| invalid(&error))?;
+    Ok(events)
 }
 
 fn folders(path: &Path) -> std::io::Result<Vec<PathBuf>> {
@@ -266,29 +262,7 @@ fn selected(value: &Value, keys: &[&str]) -> Value {
 }
 
 fn repr(value: &Value) -> String {
-    match value {
-        Value::Null => "None".to_owned(),
-        Value::Bool(true) => "True".to_owned(),
-        Value::Bool(false) => "False".to_owned(),
-        Value::String(text) => crate::cli::repr(text),
-        Value::Array(values) => format!(
-            "[{}]",
-            values.iter().map(repr).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Object(values) => format!(
-            "{{{}}}",
-            values
-                .iter()
-                .map(|(key, value)| format!(
-                    "{}: {}",
-                    repr(&Value::String(key.clone())),
-                    repr(value)
-                ))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Number(_) => crate::json::dumps(value, None, false),
-    }
+    crate::json::repr(value, crate::cli::repr)
 }
 
 fn display(value: &Value) -> String {
