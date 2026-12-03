@@ -1,7 +1,7 @@
 //! Compare persisted run bytes with fixed reference artifacts.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     sync::{
@@ -10,8 +10,10 @@ use std::{
     },
 };
 
+use async_compression::tokio::bufread::GzipDecoder;
 use async_trait::async_trait;
 use serde_json::{Map, Value, json};
+use tokio::io::AsyncReadExt;
 
 use super::{
     Config, EngineApi, EngineError, Reply, RunState, ScoreRequest, ScoreResponse, StreamSink,
@@ -186,10 +188,10 @@ impl EngineApi for Adapters {
     }
 }
 
-fn contents(path: &Path) -> BTreeSet<std::ffi::OsString> {
+fn contents(path: &Path) -> BTreeSet<String> {
     fs::read_dir(path)
         .unwrap()
-        .map(|entry| entry.unwrap().file_name())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect()
 }
 
@@ -201,7 +203,14 @@ fn preview(bytes: &[u8], offset: usize) -> String {
 
 #[tokio::test]
 async fn saved_runs_match_reference_artifacts() {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("rust/engine/fixtures/run-artifacts");
+    // Exact UTF-8 contents, grouped by run and filename. The two runs share most records.
+    let mut reference = Vec::new();
+    GzipDecoder::new(&include_bytes!("fixtures/run-artifacts.json.gz")[..])
+        .read_to_end(&mut reference)
+        .await
+        .unwrap();
+    let golden: BTreeMap<String, BTreeMap<String, String>> =
+        serde_json::from_slice(&reference).unwrap();
     let scratch = std::env::temp_dir().join(format!("deslop-artifacts-{}", uuid::Uuid::new_v4()));
     let mut differences = Vec::new();
 
@@ -248,12 +257,15 @@ async fn saved_runs_match_reference_artifacts() {
             observe::render_built(single, &summaries, 100),
         )
         .unwrap();
-        let expected_dir = golden.join(name);
-        let expected = contents(&expected_dir);
-        assert_eq!(expected, contents(&out), "{name} artifact paths");
-        for file in expected {
-            let expected_bytes = fs::read(expected_dir.join(&file)).unwrap();
-            let native = fs::read(out.join(&file)).unwrap();
+        let expected = &golden[name];
+        assert_eq!(
+            expected.keys().cloned().collect::<BTreeSet<_>>(),
+            contents(&out),
+            "{name} artifact paths"
+        );
+        for (file, expected_text) in expected {
+            let expected_bytes = expected_text.as_bytes();
+            let native = fs::read(out.join(file)).unwrap();
             if expected_bytes != native {
                 let first = expected_bytes
                     .iter()
@@ -261,9 +273,8 @@ async fn saved_runs_match_reference_artifacts() {
                     .position(|(a, b)| a != b)
                     .unwrap_or(expected_bytes.len().min(native.len()));
                 differences.push(format!(
-                    "{name}/{} differed at byte {first}\n  expected {}\n  actual   {}",
-                    file.to_string_lossy(),
-                    preview(&expected_bytes, first),
+                    "{name}/{file} differed at byte {first}\n  expected {}\n  actual   {}",
+                    preview(expected_bytes, first),
                     preview(&native, first),
                 ));
             }

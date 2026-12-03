@@ -19,16 +19,13 @@ use tokio::task::JoinSet;
 use crate::battery::Param;
 use crate::cli::repr_arg as repr_string;
 use crate::engine::{self, Config, EngineApi, RunState, Scores, Snapshot};
+use crate::json::{str_field, strings};
 use crate::math::{round, sum_with_finite_correction};
 use crate::observe;
 use crate::providers::{self, JevClient, JevScorer, Member, ProviderError};
 use crate::{preservation, spec};
 
 pub use corpus::{Case, cases_for};
-
-fn str_field<'a>(row: &'a Value, field: &str) -> &'a str {
-    row[field].as_str().unwrap_or_default()
-}
 
 fn float_field(row: &Value, field: &str) -> f64 {
     row[field].as_f64().unwrap_or(f64::NAN)
@@ -74,14 +71,6 @@ fn metric_repr(row: &Value, key: &str) -> String {
         Some(value) => value_repr(value),
         None => "None".into(),
     }
-}
-
-fn strings(value: &Value) -> impl Iterator<Item = &str> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
 }
 
 /// Serialize the summary with the original headings, ordering, and spacing.
@@ -572,7 +561,6 @@ async fn collect_rows(
 ) -> Result<Vec<Value>, String> {
     let slots = Arc::new(Semaphore::new(parallel.min(cases.len())));
     let mut tasks = JoinSet::new();
-    let mut rows = vec![Value::Null; cases.len()];
     for (idx, case) in cases.into_iter().enumerate() {
         let cfg = Arc::clone(&cfg);
         let api = Arc::clone(&api);
@@ -582,9 +570,18 @@ async fn collect_rows(
             async move { Ok::<_, String>((idx, run_one(case, cfg, api, path, slots).await?)) },
         );
     }
+    ordered_results(tasks).await
+}
+
+async fn ordered_results<T: Default + 'static>(
+    mut tasks: JoinSet<Result<(usize, T), String>>,
+) -> Result<Vec<T>, String> {
+    let mut rows: Vec<_> = std::iter::repeat_with(T::default)
+        .take(tasks.len())
+        .collect();
     while let Some(task) = tasks.join_next().await {
-        let (idx, row) = task.map_err(|err| err.to_string())??;
-        rows[idx] = row;
+        let (index, row) = task.map_err(|err| err.to_string())??;
+        rows[index] = row;
     }
     Ok(rows)
 }

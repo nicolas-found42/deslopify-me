@@ -90,7 +90,7 @@ pub fn verify_native_cli_receipts(root: &Path) {
     for (name, expected_status, expected_scope, edited) in [
         ("clean-source", "PASS", "full", false),
         ("writer-edit", "PASS", "full", true),
-        ("fresh-style-rejection", "FAIL", "full", false),
+        ("fresh-style-rejection", "PASS", "full", true),
         ("large-integer-counts", "PASS", "full", false),
         ("mixed-markdown-edit", "PASS", "document", true),
     ] {

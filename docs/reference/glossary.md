@@ -19,7 +19,7 @@ The terms these docs use, each in one sense. Each links to its home in Learn.
 | [focus](../learn/tries.md#a-try) | the kind of edit a try is asked for |
 | [frozen unit](../learn/units.md#frozen-units) | a unit of only protected material, copied unchanged |
 | [judge](../learn/writers-and-judge.md#the-judge) | TypeSafe Jev, which answers typed questions |
-| [limit](../learn/limits.md#the-limits) | a budget, round limit or time limit that ends a run early |
+| [limit](../learn/limits.md#stopping-by-hand) | a budget, round limit or time limit that ends a run early |
 | [meaning audit](../learn/tries.md#the-meaning-audit) | the passage-by-passage check that a try keeps the source's meaning |
 | [outcome](../learn/acceptance.md#outcomes) | what a run proved: PASS, FAIL, INCOMPLETE or NO_EDITABLE_CONTENT |
 | [parameter](../learn/parameters.md#parameters) | one tell, asked as one question, with its own floor |

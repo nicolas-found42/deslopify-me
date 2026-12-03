@@ -39,4 +39,3 @@ deslop-observe report runs/20261202-141503 --json
 
 - Writers unavailable: test the team, change providers, or wait out the rate limit.
 - A word the judge flags is a term of art: [keep it](keep-a-flagged-word.md).
-- The run hit a [limit](../learn/limits.md): raise [`--budget`](../reference/cli.md#--budget), [`--max-rounds`](../reference/cli.md#--max-rounds) or [`--patience`](../reference/cli.md#--patience).

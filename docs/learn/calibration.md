@@ -21,7 +21,7 @@ All of them are provisional. None has been validated against independent human l
 You choose the acceptable false-acceptance and false-rejection rates before looking at results. If looking at the frozen test leads to a new rubric or prompt, that test becomes development data, and a new frozen test is needed. [`deslop-calibrate`](../reference/tools.md#deslop-calibrate-DATASET) reports each parameter's error rates with intervals, and the rate at which whole documents pass every parameter at once. Only a report with enough evidence can produce a validated battery with [`deslop-make-battery`](../reference/tools.md#deslop-make-battery---calibration).
 
 ::: aside Changing the judge
-A calibration belongs to one judge, rubric, battery and scoring client. The Rust command can prepare recorded native runs and historical runs recorded by the SDK. Each dataset uses a single client identity and version. Changing the judge with [`--jev-model`](../reference/cli.md#--jev-model) also changes the scoring configuration.
+A calibration belongs to one judge, rubric, battery and scoring client. The Rust command can prepare recorded native runs and historical runs recorded by the SDK. Each dataset uses a single client identity and version. The editor pins the judge to the version used by the bundled policy.
 :::
 
 [Calibrate the floors](../guides/calibrate-the-floors.md) runs the workflow.

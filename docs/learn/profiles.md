@@ -6,16 +6,16 @@ A pattern that is slop in a blog post can be correct elsewhere. Academic methods
 
 ## Profiles
 
-A **profile** gives the judge and the writers the context of the text. [`--profile`](../reference/cli.md#--profile) is `general` (the default) or `academic`. The academic profile adds scholarly editing instructions to every request.
+The editor uses the general profile for every draft. The source text supplies the context for the judge and the writers.
 
-A profile never exempts a parameter. Where a genre legitimately uses a pattern, the exemption is written into that parameter's "not a defect" criterion, and the judge applies it in context. Both profiles run the same parameters, the same [content gates](tries.md#the-content-gates) and the same [meaning audit](tries.md#the-meaning-audit).
+Each parameter defines which uses are appropriate in context. Every draft goes through the [content gates](tries.md#the-content-gates) and the [meaning audit](tries.md#the-meaning-audit).
 
 ## Audience
 
-The **audience** is the intended reader. [`--audience`](../reference/cli.md#--audience) names it, such as "statistics researchers". The default, `source`, keeps the audience the text already implies. The audience guides which words count as plain.
+The editor preserves the audience implied by the source. This guides which words count as plain.
 
 ## Allowed terms
 
-An **allowed term** is a word that may stay although a pattern flags it. [`--allow`](../reference/cli.md#--allow) takes a comma-separated list. The term reaches the pattern finder, the judge and the writers' feedback. It permits the word in context. It does not permit a claim.
+The editor uses an empty list of term exemptions. The judge evaluates technical vocabulary in context.
 
 Next: [the writer team](writer-team.md).

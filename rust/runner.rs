@@ -14,15 +14,15 @@ use std::{
     thread,
 };
 
-fn default_settings() -> Value {
+pub(crate) fn editing_settings(team: &[Member], fallback: Option<&Member>) -> Value {
     json!({
-        "settings_version": 2,
-        "team": providers::DEFAULT_WRITERS.iter().map(|s| Member::from_spec(s)).collect::<Vec<_>>(),
+        "settings_version": 3,
+        "team": team,
         "profile": "general", "audience": "source", "judge": battery::DEFAULT_JUDGE,
-        "budget":1.0, "k":12, "patience":6, "tolerance":0, "polish":0,
+        "budget":0.0, "k":team.len().max(1), "patience":6, "tolerance":0, "polish":0,
         "max_iters":0, "time_limit":0.0, "target_grade":null, "threshold":null,
-        "unit_words":220, "temp":"0.2,0.5", "allow":"", "escalate":null,
-        "battery":crate::arguments::display(&crate::battery_path()), "system":null, "endless":false,
+        "unit_words":220, "temp":"0.2,0.5", "allow":"", "escalate":fallback,
+        "battery":crate::arguments::display(&crate::battery_path()), "system":null, "endless":true,
     })
 }
 
@@ -34,105 +34,65 @@ fn preferences_path() -> Option<PathBuf> {
     Some(base.join("deslopify-me/settings.json"))
 }
 
-fn saved_member(row: &Value) -> Option<Value> {
+fn saved_member(row: &Value) -> Option<Member> {
     let provider = row["provider"].as_str()?;
     providers::provider(provider)?;
     let model = row["model"].as_str().filter(|s| !s.is_empty())?;
     let price = |key: &str| row[key].as_f64().filter(|n| *n >= 0.);
-    Some(json!(Member {
+    Some(Member {
         provider: provider.into(),
         model: model.into(),
         price_in: price("price_in"),
         price_out: price("price_out"),
-        unmetered: providers::truthy(&row["unmetered"])
-    }))
+        unmetered: providers::truthy(&row["unmetered"]),
+    })
 }
 
 pub fn load_settings() -> Value {
-    let mut result = default_settings();
-    let Some(saved) = preferences_path()
-        .and_then(|p| fs::read(p).ok())
-        .and_then(|data| settings_document(std::str::from_utf8(&data).ok()?))
-    else {
-        return result;
-    };
-    if let Some(entries) = saved["team"].as_array() {
-        let team: Vec<_> = entries.iter().filter_map(saved_member).collect();
-        if !team.is_empty() {
-            result["team"] = json!(team);
-        }
-    }
-    if let Some(member) = saved_member(&saved["escalate"]) {
-        result["escalate"] = member;
-    }
-    for key in ["profile", "audience", "judge", "temp", "allow"] {
-        if saved[key].is_string() {
-            result[key] = saved[key].clone();
-        }
-    }
-    if !matches!(result["profile"].as_str(), Some("general" | "academic")) {
-        result["profile"] = json!("general");
-    }
-    for key in ["budget", "time_limit"] {
-        if let Some(n) = saved[key].as_f64().filter(|v| v.is_finite() && *v >= 0.) {
-            result[key] = json!(n);
-        }
-    }
-    if let Some(n) = saved["target_grade"]
-        .as_f64()
-        .filter(|v| *v > 0. && *v <= 1.)
-    {
-        result["target_grade"] = json!(n);
-    }
-    for &key in json::COUNT_FIELDS {
-        if count(&saved[key]).is_some() {
-            result[key] = saved[key].clone();
-        }
-    }
-    result
+    let (team, fallback) = preferences_path()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|text| saved_team(&text))
+        .unwrap_or_default();
+    editing_settings(&team, fallback.as_ref())
 }
 
-fn settings_document(text: &str) -> Option<Value> {
-    let mut fields = serde_json::Map::new();
-    for (name, raw) in json::object_members(text)? {
-        // Reject integers with more than 4,300 digits while reading
-        // the document, even when the field itself would later be ignored.
-        let digits = raw.strip_prefix('-').unwrap_or(raw);
-        if digits.len() > 4300 && digits.bytes().all(|c| c.is_ascii_digit()) {
-            return None;
+// Read only team fields, including from legacy files with arbitrary-size search counts.
+fn saved_team(text: &str) -> Option<(Vec<Member>, Option<Member>)> {
+    let mut members = Vec::new();
+    let mut fallback = None;
+    for (key, raw) in json::object_members(text)? {
+        match key.as_str() {
+            "team" => {
+                let rows: Vec<Value> = serde_json::from_str(raw).ok()?;
+                members = rows.iter().filter_map(saved_member).collect();
+            }
+            "escalate" => {
+                fallback = serde_json::from_str(raw)
+                    .ok()
+                    .and_then(|row| saved_member(&row))
+            }
+            _ => {}
         }
-        let value = if json::COUNT_FIELDS.contains(&name.as_str()) {
-            json::count_from_token(raw).unwrap_or(Value::Null)
-        } else {
-            // object_members already validated the JSON. Legacy preferences can
-            // contain a field whose numbers cannot fit in a native JSON Value,
-            // such as an infinite budget written as 1e400. Skip that field
-            // while retaining the user's other preferences.
-            serde_json::from_str(raw).unwrap_or(Value::Null)
-        };
-        fields.insert(name, value);
     }
-    Some(Value::Object(fields))
+    Some((members, fallback))
 }
 
 pub fn save_settings(settings: &Value) {
     let Some(path) = preferences_path() else {
         return;
     };
-    let mut saved = default_settings();
-    let fields = saved.as_object_mut().unwrap();
-    for key in ["battery", "system", "endless"] {
-        fields.remove(key);
-    }
-    for (key, value) in fields {
-        if let Some(v) = settings.get(key.as_str()) {
-            *value = v.clone();
-        }
-    }
+    let saved =
+        json!({"settings_version": 3, "team": settings["team"], "escalate": settings["escalate"]});
     if let Some(parent) = path.parent()
         && fs::create_dir_all(parent).is_ok()
     {
-        let _ = fs::write(path, json::dumps_counts(&saved, Some(2), true));
+        let temp = parent.join(format!(".team-{}.tmp", uuid::Uuid::new_v4()));
+        if fs::write(&temp, saved.to_string())
+            .and_then(|()| fs::rename(&temp, &path))
+            .is_err()
+        {
+            let _ = fs::remove_file(temp);
+        }
     }
 }
 
@@ -166,8 +126,8 @@ pub fn duration(input: &str) -> Result<f64, String> {
 
 /// Resolve settings from the default-filled result of `cli::parse`.
 /// Values equal to parser defaults and null values leave saved settings intact.
-pub fn settings_from_args(args: &Value, interactive: bool) -> Result<Value, String> {
-    settings_from_explicit_args(&nondefault_args(args), interactive)
+pub fn settings_from_args(args: &Value, _interactive: bool) -> Result<Value, String> {
+    settings_from_explicit_args(&nondefault_args(args))
 }
 
 fn nondefault_args(args: &Value) -> Value {
@@ -187,26 +147,14 @@ fn nondefault_args(args: &Value) -> Value {
     )
 }
 
-pub(crate) fn settings_from_explicit_args(
-    args: &Value,
-    interactive: bool,
-) -> Result<Value, String> {
-    let settings = if interactive {
-        load_settings()
-    } else {
-        default_settings()
-    };
+pub(crate) fn settings_from_explicit_args(args: &Value) -> Result<Value, String> {
+    let settings = load_settings();
     apply_args(settings, args)
 }
 
 fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
     let mut overrides = HashMap::new();
-    for price in args["price"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
+    for price in crate::json::strings(&args["price"]) {
         let (name, amount) = price
             .rsplit_once('=')
             .filter(|(s, _)| !s.is_empty())
@@ -233,37 +181,7 @@ fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
     } else if !overrides.is_empty() {
         s["escalate"] = json!(escalation(&s).map(apply_price));
     }
-    for key in [
-        "profile",
-        "audience",
-        "budget",
-        "k",
-        "patience",
-        "tolerance",
-        "polish",
-        "max_iters",
-        "threshold",
-        "unit_words",
-        "temp",
-        "allow",
-        "jev_model",
-        "battery",
-        "target_grade",
-    ] {
-        if let Some(value) = args.get(key) {
-            s[if key == "jev_model" { "judge" } else { key }] = value.clone();
-        }
-    }
-    if let Some(v) = args["time_limit"].as_str() {
-        s["time_limit"] = json!(duration(v)?);
-    }
-    if let Some(path) = args["system_file"].as_str() {
-        let bytes =
-            fs::read(crate::arguments::path(path)).map_err(|e| crate::file_error(&e, path))?;
-        let prompt = std::str::from_utf8(&bytes).map_err(|e| crate::decode_error(&bytes, e))?;
-        s["system"] = json!(crate::normalize_newlines(prompt));
-    }
-    Ok(s)
+    Ok(editing_settings(&team(&s), escalation(&s).as_ref()))
 }
 
 fn team(s: &Value) -> Vec<Member> {
@@ -295,7 +213,9 @@ pub fn problems(s: &Value) -> Vec<String> {
         members.insert(m.spec(), m);
     }
     if members.is_empty() {
-        errors.push("The team is empty: add at least one writer model.".into());
+        errors.push(
+            "Add a writer in the app with Ctrl+N, or use --writers on the command line.".into(),
+        );
     }
     for (m, extra) in members
         .into_values()
@@ -667,68 +587,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_filled_library_args_keep_saved_values_and_ignore_nulls() {
-        let args = ["--k=3", "--escalate", " "].map(str::to_owned);
-        let mut args = cli::parse("deslop", &args).unwrap();
-        args["budget"] = Value::Null;
-        args["patience"] = Value::Null;
-
-        let mut saved = default_settings();
-        saved["profile"] = json!("academic");
-        saved["budget"] = json!(0.35);
-        saved["patience"] = json!(9);
-        saved["target_grade"] = json!(0.9);
-        saved["escalate"] = json!(Member::from_spec("saved-fallback"));
-        let mut expected = saved.clone();
-        expected["k"] = json!(3);
-
-        assert_eq!(
-            apply_args(saved, &nondefault_args(&args)).unwrap(),
-            expected
+    fn legacy_settings_only_restore_writers() {
+        let row = json!(Member::from_spec("saved-writer"));
+        let source = format!(
+            r#"{{"team":[{row},{row}],"escalate":{row},"profile":"academic","judge":"old","budget":1e400,"k":999,"polish":40}}"#
         );
-        let mut expected = default_settings();
-        expected["k"] = json!(3);
-        assert_eq!(settings_from_args(&args, false).unwrap(), expected);
-    }
-
-    #[test]
-    fn explicitly_supplied_defaults_replace_saved_run_settings() {
-        let mut saved = default_settings();
-        saved["profile"] = json!("academic");
-        saved["allow"] = json!("robust");
-        saved["judge"] = json!("saved-judge");
-        saved["max_iters"] = json!(10);
-        saved["k"] = json!(7);
-        saved["team"] = json!([Member::from_spec("saved-writer")]);
-        saved["escalate"] = json!(Member::from_spec("saved-fallback"));
-
-        let writers = providers::DEFAULT_WRITERS.join(",");
-        let args = [
-            "--profile=general",
-            "--allow=",
-            "--max-rounds=0",
-            "--writers",
-            &writers,
-            "--escalate=",
-        ]
-        .map(str::to_owned);
-        let args = cli::parse_explicit("deslop", &args).unwrap();
-        let settings = apply_args(saved, &args).unwrap();
-
+        let (team, fallback) = saved_team(&source).unwrap();
+        let settings = editing_settings(&team, fallback.as_ref());
+        assert_eq!(team.len(), 2);
+        assert_eq!(fallback.as_ref(), team.first());
         assert_eq!(settings["profile"], "general");
-        assert_eq!(settings["allow"], "");
-        assert_eq!(settings["max_iters"], 0);
-        assert_eq!(settings["team"], default_settings()["team"]);
-        assert!(settings["escalate"].is_null());
-        assert_eq!(settings["judge"], "saved-judge");
-        assert_eq!(settings["k"], 7);
+        assert_eq!(settings["judge"], battery::DEFAULT_JUDGE);
+        let config = config(&settings, battery::installed().to_vec()).unwrap();
+        assert!(config.endless);
+        assert_eq!(
+            (config.budget, config.time_limit, config.max_iters),
+            (None, None, None)
+        );
+        assert_eq!((config.k, config.polish), (2, 0));
     }
 
     #[test]
     fn price_overrides_keep_the_saved_team_and_fallback() {
         let writer = Member::from_spec("groq:custom-writer");
         let fallback = Member::from_spec("groq:custom-fallback");
-        let mut saved = default_settings();
+        let mut saved = editing_settings(&[], None);
         saved["team"] = json!([writer.clone(), writer.clone()]);
         saved["escalate"] = json!(fallback);
 
@@ -747,39 +630,6 @@ mod tests {
             escalation(&settings),
             Some(fallback.with_price(Some(0.0), Some(0.0), false))
         );
-    }
-
-    #[test]
-    fn preferences_keep_huge_counts_as_exact_json_integers() {
-        let large = format!("1{}23", "0".repeat(350));
-        let source = format!(
-            r#"{{"k": {large}, "patience": "{large}", "polish": -0, "unit_words": 140, "known": {{"unit_words": "ordinary text"}}}}"#
-        );
-        let mut saved = settings_document(&source).unwrap();
-        assert_eq!(saved["k"], large);
-        assert_eq!(count(&saved["k"]), Some(usize::MAX));
-        assert_eq!(saved["patience"], Value::Null);
-        assert_eq!(saved["polish"], 0);
-        assert_eq!(saved["unit_words"], 140);
-        assert_eq!(saved["known"]["unit_words"], "ordinary text");
-        saved.as_object_mut().unwrap().remove("patience");
-        assert!(json::dumps_counts(&saved, None, true).contains(&format!("\"k\": {large},")));
-        assert!(settings_document(r#"{"k": 01}"#).is_none());
-        let prefs = settings_document(&format!(
-            r#"{{"audience":"team","budget":1e400,"extra":{{"number":{large}}}}}"#
-        ))
-        .unwrap();
-        assert_eq!(prefs["audience"], "team");
-        assert_eq!(prefs["budget"], Value::Null);
-        assert!(settings_document(&format!(r#"{{"k":{}}}"#, "9".repeat(4301))).is_none());
-
-        let mut settings = default_settings();
-        settings["max_iters"] = json!(large);
-        settings["unit_words"] = json!(large);
-        let cfg = config(&settings, battery::installed().to_vec()).unwrap();
-        assert_eq!(cfg.max_iters, Some(usize::MAX));
-        assert_eq!(cfg.state_metadata()["max_iters"], large);
-        assert_eq!(cfg.count_text("unit_words", cfg.unit_words), large);
     }
 
     #[test]

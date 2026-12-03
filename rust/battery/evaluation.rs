@@ -78,60 +78,37 @@ where
         .collect()
 }
 
-pub struct AnswerOptions<'a> {
-    pub kind: &'a str,
-    pub levels: &'a [String],
-    pub acceptable_levels: &'a [usize],
-    pub candidate: &'a str,
-    pub original: &'a str,
-    pub context: &'a Value,
-    pub stage: &'a str,
-    pub model: &'a str,
-    pub request_id: &'a str,
-    pub rubric_version: &'a str,
-    pub calibration_status: &'a str,
-    pub evidence: &'a [Value],
-    pub invert: bool,
-}
-
-impl Default for AnswerOptions<'_> {
-    fn default() -> Self {
-        Self {
-            kind: "",
-            levels: &[],
-            acceptable_levels: &[],
-            candidate: "",
-            original: "",
-            context: &Value::Null,
-            stage: "search",
-            model: "",
-            request_id: "",
-            rubric_version: "",
-            calibration_status: "provisional",
-            evidence: &[],
-            invert: false,
-        }
+crate::struct_defaults! {
+    pub struct AnswerOptions<'a> {
+        kind: &'a str = "";
+        levels: &'a [String] = &[];
+        acceptable_levels: &'a [usize] = &[];
+        candidate: &'a str = "";
+        original: &'a str = "";
+        context: &'a Value = &Value::Null;
+        stage: &'a str = "search";
+        model: &'a str = "";
+        request_id: &'a str = "";
+        rubric_version: &'a str = "";
+        calibration_status: &'a str = "provisional";
+        evidence: &'a [Value] = &[];
+        invert: bool = false;
     }
 }
 
-struct Normalized {
-    score: f64,
+pub(crate) struct Normalized {
+    pub(crate) score: f64,
     probabilities: Value,
     legend: Value,
-    expected_level: Value,
-    confidence: Value,
+    pub(crate) expected_level: Value,
+    pub(crate) confidence: Value,
     normalization: Value,
 }
 
-pub fn answer_record(pid: &str, raw: &Value, options: AnswerOptions<'_>) -> Result<Value, String> {
+fn check_type(pid: &str, raw: &Value, expected: &str) -> Result<(), String> {
     if !raw.is_object() {
         return Err(format!("{pid}: missing typed answer"));
     }
-    let expected = if options.kind == "score" {
-        "score"
-    } else {
-        "noul"
-    };
     if raw["type"] != expected {
         let received = match &raw["type"] {
             Value::String(s) => quote_diagnostic(s),
@@ -144,10 +121,32 @@ pub fn answer_record(pid: &str, raw: &Value, options: AnswerOptions<'_>) -> Resu
             "{pid}: expected {expected} answer, received {received}"
         ));
     }
-    let record = if expected == "score" {
-        normalize_score(pid, raw, options.levels, options.acceptable_levels)?
+    Ok(())
+}
+
+pub(crate) fn question_levels(question: &Value) -> Option<Vec<String>> {
+    question["criteria"]
+        .as_array()?
+        .iter()
+        .map(|level| level.as_str().map(str::to_owned))
+        .collect()
+}
+
+pub(crate) fn noul_probability(pid: &str, raw: &Value) -> Result<f64, String> {
+    check_type(pid, raw, "noul")?;
+    probability(&raw["noul"], pid)
+}
+
+pub(crate) fn normalize(
+    pid: &str,
+    raw: &Value,
+    options: &AnswerOptions<'_>,
+) -> Result<Normalized, String> {
+    if options.kind == "score" {
+        check_type(pid, raw, "score")?;
+        normalize_score(pid, raw, options.levels, options.acceptable_levels)
     } else {
-        let value = probability(&raw["noul"], pid)?;
+        let value = noul_probability(pid, raw)?;
         let (score, normalization) = if options.invert {
             (
                 1.0 - value,
@@ -160,15 +159,19 @@ pub fn answer_record(pid: &str, raw: &Value, options: AnswerOptions<'_>) -> Resu
         } else {
             (value, json!({}))
         };
-        Normalized {
+        Ok(Normalized {
             score,
             probabilities: json!({}),
             legend: json!({}),
             expected_level: Value::Null,
             confidence: Value::Null,
             normalization,
-        }
-    };
+        })
+    }
+}
+
+pub fn answer_record(pid: &str, raw: &Value, options: AnswerOptions<'_>) -> Result<Value, String> {
+    let record = normalize(pid, raw, &options)?;
     Ok(json!({
         "parameter": pid,
         "score": record.score,

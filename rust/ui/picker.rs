@@ -2,8 +2,9 @@
 
 use super::dialog::{Menu, render_reading};
 use super::edit::{Editor, input_start};
+use super::terminal::CARET_INTERVAL;
 use super::terminal::{
-    BACKGROUND, DamageRegion, Frame, LIGHT, SURFACE, Style, rgb, width as cells,
+    BACKGROUND, DamageRegion, Frame, LIGHT, SURFACE, Style, centered_box, rgb, width as cells,
 };
 use crate::math::thousands;
 use crate::providers::{self, ModelInfo, PROVIDERS, ProviderError};
@@ -14,11 +15,10 @@ use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{self, Receiver},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const MAX_ROWS: usize = 300;
-const CURSOR_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Sort {
@@ -131,7 +131,7 @@ impl Picker {
             first_catalog: true,
             pointer_mount: false,
             cursor_visible: true,
-            blink_at: Instant::now() + CURSOR_INTERVAL,
+            blink_at: Instant::now() + CARET_INTERVAL,
         };
         picker.select_provider(first);
         picker
@@ -168,14 +168,14 @@ impl Picker {
 
     fn reset_cursor_blink(&mut self) {
         self.cursor_visible = true;
-        self.blink_at = Instant::now() + CURSOR_INTERVAL;
+        self.blink_at = Instant::now() + CARET_INTERVAL;
     }
 
     pub fn tick(&mut self) -> bool {
         let mut blinked = false;
         let now = Instant::now();
         while self.blink_at <= now {
-            self.blink_at += CURSOR_INTERVAL;
+            self.blink_at += CARET_INTERVAL;
             if self.focus == Focus::Filter && self.layer.is_none() {
                 self.cursor_visible = !self.cursor_visible;
                 blinked = true;
@@ -394,7 +394,8 @@ impl Picker {
                     }
                 }
                 Layer::Reading { scroll, .. } => {
-                    super::dialog::scroll_reading(scroll, key.code, height.saturating_sub(2));
+                    *scroll =
+                        super::navigate(*scroll, key.code, height.saturating_sub(2), usize::MAX);
                 }
             }
             return PickerAction::None;
@@ -457,24 +458,16 @@ impl Picker {
                     }
                 }
                 Focus::Results => match key.code {
-                    KeyCode::Up => self.row = self.row.saturating_sub(1),
-                    KeyCode::Down => {
-                        self.row = (self.row + 1).min(self.visible.len().saturating_sub(1))
-                    }
-                    KeyCode::PageUp => {
-                        self.row = self
-                            .row
-                            .saturating_sub(self.viewport.map_or(height, Layout::row_count))
-                    }
-                    KeyCode::PageDown => {
-                        self.row = (self.row + self.viewport.map_or(height, Layout::row_count))
-                            .min(self.visible.len().saturating_sub(1))
-                    }
-                    KeyCode::Home => self.row = 0,
-                    KeyCode::End => self.row = self.visible.len().saturating_sub(1),
                     KeyCode::Char(' ') if !self.single => return self.perform(Command::Mark),
                     KeyCode::Enter => return self.perform(Command::Confirm),
-                    _ => {}
+                    code => {
+                        self.row = super::navigate(
+                            self.row,
+                            code,
+                            self.viewport.map_or(height, Layout::row_count),
+                            self.visible.len().saturating_sub(1),
+                        )
+                    }
                 },
             },
         }
@@ -487,10 +480,11 @@ impl Picker {
         if previous_provider != self.provider
             && let Some(layout) = self.viewport
         {
-            self.provider_offset = self
-                .provider_offset
-                .min(self.provider)
-                .max((self.provider + 1).saturating_sub(layout.provider_rows()));
+            self.provider_offset = super::reveal(
+                self.provider_offset,
+                self.provider..self.provider + 1,
+                layout.provider_rows(),
+            );
         }
         PickerAction::None
     }
@@ -524,10 +518,7 @@ impl Picker {
 
     fn reveal_cursor(&mut self) {
         if let Some(layout) = self.viewport {
-            self.offset = self
-                .offset
-                .min(self.row)
-                .max((self.row + 1).saturating_sub(layout.row_count()));
+            self.offset = super::reveal(self.offset, self.row..self.row + 1, layout.row_count());
         }
     }
 
@@ -852,10 +843,12 @@ impl Picker {
         if !layout.wide && matches!(self.focus, Focus::Providers) {
             self.focus = Focus::Filter;
         }
-        frame.modal_box(&DamageRegion {
-            rows: layout.top..layout.top + layout.height,
-            columns: layout.left..layout.left + layout.width,
-        });
+        frame.modal_box(&DamageRegion::rect(
+            layout.left,
+            layout.top,
+            layout.width,
+            layout.height,
+        ));
         let surface = Style::new(Color::Reset, SURFACE);
         frame.fill(
             layout.left,
@@ -869,11 +862,9 @@ impl Picker {
         }
         for y in layout.content_y()..=layout.footer() {
             frame.segment(layout.right(), y);
-            frame.widget_boundary(layout.content_x(), y);
-            frame.widget_boundary(layout.right(), y);
+            frame.widget_edges(y, layout.content_x(), layout.right());
             if layout.wide && (layout.body_start()..layout.footer()).contains(&y) {
-                frame.widget_boundary(layout.models_x() - 1, y);
-                frame.widget_boundary(layout.models_x(), y);
+                frame.widget_edges(y, layout.models_x() - 1, layout.models_x());
             }
         }
         if layout.has_header() {
@@ -926,18 +917,15 @@ impl Picker {
             pointer_mount: self.pointer_mount,
             selected: selected
                 .filter(|&y| y < layout.footer())
-                .map(|y| DamageRegion {
-                    rows: y..y + 1,
-                    columns: layout.models_x()..layout.right(),
-                }),
+                .map(|y| DamageRegion::new(layout.models_x()..layout.right(), y..y + 1)),
             cursor_visible: self.cursor_visible,
             blink_at: (self.focus == Focus::Filter && self.layer.is_none())
                 .then_some(self.blink_at),
             first_catalog: self.first_catalog,
-            title: DamageRegion {
-                rows: layout.content_y()..layout.body_start(),
-                columns: layout.content_x()..layout.right(),
-            },
+            title: DamageRegion::new(
+                layout.content_x()..layout.right(),
+                layout.content_y()..layout.body_start(),
+            ),
             providers: DamageRegion {
                 rows: layout.body_start()..layout.footer(),
                 columns: layout.content_x()..if layout.wide {
@@ -947,23 +935,23 @@ impl Picker {
                 },
             },
             filter: self.filter.text.clone(),
-            input: DamageRegion {
-                rows: layout.filter_start()..layout.header().min(layout.footer()),
-                columns: layout.models_x()..layout.right(),
-            },
-            status: DamageRegion {
-                rows: layout.body_start()
+            input: DamageRegion::new(
+                layout.models_x()..layout.right(),
+                layout.filter_start()..layout.header().min(layout.footer()),
+            ),
+            status: DamageRegion::new(
+                layout.models_x()..layout.right(),
+                layout.body_start()
                     ..(layout.body_start() + usize::from(layout.has_header())).min(layout.footer()),
-                columns: layout.models_x()..layout.right(),
-            },
-            table: DamageRegion {
-                rows: layout.header().min(layout.footer())..layout.footer(),
-                columns: layout.models_x()..layout.right(),
-            },
-            shortcuts: DamageRegion {
-                rows: layout.footer()..layout.footer() + 1,
-                columns: layout.content_x()..layout.right(),
-            },
+            ),
+            table: DamageRegion::new(
+                layout.models_x()..layout.right(),
+                layout.header().min(layout.footer())..layout.footer(),
+            ),
+            shortcuts: DamageRegion::new(
+                layout.content_x()..layout.right(),
+                layout.footer()..layout.footer() + 1,
+            ),
             results_focus: self.focus == Focus::Results,
             menu: matches!(self.layer, Some(Layer::Menu(_))).then_some(self.menu_revision),
             provider: self.provider,
@@ -1025,9 +1013,7 @@ impl Picker {
         frame.text(x + 1, y + h - 1, &"▁".repeat(24), 24, rail);
         frame.text(x + 25, y, "▎", 1, edge);
         frame.text(x + 25, y + h - 1, "▎", 1, edge);
-        for boundary in [x + 2, x + 13, x + 25] {
-            frame.segment(boundary, y);
-        }
+        frame.segments(y, [x + 2, x + 13, x + 25]);
         frame.segment(x + 25, y + h - 1);
         frame.text(x, y, "▊", 1, edge.reverse());
         frame.text(x, y + h - 1, "▊", 1, edge.reverse());
@@ -1180,7 +1166,7 @@ impl Picker {
         let columns = self.columns(layout);
         frame.fill(x, y, w, layout.footer().saturating_sub(y), default);
         if layout.has_header() && y < layout.footer() {
-            let style = Style::new(LIGHT, if focused { ACTIVE_HEADER } else { HEADER }).bold();
+            let style = super::terminal::table_header(focused);
             frame.fill(x, y, w, 1, style);
             let labels: Vec<_> = columns.iter().map(|column| column.caption).collect();
             put_cells(frame, x, y, w, &columns, &labels, style);
@@ -1194,19 +1180,7 @@ impl Picker {
         let text_width = w - if scroll { 2 } else { 0 };
         let result_start = layout.rows_start();
         for (i, model) in self.visible.iter().enumerate().skip(self.offset).take(rows) {
-            let style = if i == self.row {
-                if focused {
-                    Style::new(ACTIVE_TEXT, ACTIVE).bold()
-                } else {
-                    Style::new(LIGHT, INACTIVE_SELECTION)
-                }
-            } else if i % 2 == 0 {
-                Style::new(LIGHT, rgb(23, 23, 23))
-            } else if focused {
-                Style::new(LIGHT, FIELD_ACTIVE)
-            } else {
-                default
-            };
+            let style = super::terminal::table_row(i, self.row, focused);
             let y = result_start + i - self.offset;
             frame.fill(x, y, text_width, 1, style);
             let mark = if self.is_marked(model) {
@@ -1281,10 +1255,8 @@ impl Picker {
 const ACCENT: Color = rgb(254, 166, 43);
 const ACTIVE: Color = rgb(1, 120, 212);
 const ACTIVE_TEXT: Color = rgb(221, 237, 249);
-const ACTIVE_HEADER: Color = rgb(45, 55, 64);
 const INACTIVE: Color = rgb(25, 25, 25);
 const INACTIVE_SELECTION: Color = rgb(21, 56, 84);
-const HEADER: Color = rgb(36, 47, 56);
 const FIELD_ACTIVE: Color = rgb(39, 39, 39);
 const BOOST: Color = rgb(38, 38, 38);
 const GOOD: Color = rgb(135, 215, 135);
@@ -1329,12 +1301,11 @@ struct Layout {
 }
 impl Layout {
     fn new(screen_width: usize, screen_height: usize) -> Self {
-        let width = screen_width.min(168);
-        let height = screen_height.min(54);
+        let (left, top, width, height) = centered_box(screen_width, screen_height, 168, 54);
         Self {
             screen_width,
-            left: (screen_width - width) / 2,
-            top: (screen_height - height) / 2,
+            left,
+            top,
             width,
             height,
             wide: screen_width >= 96,
@@ -1458,8 +1429,7 @@ fn round_border(frame: &mut Frame, layout: Layout) {
         edge,
     );
     for y in [layout.top, layout.top + layout.height - 1] {
-        frame.segment(layout.left + 1, y);
-        frame.segment(layout.left + layout.width - 1, y);
+        frame.segments(y, [layout.left + 1, layout.left + layout.width - 1]);
     }
 }
 

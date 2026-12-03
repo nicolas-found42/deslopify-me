@@ -13,7 +13,7 @@ enum ReadError {
     Io(io::Error),
 }
 
-fn read(path: &str, offline: bool) -> Result<arguments::InputText, ReadError> {
+fn read(path: &str, offline: bool) -> Result<output::InputText, ReadError> {
     let encoding_error = |name: &str| {
         ReadError::Encoding(format!(
             "Cannot read {name} as UTF-8 text. Export your document as a UTF-8 plain-text file and try again."
@@ -22,13 +22,13 @@ fn read(path: &str, offline: bool) -> Result<arguments::InputText, ReadError> {
     if path == "-" {
         let mut bytes = Vec::new();
         io::stdin().read_to_end(&mut bytes).map_err(ReadError::Io)?;
-        return arguments::decode_stdin(&bytes, offline)
+        return output::decode_stdin(&bytes, offline)
             .map_err(|()| encoding_error("standard input"));
     }
     let bytes = fs::read(arguments::path(&crate::path_string(path))).map_err(ReadError::Io)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| encoding_error(path))?;
     let value = crate::normalize_newlines(text);
-    Ok(arguments::InputText {
+    Ok(output::InputText {
         value: if offline {
             arguments::decode(value.as_bytes())
         } else {
@@ -138,7 +138,7 @@ pub fn run(args: &[String]) -> i32 {
         return check_against(
             path,
             input.filter(|s| !s.is_empty()).unwrap_or("-"),
-            options["profile"].as_str().unwrap_or("general"),
+            "general",
         );
     }
     let interactive = input.is_none() && io::stdin().is_terminal();
@@ -157,7 +157,7 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     let input_text = if interactive {
-        arguments::InputText {
+        output::InputText {
             value: String::new(),
             invalid_utf8_at: None,
         }
@@ -182,7 +182,7 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     };
-    let settings = match runner::settings_from_explicit_args(&options, interactive) {
+    let settings = match runner::settings_from_explicit_args(&options) {
         Ok(s) => s,
         Err(e) => {
             output::print_stdio_stderr(&e);

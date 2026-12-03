@@ -96,9 +96,6 @@ const STOCK_WORDS: &[&str] = &[
     r#"beacon"#,
 ];
 
-static STOCK_RX: LazyLock<Regex> =
-    LazyLock::new(|| prose_pattern(&word_pattern(STOCK_WORDS), false));
-
 const CHATBOT_WORDS: &[&str] = &[
     r#"i hope this (?:email |message |helps|finds)[^.!?\n]*"#,
     r#"hope that helps"#,
@@ -120,9 +117,6 @@ const CHATBOT_WORDS: &[&str] = &[
     r#"you're absolutely right"#,
 ];
 
-static CHATBOT_RX: LazyLock<Regex> =
-    LazyLock::new(|| prose_pattern(&word_pattern(CHATBOT_WORDS), false));
-
 const META_WORDS: &[&str] = &[
     r#"let me break (?:this|it) down"#,
     r#"in this (?:article|post|guide|essay|section),? (?:we|i)(?:'ll| will)?"#,
@@ -134,8 +128,6 @@ const META_WORDS: &[&str] = &[
     r#"here(?:'s| is) (?:a |an |the |my )?(?:quick |brief |short )?(?:summary|overview|breakdown|rundown|recap)(?: of (?:what i (?:found|learned)|the \w+))?"#,
 ];
 
-static META_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(&word_pattern(META_WORDS), false));
-
 const AI_WORDS: &[&str] = &[
     r#"as an ai(?: language model| assistant)?"#,
     r#"as of my (?:last|latest) (?:update|training)"#,
@@ -144,8 +136,6 @@ const AI_WORDS: &[&str] = &[
     r#"i'm (?:just )?an ai"#,
     r#"i am (?:just )?an ai"#,
 ];
-
-static AI_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(&word_pattern(AI_WORDS), false));
 
 const CLICHE_WORDS: &[&str] = &[
     r#"at the end of the day"#,
@@ -182,9 +172,6 @@ const URGENCY_WORDS: &[&str] = &[
     r#"of our (?:time|times|era|age|generation)"#,
 ];
 
-static URGENCY_RX: LazyLock<Regex> =
-    LazyLock::new(|| prose_pattern(&word_pattern(URGENCY_WORDS), false));
-
 const READER_WORDS: &[&str] = &[
     r#"you might (?:be )?(?:wonder|ask)\w*"#,
     r#"you may (?:be )?wonder\w*"#,
@@ -195,9 +182,6 @@ const READER_WORDS: &[&str] = &[
     r#"have you ever wondered"#,
 ];
 
-static READER_RX: LazyLock<Regex> =
-    LazyLock::new(|| prose_pattern(&word_pattern(READER_WORDS), false));
-
 const COPULA_WORDS: &[&str] = &[
     r#"serv(?:es|ed|ing|e) as"#,
     r#"st(?:ands|ood|anding) as"#,
@@ -206,9 +190,6 @@ const COPULA_WORDS: &[&str] = &[
     r#"functions? as"#,
     r#"boast(?:s|ed|ing)?"#,
 ];
-
-static COPULA_RX: LazyLock<Regex> =
-    LazyLock::new(|| prose_pattern(&word_pattern(COPULA_WORDS), false));
 
 const FILLER_WORDS: &[&str] = &[
     r#"really"#,
@@ -230,36 +211,29 @@ const FILLER_WORDS: &[&str] = &[
     r#"significantly"#,
 ];
 
-static FILLER_RX: LazyLock<Regex> =
-    LazyLock::new(|| prose_pattern(&word_pattern(FILLER_WORDS), false));
-
 const SUMMARY_RX_BODY: &str = r#"(?:^|(?<=[.!?]\s))(?:in summary|in conclusion|to sum (?:it )?up|to summari[sz]e|in short|in a nutshell|the key takeaway(?: here)? is|overall)\b"#;
 
-static SUMMARY_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(SUMMARY_RX_BODY, true));
+fn word_regex(words: &[&str]) -> Regex {
+    prose_pattern(&word_pattern(words), false)
+}
 
-const CHALLENGE_RX_BODY: &str = r#"\bdespite (?:its|these|the|their|some|many|all)\b[^.!?\n]{0,50}\bchallenges\b|\bcontinues? to (?:thrive|flourish|evolve|grow|shape|inspire)\b|\bfuture (?:looks|remains|is) (?:bright|promising)\b|\bpoised (?:to|for) (?:growth|success|continued)\b"#;
-
-static CHALLENGE_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(CHALLENGE_RX_BODY, false));
-
-const ENUM_RX_BODY: &str = r#"(?:^|(?<=[.!?]\s))(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|fourth(?:ly)?|lastly|last but not least|to begin with)\b,?"#;
-
-static ENUM_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(ENUM_RX_BODY, true));
-
-const NEGPAR_RX_BODY: &str = r#"\b(?:it(?:'s| is| isn't| is not)|this(?:'s| is| isn't| is not)|that(?:'s| is| isn't| is not)|(?:isn't|is not|wasn't|was not|aren't|are not))\s+(?:just|only|merely|simply)?\s*[^.!?\n]{0,60}?(?:,|—|;)?\s*(?:but|it's|it is|rather)\b|\bnot (?:just|only|merely)\b[^.!?\n]{0,70}\b(?:but|it's|also)\b"#;
-
-static NEGPAR_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(NEGPAR_RX_BODY, false));
-
-const TRANSITION_RX_BODY: &str = r#"(?:^|(?<=[.!?]\s))(?:moreover|furthermore|additionally|in addition|notably|importantly|ultimately|overall|indeed|essentially|interestingly),"#;
-
-static TRANSITION_RX: LazyLock<Regex> = LazyLock::new(|| prose_pattern(TRANSITION_RX_BODY, true));
-
-const NEGPAR_HEAD_BODY: &str = r#"^.*?\b(?:just|only|merely|simply)\b|^.*?(?:n't|\bnot)\b"#;
-
-static NEGPAR_HEAD: LazyLock<Regex> = LazyLock::new(|| prose_pattern(NEGPAR_HEAD_BODY, false));
-
-const NEGPAR_TAIL_BODY: &str = r#"\b(?:but|it's|it is|rather|also)$"#;
-
-static NEGPAR_TAIL: LazyLock<Regex> = LazyLock::new(|| prose_pattern(NEGPAR_TAIL_BODY, false));
+patterns! { @compiled
+    STOCK_RX = word_regex(STOCK_WORDS);
+    CHATBOT_RX = word_regex(CHATBOT_WORDS);
+    META_RX = word_regex(META_WORDS);
+    AI_RX = word_regex(AI_WORDS);
+    URGENCY_RX = word_regex(URGENCY_WORDS);
+    READER_RX = word_regex(READER_WORDS);
+    COPULA_RX = word_regex(COPULA_WORDS);
+    FILLER_RX = word_regex(FILLER_WORDS);
+    SUMMARY_RX = prose_pattern(SUMMARY_RX_BODY, true);
+    CHALLENGE_RX = prose_pattern(r#"\bdespite (?:its|these|the|their|some|many|all)\b[^.!?\n]{0,50}\bchallenges\b|\bcontinues? to (?:thrive|flourish|evolve|grow|shape|inspire)\b|\bfuture (?:looks|remains|is) (?:bright|promising)\b|\bpoised (?:to|for) (?:growth|success|continued)\b"#, false);
+    ENUM_RX = prose_pattern(r#"(?:^|(?<=[.!?]\s))(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|fourth(?:ly)?|lastly|last but not least|to begin with)\b,?"#, true);
+    NEGPAR_RX = prose_pattern(r#"\b(?:it(?:'s| is| isn't| is not)|this(?:'s| is| isn't| is not)|that(?:'s| is| isn't| is not)|(?:isn't|is not|wasn't|was not|aren't|are not))\s+(?:just|only|merely|simply)?\s*[^.!?\n]{0,60}?(?:,|—|;)?\s*(?:but|it's|it is|rather)\b|\bnot (?:just|only|merely)\b[^.!?\n]{0,70}\b(?:but|it's|also)\b"#, false);
+    TRANSITION_RX = prose_pattern(r#"(?:^|(?<=[.!?]\s))(?:moreover|furthermore|additionally|in addition|notably|importantly|ultimately|overall|indeed|essentially|interestingly),"#, true);
+    NEGPAR_HEAD = prose_pattern(r#"^.*?\b(?:just|only|merely|simply)\b|^.*?(?:n't|\bnot)\b"#, false);
+    NEGPAR_TAIL = prose_pattern(r#"\b(?:but|it's|it is|rather|also)$"#, false);
+}
 
 static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
     let component = r#"(?:[\U0001F300-\U0001FAFF]|[⌚⌛⏩⏪⏫⏬⏰⏳☔☕♈-♓♿⚓⚡⚪⚫⚽⚾⛄⛅⛎⛔⛪⛲⛳⛵⛺⛽✅✊✋✨❌❎❓❔❕❗➰➿⬛⬜⭐⭕]|[☀☁☂☃☄☎☑☘☝☠☢☣☦☪☮☯☸☹☺♀♂♟♠♣♥♦♨♻⚒⚔⚕⚖⚗⚙⚛⚜⚠⚰⚱⛏⛑⛓⛩⛰⛱⛴⛷⛸⛹✂✈✉✌✍✏✒✔✖✝✡✳✴❄❇❣❤➡]\ufe0f)(?:\ufe0f|[\U0001F3FB-\U0001F3FF])*"#;
@@ -268,15 +242,11 @@ static EMOJI: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-static DASH: LazyLock<Regex> = LazyLock::new(|| compile(r#"[–—]|\s-{1,2}\s|--"#));
-
-static BOLD_LEADIN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(r#"(?m)^[ \t]*(?:[-*+•][ \t]+|\d+[.)][ \t]+)?(\*\*|__)[^*_\n]{1,60}?:?\1:?"#)
-});
-
-static EMPHASIS: LazyLock<Regex> = LazyLock::new(|| {
-    compile(r#"(?<![\w*_])(\*\*|__|\*|_)(?=\S)([^*_\n]{1,80}?)(?<=\S)\1(?![\w*_])"#)
-});
+patterns! {
+    DASH = r#"[–—]|\s-{1,2}\s|--"#;
+    BOLD_LEADIN = r#"(?m)^[ \t]*(?:[-*+•][ \t]+|\d+[.)][ \t]+)?(\*\*|__)[^*_\n]{1,60}?:?\1:?"#;
+    EMPHASIS = r#"(?<![\w*_])(\*\*|__|\*|_)(?=\S)([^*_\n]{1,80}?)(?<=\S)\1(?![\w*_])"#;
+}
 
 static PHRASE_RX: LazyLock<Regex> = LazyLock::new(|| {
     prose_pattern(
@@ -423,11 +393,9 @@ pub fn n_dashes(text: &str) -> usize {
 
 fn is_digit(c: char) -> bool {
     // Digit checks include decimal digits and compatibility digits.
-    static DIGIT: LazyLock<Regex> = LazyLock::new(|| {
-        compile(
-            r"\p{Nd}|[\u{b2}-\u{b3}\u{b9}\u{1369}-\u{1371}\u{19da}\u{2070}\u{2074}-\u{2079}\u{2080}-\u{2089}\u{2460}-\u{2468}\u{2474}-\u{247c}\u{2488}-\u{2490}\u{24ea}\u{24f5}-\u{24fd}\u{24ff}\u{2776}-\u{277e}\u{2780}-\u{2788}\u{278a}-\u{2792}\u{10a40}-\u{10a43}\u{10e60}-\u{10e68}\u{11052}-\u{1105a}\u{1f100}-\u{1f10a}]",
-        )
-    });
+    patterns! {
+        DIGIT = r"\p{Nd}|[\u{b2}-\u{b3}\u{b9}\u{1369}-\u{1371}\u{19da}\u{2070}\u{2074}-\u{2079}\u{2080}-\u{2089}\u{2460}-\u{2468}\u{2474}-\u{247c}\u{2488}-\u{2490}\u{24ea}\u{24f5}-\u{24fd}\u{24ff}\u{2776}-\u{277e}\u{2780}-\u{2788}\u{278a}-\u{2792}\u{10a40}-\u{10a43}\u{10e60}-\u{10e68}\u{11052}-\u{1105a}\u{1f100}-\u{1f10a}]";
+    }
     DIGIT.is_match(c.encode_utf8(&mut [0; 4])).unwrap()
 }
 
@@ -529,6 +497,10 @@ impl<'a> Finding<'a> {
 }
 
 pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
+    style_analysis(text, allow).1
+}
+
+fn style_analysis(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
     let parsed = ProtectedText::new(text);
     let source = parsed.source();
     let (view, sentences) = parsed.analyze_sentences(false);
@@ -582,12 +554,20 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
         }
         start = end;
     }
-    add_format_findings(&parsed, &mut findings);
+    let markup = format_view_of(&parsed);
+    add_format_findings(source, &markup, &mut findings);
     findings.sort_by_key(|finding| (finding.start, finding.end, finding.parameter_id));
-    findings
-        .iter()
+    let findings = findings
+        .into_iter()
         .map(|finding| serde_json::to_value(finding).unwrap())
-        .collect()
+        .collect();
+    (
+        ScoringViews {
+            prose: view,
+            markup,
+        },
+        findings,
+    )
 }
 
 pub fn format_view(text: &str) -> String {
@@ -621,10 +601,8 @@ fn format_view_of(parsed: &ProtectedText<'_>) -> String {
         .collect()
 }
 
-fn add_format_findings<'a>(parsed: &ProtectedText<'a>, output: &mut Vec<Finding<'a>>) {
-    let source = parsed.source();
-    let view = format_view_of(parsed);
-    let indexed = IndexedText::new(&view);
+fn add_format_findings<'a>(source: &IndexedText<'a>, view: &str, output: &mut Vec<Finding<'a>>) {
+    let indexed = IndexedText::new(view);
     let mut add = |parameter, start, end, reason: &str| {
         let start = indexed.offset(start);
         let end = indexed.offset(end);
@@ -632,7 +610,7 @@ fn add_format_findings<'a>(parsed: &ProtectedText<'a>, output: &mut Vec<Finding<
     };
 
     let leadins: Vec<_> = BOLD_LEADIN
-        .captures_iter(view.as_str())
+        .captures_iter(view)
         .map(|captures| {
             let captures = captures.unwrap();
             (
@@ -649,7 +627,7 @@ fn add_format_findings<'a>(parsed: &ProtectedText<'a>, output: &mut Vec<Finding<
             "Bold lead-in label candidate; keep labels the original had.",
         );
     }
-    for matched in found(&EMPHASIS, &view) {
+    for matched in found(&EMPHASIS, view) {
         let start = matched.start();
         let line_start = view[..start].rfind('\n').map_or(0, |at| at + 1);
         // The first byte of an emphasis delimiter is always ASCII.
@@ -664,10 +642,7 @@ fn add_format_findings<'a>(parsed: &ProtectedText<'a>, output: &mut Vec<Finding<
             );
         }
     }
-    for captures in HEADING_TITLE
-        .captures_iter(view.as_str())
-        .map(Result::unwrap)
-    {
+    for captures in HEADING_TITLE.captures_iter(view).map(Result::unwrap) {
         let title = captures.get(1).unwrap();
         let words: Vec<_> = found(&TITLE_WORD, title.as_str())
             .map(|word| word.as_str())
@@ -713,6 +688,11 @@ pub fn capped(rows: &[Value], limit: usize) -> Vec<Value> {
         })
         .cloned()
         .collect()
+}
+
+pub(crate) fn style_evidence(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
+    let (views, findings) = style_analysis(text, allow);
+    (views, capped(&findings, 6))
 }
 
 pub const HYBRID_IDS: [&str; 15] = [

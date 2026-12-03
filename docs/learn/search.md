@@ -6,7 +6,7 @@ One edit rarely fixes everything. An edit that fixes [`stock`](../reference/para
 
 ## Rounds
 
-A **round** is one batch of [tries](tries.md). Units search in parallel, and a unit that passes stops while the others keep going. Each unit still searching gets [`--k`](../reference/cli.md#--k) tries per round, 12 by default, spread over the writers. Tries of a round run in parallel.
+A **round** is one batch of [tries](tries.md). Units search in parallel, and a unit that passes stops while the others keep going. Each active unit gets one scheduled try per writer slot. Tries of a round run in parallel.
 
 ## The best text and the archive
 
@@ -16,7 +16,7 @@ Each unit also keeps an **archive** of its five best texts. From the third round
 
 ## Patience
 
-**Patience** is how many rounds a unit keeps going without a new best text. After [`--patience`](../reference/cli.md#--patience) rounds, 6 by default, the unit stops. [App runs](limits.md#app-runs-have-no-limits) have no patience. A round in which the writers were mostly rate-limited does not use up patience.
+When an editing round yields no improvement, the next round still runs. A stalled unit can call on a fallback writer.
 
 ## Near-floor re-checks
 
@@ -43,6 +43,6 @@ The stronger writer needs a known price like any writer. In the app, a model wit
 
 ## Polish
 
-A unit that passes stops. [`--polish`](../reference/cli.md#--polish) keeps it searching for this many rounds without a new best. It is 0 by default, so acceptable wording is not rewritten.
+After local rechecks, passing units proceed to document verification. The editor uses zero extra polish rounds.
 
 Next: [acceptance](acceptance.md), what a passing search still has to prove.

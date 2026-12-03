@@ -1,5 +1,4 @@
 mod evidence;
-mod pool;
 
 use std::{
     collections::HashMap,
@@ -361,8 +360,8 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
         for _ in 0..concurrency.min(n as i64) {
             jobs.push(scope.spawn(|| -> Result<()> {
                 while let Some(entry) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let item = &entry.passage;
-                    let (text, original) = pool::passage_texts(item);
+                    let text = entry.text.as_str();
+                    let original = entry.source.as_deref().unwrap_or(text);
                     let mut last_error = String::new();
                     let mut result = None;
                     for attempt in 1..=3 {
@@ -394,8 +393,8 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
                         stats.error += 1;
                         report_progress(format!(
                             "ERROR {} {} {last_error}",
-                            item["kind"].as_str().unwrap(),
-                            item["group"].as_str().unwrap_or_default()
+                            json!(entry.sample.kind).as_str().unwrap(),
+                            entry.sample.group.as_deref().unwrap_or_default()
                         ));
                         continue;
                     };

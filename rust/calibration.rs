@@ -123,7 +123,7 @@ fn served_models(value: &Value) -> Result<HashSet<&str>> {
                 .map(|model| {
                     model
                         .as_str()
-                        .map(|name| name.strip_prefix("typesafe/").unwrap_or(name))
+                        .map(battery::judge_name)
                         .filter(|name| *name == expected)
                 })
                 .collect::<Option<HashSet<_>>>()
@@ -177,9 +177,9 @@ fn load_dataset_for(
 }
 
 fn has_exact_keys(value: &Value, keys: &HashSet<&str>) -> bool {
-    value.as_object().is_some_and(|map| {
-        map.len() == keys.len() && map.keys().all(|key| keys.contains(key.as_str()))
-    })
+    value
+        .as_object()
+        .is_some_and(|map| crate::json::matches_keys(map, keys.iter()))
 }
 
 fn validate_dataset(

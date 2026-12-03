@@ -301,17 +301,13 @@ impl JevClient {
             }
             self.log_request(request_number, "request", &receipt)?;
         }
-        validate_questions(questions)?;
-        let body = json!({"state": state, "model": self.model, "questions": questions});
-        let raw = self.send(&body).await?;
+        let raw = self.send_questions(state, questions).await?;
         self.log_request(request_number, "response", &raw)?;
 
         let answers = raw["answers"]
             .as_object()
             .ok_or_else(|| evaluation_error("Evaluator response has no typed answers mapping"))?;
-        if answers.len() != questions.len()
-            || !questions.keys().all(|key| answers.contains_key(key))
-        {
+        if !crate::json::matches_keys(answers, questions.keys()) {
             return Err(evaluation_error(
                 "Evaluator answer IDs do not exactly match the requested questions",
             ));
@@ -334,8 +330,8 @@ impl JevClient {
         let versioned = self.model.rsplit_once('-').is_some_and(|(_, part)| {
             part.len() == 8 && part.bytes().all(|byte| byte.is_ascii_digit())
         });
-        let normalize = |name: &str| name.strip_prefix("typesafe/").unwrap_or(name).to_owned();
-        if versioned && normalize(model) != normalize(&self.model) {
+        if versioned && crate::battery::judge_name(model) != crate::battery::judge_name(&self.model)
+        {
             return Err(evaluation_error(format!(
                 "Evaluator served {}, not the pinned model {}",
                 quoted_text(model),
@@ -368,9 +364,7 @@ impl JevClient {
         state: &Value,
         questions: &Map<String, Value>,
     ) -> Result<Value, ProviderError> {
-        validate_questions(questions)?;
-        let body = json!({"state": state, "model": self.model, "questions": questions});
-        self.send(&body).await
+        self.send_questions(state, questions).await
     }
 
     fn log_request(
@@ -387,10 +381,16 @@ impl JevClient {
         Ok(())
     }
 
-    async fn send(&self, payload: &Value) -> Result<Value, ProviderError> {
+    async fn send_questions(
+        &self,
+        state: &Value,
+        questions: &Map<String, Value>,
+    ) -> Result<Value, ProviderError> {
+        validate_questions(questions)?;
+        let payload = json!({"state": state, "model": self.model, "questions": questions});
         let started = Instant::now();
         for attempt in 0..=2 {
-            match self.send_attempt(payload, attempt).await {
+            match self.send_attempt(&payload, attempt).await {
                 Ok(value) => return Ok(value),
                 Err(error) => {
                     let retryable = matches!(

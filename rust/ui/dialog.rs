@@ -1,9 +1,10 @@
 //! File, writer-price, and action dialogs.
 
 use super::edit::{Editor, input_start};
+use super::terminal::CARET_INTERVAL;
 use super::terminal::{
-    BACKGROUND, DamageRegion, Frame, GuideGeometry, LIGHT, MenuGeometry, PromptMount,
-    ReadingGeometry, SURFACE, Style, rgb, width,
+    BACKGROUND, DamageRegion, Frame, LIGHT, MenuGeometry, PromptMount, ReadingFooter,
+    ReadingGeometry, SURFACE, Style, centered_box, rgb, width,
 };
 use crate::observe::wrap_terminal;
 use crate::providers::Member;
@@ -12,7 +13,7 @@ use crossterm::style::Color;
 use std::{
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 const ACCENT: Color = rgb(254, 166, 43);
@@ -20,7 +21,6 @@ const PROMPT_TEXT: Color = rgb(225, 225, 225);
 const INPUT_BG: Color = rgb(39, 39, 39);
 const COMPACT_INPUT_BG: Color = rgb(38, 38, 38);
 const PRIMARY_BG: Color = rgb(0, 83, 170);
-const CARET_INTERVAL: Duration = Duration::from_millis(500);
 
 const OPEN_INSTRUCTIONS: &str =
     "Enter the path of a plain text or Markdown file. The file replaces the text in the editor.";
@@ -172,7 +172,7 @@ impl Prompt {
                 self.reading = false;
                 self.restart_caret();
             } else {
-                scroll_reading(&mut self.scroll, key.code, viewport);
+                self.scroll = super::navigate(self.scroll, key.code, viewport, usize::MAX);
             }
             return PromptAction::None;
         }
@@ -393,10 +393,7 @@ impl Prompt {
         let edge = Style::new(ACCENT, SURFACE);
         let ink = Style::new(PROMPT_TEXT, SURFACE);
         frame.fill(g.left, g.top, g.width, g.height, fill);
-        let box_area = DamageRegion {
-            rows: g.top..g.top + g.height,
-            columns: g.left..g.left + g.width,
-        };
+        let box_area = DamageRegion::rect(g.left, g.top, g.width, g.height);
         frame.modal_box(&box_area);
         frame.prompt_bounds = Some(box_area.clone());
         if std::mem::take(&mut self.validation_changed) {
@@ -407,16 +404,14 @@ impl Prompt {
             frame.text(g.left, g.top, &bar('▀'), g.width, edge);
             frame.text(g.left, g.top + g.height - 1, &bar('▄'), g.width, edge);
             for row in [g.top, g.top + g.height - 1] {
-                frame.segment(g.left + 1, row);
-                frame.segment(g.left + g.width - 1, row);
+                frame.segments(row, [g.left + 1, g.left + g.width - 1]);
             }
             for row in g.top + 1..g.top + g.height - 1 {
                 frame.text(g.left, row, "█", 1, edge);
                 frame.text(g.left + g.width - 1, row, "█", 1, edge);
                 frame.segment(g.left + 1, row);
                 if row > g.top + 1 && row < g.top + g.height - 2 {
-                    frame.segment(g.left + g.inset(), row);
-                    frame.segment(g.left + g.width - g.inset(), row);
+                    frame.segments(row, [g.left + g.inset(), g.left + g.width - g.inset()]);
                 }
             }
         }
@@ -432,10 +427,8 @@ impl Prompt {
         };
         let title_w = width(title);
         frame.text(x, y, title, inner, edge.bold());
-        frame.segment(x, y);
-        frame.segment(x + title_w, y);
-        frame.widget_boundary(x, y);
-        frame.widget_boundary(x + inner, y);
+        frame.segments(y, [x, x + title_w]);
+        frame.widget_edges(y, x, x + inner);
         if g.compact && (title_w == 0 || title_w + 9 <= inner) {
             let column = if title_w == 0 { x } else { x + title_w + 2 };
             if title_w > 0 {
@@ -453,8 +446,7 @@ impl Prompt {
                 inner.saturating_sub(column - x),
                 ink.bold().underline(),
             );
-            frame.segment(column, y);
-            frame.segment(column + width(help), y);
+            frame.segments(y, [column, column + width(help)]);
         }
         let help = wrap_terminal(&self.hint, inner);
         let hint_style =
@@ -473,10 +465,8 @@ impl Prompt {
             let row = y + i + 1;
             let text = text.trim_end();
             frame.text(x, row, text, inner, hint_style);
-            frame.segment(x, row);
-            frame.segment(x + width(text), row);
-            frame.widget_boundary(x, row);
-            frame.widget_boundary(x + inner, row);
+            frame.segments(row, [x, x + width(text)]);
+            frame.widget_edges(row, x, x + inner);
         }
         self.render_input(frame, &g, self.focus == 0);
         let (submit_w, cancel_w, submit, cancel) = self.buttons(&g);
@@ -505,10 +495,7 @@ impl Prompt {
             }
             frame.prompt_mount = Some(PromptMount {
                 first: box_area,
-                input: DamageRegion {
-                    rows: g.title_row()..input_end,
-                    columns: x..x + inner,
-                },
+                input: DamageRegion::new(x..x + inner, g.title_row()..input_end),
                 buttons,
                 button_rows,
                 unfocused: Box::new(unfocused),
@@ -536,14 +523,10 @@ impl Prompt {
         let input_style = Style::new(LIGHT, bg);
         let input_rows = if g.compact { y..y + 1 } else { y - 1..y + 2 };
         for row in input_rows.clone() {
-            frame.widget_boundary(x, row);
-            frame.widget_boundary(x + inner, row);
+            frame.widget_edges(row, x, x + inner);
         }
         if input_rows.end <= frame.height {
-            frame.prompt_input = Some(DamageRegion {
-                rows: input_rows,
-                columns: x..x + inner,
-            });
+            frame.prompt_input = Some(DamageRegion::new(x..x + inner, input_rows));
         }
         frame.fill(x, y, inner, 1, input_style);
         if !g.compact && inner >= 2 {
@@ -556,8 +539,7 @@ impl Prompt {
             for row in y - 1..=y + 1 {
                 frame.text(x, row, "▊", 1, Style::new(edge, SURFACE).reverse());
                 frame.text(end, row, "▎", 1, Style::new(edge, SURFACE));
-                frame.segment(x + 1, row);
-                frame.segment(end, row);
+                frame.segments(row, [x + 1, end]);
             }
             frame.text(
                 x + 1,
@@ -600,8 +582,7 @@ impl Prompt {
             input_style
         };
         frame.text(inner_x, y, &value[start..], inner_w, text_style);
-        frame.segment(inner_x, y);
-        frame.segment(inner_x + width(&value[start..]).min(inner_w), y);
+        frame.segments(y, [inner_x, inner_x + width(&value[start..]).min(inner_w)]);
         if focused {
             if let Some(selected) = self.value.selection().filter(|range| range.end > start) {
                 let selected = selected.start.max(start)..selected.end;
@@ -610,8 +591,10 @@ impl Prompt {
                 let selection = rgb(if g.compact { 44 } else { 45 }, 78, 116);
                 let style = Style::new(LIGHT, selection);
                 frame.text(index, y, &self.value.text[selected.clone()], take, style);
-                frame.segment(index, y);
-                frame.segment(index + width(&self.value.text[selected]).min(take), y);
+                frame.segments(
+                    y,
+                    [index, index + width(&self.value.text[selected]).min(take)],
+                );
             }
             let cursor = width(&self.value.text[start..self.value.cursor]).min(inner_w - 1);
             let value_offset = if self.value.text.is_empty() {
@@ -626,8 +609,7 @@ impl Prompt {
                 let style = Style::new(BACKGROUND, LIGHT);
                 frame.save_prompt_caret_underlay(inner_x + cursor, y, length);
                 frame.text(inner_x + cursor, y, &at_cursor.to_string(), length, style);
-                frame.segment(inner_x + cursor, y);
-                frame.segment(inner_x + cursor + length, y);
+                frame.segments(y, [inner_x + cursor, inner_x + cursor + length]);
             }
             frame.cursor_to(inner_x + cursor + usize::from(!g.compact), y);
         }
@@ -676,10 +658,8 @@ impl Prompt {
         let top = if g.compact { y } else { y - 1 };
         let bottom = if g.compact { y } else { y + 1 };
         for row in top..=bottom {
-            frame.widget_boundary(x, row);
-            frame.widget_boundary(x + w, row);
-            frame.segment(x, row);
-            frame.segment(x + w, row);
+            frame.widget_edges(row, x, x + w);
+            frame.segments(row, [x, x + w]);
         }
     }
 }
@@ -711,67 +691,295 @@ impl PromptGeometry {
     }
 }
 
-pub(super) fn scroll_reading(offset: &mut usize, key: KeyCode, viewport: usize) {
-    *offset = match key {
-        KeyCode::Up => offset.saturating_sub(1),
-        KeyCode::Down => offset.saturating_add(1),
-        KeyCode::PageUp => offset.saturating_sub(viewport),
-        KeyCode::PageDown => offset.saturating_add(viewport),
-        KeyCode::Home => 0,
-        KeyCode::End => usize::MAX,
-        _ => return,
-    };
+const TOPICS: &[(&str, &[&str])] = &[
+    (
+        "Connect a provider",
+        &[
+            "A provider runs an AI model. An API key connects this app to your account and can spend its credit. The checker uses OpenRouter.",
+            "1. Open https://openrouter.ai/settings/keys in your browser. Sign in, create a key, set a spending limit if you want one, and copy the key.",
+            "2. Keep your draft somewhere safe and close the app. In the same zsh or bash terminal where you launch it, enter the command below. Then paste the key and press Enter. The terminal hides what you paste.",
+            "read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY",
+            "3. Run deslop. This terminal keeps the key until you close it. Open Writer team and check its connection status. For other services, that section gives the environment variable to use in place of OPENROUTER_API_KEY.",
+        ],
+    ),
+    (
+        "Writers and cost",
+        &[
+            "Writers propose edits. A separate checker, Jev, scores the writing and checks the meaning. Starting sends your text to the services used by the selected writers and checker. Testing a writer also makes a service request.",
+            "Open Writer team to see each writer, provider and price. Adding another copy of a writer gives it another place on the team. A fallback writer can try a focused edit when progress stalls.",
+            "Editing runs have no spending limit. Press s to finish the current round and stop, or x to stop now. Input and output prices count the text sent and received, per million tokens (pieces of text). A free price counts zero. Skipping the price leaves that writer's charges out of the estimate.",
+        ],
+    ),
+    (
+        "How edits are checked",
+        &[
+            "A unit is a section of your text. In each round, writers suggest edits for units that still need work. Each suggestion is a try. The dashboard lets you read a try and see why it advanced or was rejected.",
+            "Content checks protect details such as numbers and quotations. Jev checks whether edits preserve meaning and scores 31 writing criteria. Each criterion has a minimum score, called its floor. The average helps you track progress.",
+            "For a PASS, the assembled document must clear the content checks, all 31 floors and the final meaning check. Open Sections and keys on the dashboard to inspect individual checks, attempts and the activity log.",
+        ],
+    ),
+    (
+        "Keyboard shortcuts",
+        &[
+            "In setup, use Tab or Shift+Tab to move between controls. Enter activates a button. Ctrl+O opens a text file, Ctrl+N adds a writer, Ctrl+T tests the team, and Ctrl+R starts the run.",
+            "In the writer team table, use the arrows to select a writer. Press a to add, p to set a price, or Delete, Backspace or d to remove a copy. Press t to test the team. In the model list, Space marks a model and Ctrl+S adds the marked models. Esc cancels.",
+            "During a run, press g for Sections and keys. The menu lists the actions available now. Scroll with the arrows or Page Up and Page Down. Esc returns to the overview. Press s to stop after the round or x to stop now.",
+            "In help, use Tab to move, Enter to choose, and the arrows to scroll. Esc goes back one screen. F1 closes the guide.",
+        ],
+    ),
+    (
+        "Read and keep a result",
+        &[
+            "After the run ends, press t to read the returned text. Press c to copy it, w to save it, or u to put it into setup for another edit. Open Sections and keys for the same actions. Press b to return to setup with the original input.",
+            "PASS means the final document passed every required check. FAIL means a final check found a problem. INCOMPLETE means the run ended without a final decision. NO_EDITABLE_CONTENT means the app found only protected material and returned it unchanged.",
+            "When a run falls short of PASS, inspect the returned text. It may be an edit that passed the meaning check or your original. A selected try is an individual proposal. The run folder holds the original, best text and report so you can return to them later.",
+        ],
+    ),
+];
+
+const INTRO: &str = "Add a writer with Ctrl+N, then paste your draft to start. For a typed draft or a loaded file, press Ctrl+R. Your team and the checker receive your text and may charge until it passes or you stop. After the run, press t to read the result.\n\nChoose a topic. Use Tab and Enter, or click.";
+
+#[derive(Default)]
+pub struct Guide {
+    current: Option<usize>,
+    focus: Option<usize>,
+    offset: usize,
+    reveal: bool,
+}
+
+impl Guide {
+    pub fn scroll_by(&mut self, distance: isize) {
+        self.offset = self.offset.saturating_add_signed(distance);
+    }
+
+    /// Returns true when the guide closes.
+    pub fn key(&mut self, key: KeyEvent, viewport: usize) -> bool {
+        match key.code {
+            KeyCode::F(1) => return true,
+            KeyCode::Esc => return self.back(),
+            KeyCode::Enter if self.focus == Some(TOPICS.len()) => return self.back(),
+            KeyCode::Enter if self.current.is_none() => {
+                if let Some(topic) = self.focus {
+                    self.select(topic);
+                }
+            }
+            KeyCode::Tab | KeyCode::BackTab if self.current.is_some() => {
+                self.focus = self.focus.is_none().then_some(TOPICS.len());
+            }
+            KeyCode::Tab => {
+                self.focus = Some(self.focus.map_or(0, |i| (i + 1) % (TOPICS.len() + 1)));
+                self.reveal = true;
+            }
+            KeyCode::BackTab => {
+                self.focus = Some(
+                    self.focus
+                        .filter(|&i| i > 0)
+                        .map_or(TOPICS.len(), |i| i - 1),
+                );
+                self.reveal = true;
+            }
+            code => self.offset = super::navigate(self.offset, code, viewport, usize::MAX),
+        }
+        false
+    }
+
+    pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> bool {
+        let (left, top, w, h) = centered_box(width, height, 76, 30);
+        if x < left || x >= left + w || y < top || y >= top + h {
+            return false;
+        }
+        if y == top + h - 1 {
+            return self.back();
+        }
+        if self.current.is_none() {
+            let topic_offset = topic_start(w.saturating_sub(2));
+            let line = y.saturating_sub(top).saturating_add(self.offset);
+            if let Some(topic) = line.checked_sub(topic_offset).filter(|&n| n < TOPICS.len()) {
+                self.select(topic);
+            }
+        }
+        false
+    }
+
+    fn select(&mut self, topic: usize) {
+        self.current = Some(topic);
+        self.offset = 0;
+        self.focus = None;
+    }
+
+    fn back(&mut self) -> bool {
+        match self.current.take() {
+            None => true,
+            Some(topic) => {
+                self.focus = Some(topic);
+                self.offset = 0;
+                self.reveal = true;
+                false
+            }
+        }
+    }
+
+    pub fn render(&mut self, frame: &mut Frame) {
+        let bounds @ (_, _, w, h) = centered_box(frame.width, frame.height, 76, 30);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let text_width = w.saturating_sub(2);
+        let body_height = h - 1;
+        let base = Style::new(PROMPT_TEXT, SURFACE);
+        let button = Style::new(LIGHT, SURFACE).underline();
+        let highlight = Style::new(LIGHT, INPUT_BG).bold();
+        let mut lines: Vec<(String, Style, bool)> = Vec::new();
+        if let Some(topic) = self.current {
+            let (title, paragraphs) = TOPICS[topic];
+            lines.push((title.to_owned(), base.bold(), false));
+            lines.push((String::new(), base, false));
+            lines.extend(
+                wrap_terminal(&paragraphs.join("\n\n"), text_width)
+                    .into_iter()
+                    .map(|line| (line, base, false)),
+            );
+        } else {
+            lines.push(("Edit your first text".into(), base.bold(), false));
+            lines.extend(
+                wrap_terminal(INTRO, text_width)
+                    .into_iter()
+                    .map(|line| (line, base, false)),
+            );
+            let start = lines.len();
+            for (index, (title, _)) in TOPICS.iter().enumerate() {
+                let style = if self.focus == Some(index) {
+                    highlight
+                } else {
+                    button
+                };
+                lines.push(((*title).into(), style, true));
+            }
+            if self.reveal
+                && let Some(index) = self.focus.filter(|&i| i < TOPICS.len())
+            {
+                self.offset = self.offset.min(start + index);
+                if body_height > 0 {
+                    self.offset = self
+                        .offset
+                        .max((start + index + 1).saturating_sub(body_height));
+                }
+            }
+        }
+        self.reveal = false;
+        let back = if self.current.is_some() {
+            "Back to topics"
+        } else {
+            "Close help"
+        };
+        let shown = if self.focus == Some(TOPICS.len()) {
+            highlight
+        } else {
+            button
+        };
+        paint_reading(frame, bounds, &lines, &mut self.offset, Some((back, shown)));
+    }
+}
+
+fn compact_button(frame: &mut Frame, x: usize, y: usize, w: usize, label: &str, style: Style) {
+    let label_w = width(label);
+    let size = (label_w + 2).min(w);
+    let start = x + (w - size) / 2;
+    frame.fill(start, y, size, 1, style);
+    if size >= 2 {
+        frame.text(start + 1, y, label, size - 2, style);
+    } else if size == 1 {
+        frame.text(start, y, label, size, style);
+    }
+    frame.segments(y, [start, start + size]);
+}
+
+fn topic_start(columns: usize) -> usize {
+    1 + wrap_terminal(INTRO, columns).len()
 }
 
 pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mut usize) {
-    let w = frame.width.min(78);
-    let h = frame.height.min(30);
+    let bounds @ (_, _, w, h) = centered_box(frame.width, frame.height, 78, 30);
     if w < 2 || h == 0 {
         return;
     }
-    let left = (frame.width - w) / 2;
-    let top = (frame.height - h) / 2;
-    let base = Style::new(PROMPT_TEXT, SURFACE).bold();
-    let background = Style::new(Color::Reset, SURFACE);
-    let footer = Style::new(rgb(226, 226, 226), COMPACT_INPUT_BG);
-    let columns = left..left + w;
-    let box_region = DamageRegion {
-        rows: top..top + h,
-        columns: columns.clone(),
-    };
-    frame.fill(left, top, w, h, background);
+    let base = Style::new(PROMPT_TEXT, SURFACE);
+    let lines: Vec<_> = wrap_terminal(&format!("{title}\n\n{details}"), w)
+        .into_iter()
+        .map(|line| {
+            let style = if line.trim_end().is_empty() {
+                base
+            } else {
+                base.bold()
+            };
+            (line, style, false)
+        })
+        .collect();
+    paint_reading(frame, bounds, &lines, scroll, None);
+}
+
+fn paint_reading(
+    frame: &mut Frame,
+    (left, top, w, h): (usize, usize, usize, usize),
+    lines: &[(String, Style, bool)],
+    scroll: &mut usize,
+    guide_button: Option<(&str, Style)>,
+) {
+    let guide = guide_button.is_some();
+    let margin = usize::from(guide);
+    let x = left + margin;
+    let right = left + w.saturating_sub(margin);
+    let content_width = w.saturating_sub(2 * margin);
+    let body_height = h - 1;
+    let y = top + body_height;
+    let box_region = DamageRegion::rect(left, top, w, h);
+    frame.fill(left, top, w, h, Style::new(Color::Reset, SURFACE));
     frame.modal_box(&box_region);
-    let contents = format!("{title}\n\n{details}");
-    let lines = wrap_terminal(&contents, w);
-    *scroll = (*scroll).min(lines.len().saturating_sub(h - 1));
-    for (row, text) in lines.iter().skip(*scroll).take(h - 1).enumerate() {
-        let text = text.trim_end();
-        if text.is_empty() {
-            frame.empty_segment(left, top + row, Style::new(PROMPT_TEXT, SURFACE));
-        } else {
-            frame.text(left, top + row, text, w, base);
-            frame.segment(left + width(text), top + row);
+    if guide {
+        for row in top..y {
+            frame.segments(row, [x, right]);
         }
     }
-    let y = top + h - 1;
-    frame.fill(left, y, w, 1, Style::new(Color::Reset, COMPACT_INPUT_BG));
-    frame.text(left, y, "Esc Close", w, footer.underline());
-    if frame.width >= 21 {
-        frame.text(left + 9, y, "  ↑↓ Scroll", w.saturating_sub(9), footer);
+    *scroll = (*scroll).min(lines.len().saturating_sub(body_height));
+    let visible = &lines[*scroll..lines.len().min(*scroll + body_height)];
+    for (row, (line, style, centered)) in visible.iter().enumerate() {
+        let row = top + row;
+        if guide {
+            frame.widget_edges(row, x, right);
+            frame.segments(row, [x, right]);
+        }
+        if *centered {
+            compact_button(frame, x, row, content_width, line, *style);
+        } else {
+            let line = line.trim_end();
+            if line.is_empty() {
+                frame.empty_segment(x, row, *style);
+            } else {
+                frame.text(x, row, line, content_width, *style);
+                if guide {
+                    frame.segment(x, row);
+                }
+                frame.segment(x + width(line), row);
+            }
+        }
     }
-    frame.reading_geometry = Some(ReadingGeometry {
-        frame: GuideGeometry {
-            box_region,
-            content_region: DamageRegion {
-                rows: top..top + lines.len().saturating_sub(*scroll).min(h - 1),
-                columns: columns.clone(),
-            },
-            footer_region: DamageRegion {
-                rows: y..y + 1,
-                columns,
-            },
-        },
-        footer_ink: footer,
+    let footer = if let Some((back, style)) = guide_button {
+        compact_button(frame, left, y, w, back, style);
+        ReadingFooter::Guide
+    } else {
+        let footer = Style::new(rgb(226, 226, 226), COMPACT_INPUT_BG);
+        frame.fill(left, y, w, 1, Style::new(Color::Reset, COMPACT_INPUT_BG));
+        frame.text(left, y, "Esc Close", w, footer.underline());
+        if frame.width >= 21 {
+            frame.text(left + 9, y, "  ↑↓ Scroll", w.saturating_sub(9), footer);
+        }
+        ReadingFooter::Close(footer)
+    };
+    frame.reading_pane(ReadingGeometry {
+        footer,
+        box_region,
+        content_region: DamageRegion::new(x..right, top..top + visible.len()),
+        footer_region: DamageRegion::rect(left, y, w, 1),
     });
 }
 
@@ -809,21 +1017,13 @@ impl<A: Clone> Menu<A> {
         }
         let last = self.rows.len() - 1;
         let old = self.selected;
-        let end = match key.code {
-            KeyCode::Enter => {
-                return self
-                    .rows
-                    .get(self.selected)
-                    .and_then(|(_, action)| action.clone());
-            }
-            KeyCode::Up | KeyCode::BackTab => old.saturating_sub(1),
-            KeyCode::Down | KeyCode::Tab => (old + 1).min(last),
-            KeyCode::Home => 0,
-            KeyCode::End => last,
-            KeyCode::PageUp => old.saturating_sub(height.min(24).saturating_sub(3)),
-            KeyCode::PageDown => (old + height.min(24).saturating_sub(3)).min(last),
-            _ => old,
+        let direction = match key.code {
+            KeyCode::Enter => return self.rows.get(old).and_then(|(_, action)| action.clone()),
+            KeyCode::BackTab => KeyCode::Up,
+            KeyCode::Tab => KeyCode::Down,
+            code => code,
         };
+        let end = super::navigate(old, direction, height.min(24).saturating_sub(3), last);
         let step = if end < old { -1 } else { 1 };
         let mut index = end;
         while self.rows[index].1.is_none() {
@@ -844,7 +1044,7 @@ impl<A: Clone> Menu<A> {
     }
 
     pub fn cancel_hit(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
-        let (left, top, w, h) = menu_geometry(width, height);
+        let (left, top, w, h) = centered_box(width, height, 48, 24);
         if height < 6 || y != top + h - 1 {
             return false;
         }
@@ -856,7 +1056,7 @@ impl<A: Clone> Menu<A> {
     }
 
     pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> Option<A> {
-        let (left, _, w, _) = menu_geometry(width, height);
+        let (left, _, w, _) = centered_box(width, height, 48, 24);
         if x < left || x >= left + w {
             return None;
         }
@@ -865,7 +1065,7 @@ impl<A: Clone> Menu<A> {
     }
 
     pub fn render(&mut self, frame: &mut Frame) {
-        let (left, top, w, h) = menu_geometry(frame.width, frame.height);
+        let (left, top, w, h) = centered_box(frame.width, frame.height, 48, 24);
         if w == 0 || h == 0 {
             return;
         }
@@ -879,10 +1079,7 @@ impl<A: Clone> Menu<A> {
         let disabled = Style::new(rgb(121, 121, 121), INPUT_BG);
         let border = Style::new(ACCENT, INPUT_BG);
         frame.fill(left, top, w, menu_h, normal);
-        frame.modal_box(&DamageRegion {
-            rows: top..top + h,
-            columns: left..left + w,
-        });
+        frame.modal_box(&DamageRegion::rect(left, top, w, h));
         if bordered {
             let title_max = w.saturating_sub(6);
             let mut label = String::new();
@@ -902,13 +1099,11 @@ impl<A: Clone> Menu<A> {
             }
             let bottom = top + menu_h - 1;
             frame.text(left, bottom, &format!("╰{}╯", "─".repeat(w - 2)), w, border);
-            frame.segment(left + 1, bottom);
-            frame.segment(left + w - 1, bottom);
+            frame.segments(bottom, [left + 1, left + w - 1]);
             for y in top + 1..bottom {
                 frame.text(left, y, "│", 1, border);
                 frame.text(left + w - 1, y, "│", 1, border);
-                frame.segment(left + 1, y);
-                frame.segment(left + w - 1, y);
+                frame.segments(y, [left + 1, left + w - 1]);
             }
         }
 
@@ -935,7 +1130,7 @@ impl<A: Clone> Menu<A> {
         let start = content_lines.partition_point(|(option, _, _)| *option < self.selected);
         let end = content_lines.partition_point(|(option, _, _)| *option <= self.selected);
         if self.reveal {
-            self.offset = self.offset.min(start).max(end.saturating_sub(body_height));
+            self.offset = super::reveal(self.offset, start..end, body_height);
             self.reveal = false;
         }
         self.offset = self
@@ -971,8 +1166,7 @@ impl<A: Clone> Menu<A> {
                 body_w,
                 color.map_or(text_style, |fg| Style { fg, ..text_style }),
             );
-            frame.segment(left + margin, y);
-            frame.segment(left + margin + width(text).min(body_w), y);
+            frame.segments(y, [left + margin, left + margin + width(text).min(body_w)]);
             self.hits.push((y, *option));
         }
         let footer_ink = Style::new(PROMPT_TEXT, SURFACE);
@@ -986,14 +1180,8 @@ impl<A: Clone> Menu<A> {
             frame.text(x + width(label), y, "Esc Close", w, footer_ink.underline());
         }
         frame.menu_geometry = Some(MenuGeometry {
-            list: DamageRegion {
-                rows: top..top + menu_h,
-                columns: columns.clone(),
-            },
-            footer: bordered.then(|| DamageRegion {
-                rows: top + h - 1..top + h,
-                columns,
-            }),
+            list: DamageRegion::new(columns.clone(), top..top + menu_h),
+            footer: bordered.then(|| DamageRegion::new(columns, top + h - 1..top + h)),
             footer_ink,
         });
     }
@@ -1009,12 +1197,6 @@ fn menu_keys(width: usize) -> &'static str {
     }
 }
 
-fn menu_geometry(width: usize, height: usize) -> (usize, usize, usize, usize) {
-    let w = width.min(48);
-    let h = height.min(24);
-    ((width - w) / 2, (height - h) / 2, w, h)
-}
-
 fn unquote(path: &str) -> &str {
     path.trim_matches(crate::preservation::is_space)
         .trim_matches(['\'', '"'])
@@ -1022,14 +1204,6 @@ fn unquote(path: &str) -> &str {
 
 pub fn prompt_path(path: &str) -> PathBuf {
     PathBuf::from(crate::path_string(unquote(path)))
-}
-
-pub fn reason(error: &io::Error) -> String {
-    let description = error.to_string();
-    description
-        .split_once(" (os error ")
-        .map_or(description.as_str(), |(reason, _)| reason)
-        .to_owned()
 }
 
 pub fn read_draft(path: &str) -> Result<String, String> {
@@ -1044,7 +1218,7 @@ pub fn read_draft(path: &str) -> Result<String, String> {
         Ok(text) => Ok(crate::normalize_newlines(&text)),
         Err(error) if error.kind() == io::ErrorKind::InvalidData =>
             Err("This file needs a different format. Export it as UTF-8 plain text and open the exported file.".into()),
-        Err(error) => Err(failure(&reason(&error))),
+        Err(error) => Err(failure(&crate::os_reason(&error))),
     }
 }
 

@@ -10,21 +10,24 @@ use serde_json::{Value, json};
 use crate::{
     battery::{
         self, NATIVE_SCORER_ORIGIN, Param, ProductionScorer, canonical_digest,
-        evaluation::{AnswerOptions, Evaluate, SCHEMA_VERSION, answer_record, evaluate},
+        evaluation::{Evaluate, SCHEMA_VERSION, evaluate},
     },
     engine::{AuditRechecks, LOW_CONFIDENCE, Rechecks, Scores, StyleScore, StyleStage},
     preservation,
     providers::{
-        TypedAudit, production_answer_options, production_occurrence_questions,
-        production_questions, score_passages,
+        ScoreRequest, StyleAnswers, StyleQuestions, TypedAudit, production_answer_options,
+        score_passages,
     },
     units,
 };
 
+#[cfg(test)]
+use crate::providers::production_questions;
+
 use super::{
     Result,
-    evidence::{recorded_gates, recorded_scores},
-    has_exact_keys, jsonl_with, read_text, served_models, text_hash,
+    evidence::{check_answer, recorded_gates, recorded_scores, saved_questions},
+    jsonl_with, read_text, served_models, text_hash,
 };
 
 pub(super) fn read_receipt(path: &Path) -> Result<Value> {
@@ -100,14 +103,11 @@ fn load_pairs(root: &Path, metadata: &Value) -> Result<Vec<Pair>> {
                 .as_str()
                 .ok_or("saved native response lacks a served model")?;
             served.insert(model.to_owned());
-            let questions = request["questions"]
-                .as_object()
-                .filter(|items| !items.is_empty())
-                .ok_or("saved native request lacks typed questions")?;
-            let keys = questions.keys().map(String::as_str).collect::<HashSet<_>>();
-            if !has_exact_keys(&response["answers"], &keys) {
-                return Err("saved typed answer IDs differ from the requested questions".into());
-            }
+            let questions = saved_questions(
+                &request,
+                &response,
+                "saved native request lacks typed questions",
+            )?;
             for (id, question) in questions {
                 let answer = &response["answers"][id];
                 let kind = question["type"]
@@ -123,25 +123,9 @@ fn load_pairs(root: &Path, metadata: &Value) -> Result<Vec<Pair>> {
                         battery::evaluation::probability(&answer["noul"], id)?;
                     }
                     "score" => {
-                        let levels = question["criteria"]
-                            .as_array()
-                            .and_then(|rows| {
-                                rows.iter()
-                                    .map(|level| level.as_str().map(str::to_owned))
-                                    .collect::<Option<Vec<_>>>()
-                            })
+                        let levels = battery::evaluation::question_levels(question)
                             .ok_or("saved native Score request lacks level definitions")?;
-                        let accepted: Vec<_> = levels.len().checked_sub(1).into_iter().collect();
-                        answer_record(
-                            id,
-                            answer,
-                            AnswerOptions {
-                                kind,
-                                levels: &levels,
-                                acceptable_levels: &accepted,
-                                ..Default::default()
-                            },
-                        )?;
+                        check_answer(id, answer, kind, &levels)?;
                     }
                     "choice" => {
                         let selected = answer["choice"]
@@ -249,18 +233,24 @@ fn style_scores(
     if set.source_hash != text_hash(source) || set.candidate_hash != text_hash(candidate) {
         return Err("saved style request does not match source and candidate".into());
     }
-    let expected_questions = production_questions(params, set.stage);
     let mut allowed = preservation::Source::of(source, profile).allow();
     allowed.extend(declared_allow.iter().cloned());
     let allowed: Vec<_> = allowed.into_iter().collect();
-    let (findings, occurrence_questions) =
-        production_occurrence_questions(params, candidate, &allowed, profile);
+    let plan = StyleQuestions::production(
+        params,
+        ScoreRequest {
+            text: candidate,
+            original: source,
+            profile,
+            allow: &allowed,
+            stage: set.stage,
+            ..Default::default()
+        },
+    );
     let allowed = json!(allowed);
-    let findings = json!(findings);
+    let findings = json!(plan.findings);
     let source_views = crate::spec::ScoringViews::new(source);
-    let candidate_views = crate::spec::ScoringViews::new(candidate);
-    let mut round = StyleRound::default();
-    let mut occurrences = BTreeMap::<String, f64>::new();
+    let mut answers = StyleAnswers::default();
     let mut seen = HashSet::new();
     for pair in &set.pairs {
         let state = &pair.request["state"];
@@ -283,7 +273,7 @@ fn style_scores(
                 .iter()
                 .find(|p| p.id == pid && p.is_judged())
                 .ok_or_else(|| format!("{pid}: unknown parameter in saved style evidence"))?;
-            let (text, original) = score_passages(pid, &candidate_views, &source_views);
+            let (text, original) = score_passages(pid, &plan.views, &source_views);
             let original_matches = match original {
                 Some(original) => state["original"] == original,
                 None => state.get("original").is_none(),
@@ -297,58 +287,60 @@ fn style_scores(
             if occurrence && (param.aggregate != "worst_occurrence" || param.kind != "hybrid") {
                 return Err(format!("{pid}: unexpected occurrence evidence"));
             }
-            if !occurrence && expected_questions.get(pid) != Some(question) {
+            if !occurrence && plan.questions.get(pid) != Some(question) {
                 return Err(format!(
                     "{pid}: native score question differs from its saved rubric"
                 ));
             }
-            if occurrence && occurrence_questions.get(key) != Some(question) {
+            if occurrence && plan.questions.get(key) != Some(question) {
                 return Err(format!(
                     "{pid}: occurrence answer lacks its matching finding or question"
                 ));
             }
-            let record = answer_record(
+            answers.add(
                 pid,
+                question,
                 &pair.response["answers"][key],
                 production_answer_options(param),
             )?;
-            let value = record["score"].as_f64().unwrap();
-            if occurrence {
-                occurrences
-                    .entry(pid.to_owned())
-                    .and_modify(|worst| *worst = worst.min(value))
-                    .or_insert(value);
-            } else {
-                round.scores.insert(pid.to_owned(), value);
-                if record["confidence"]
-                    .as_f64()
-                    .is_some_and(|confidence| confidence < LOW_CONFIDENCE)
-                {
-                    round.low_confidence.insert(pid.to_owned());
-                }
-            }
         }
     }
-    if occurrence_questions.keys().any(|key| !seen.contains(key)) {
+    if plan
+        .questions
+        .iter()
+        .any(|(key, q)| q["instructions"].get("finding").is_some() && !seen.contains(key))
+    {
         return Err("saved style score set omitted mandatory occurrence answers".into());
     }
     if params.iter().any(|p| p.id == "heading_style")
         && preservation::headings_unchanged(source, candidate)
     {
-        if round.scores.insert("heading_style".into(), 1.0).is_some() {
+        if answers
+            .records
+            .insert("heading_style".into(), json!({"score":1.0}))
+            .is_some()
+        {
             return Err(
                 "saved style evidence replaced the exact heading check with a judgment".into(),
             );
         }
     }
     for param in params.iter().filter(|p| p.is_judged()) {
-        let score = round
-            .scores
-            .get_mut(&param.id)
-            .ok_or_else(|| format!("{}: missing typed style evidence", param.id))?;
-        if let Some(worst) = occurrences.get(&param.id) {
-            *score = score.min(*worst);
+        if !answers.records.contains_key(&param.id) {
+            return Err(format!("{}: missing typed style evidence", param.id));
         }
+    }
+    let mut round = StyleRound::default();
+    for (id, record) in answers.finish() {
+        if record["confidence"]
+            .as_f64()
+            .is_some_and(|value| value < LOW_CONFIDENCE)
+        {
+            round.low_confidence.insert(id.clone());
+        }
+        round
+            .scores
+            .insert(id, record["score"].as_f64().expect("validated score"));
     }
     Ok(round)
 }
@@ -410,10 +402,10 @@ fn replay_audit(values: BTreeMap<String, Vec<f64>>) -> Result<preservation::Audi
     rechecks
         .finish(&mut audit)
         .ok_or("saved semantic audit is missing a mandatory repeat or tiebreaker")?;
-    if !audit.accepted() {
+    if let (false, problems) = audit.verdict() {
         return Err(format!(
             "saved semantic evidence failed the mandatory checks: {}",
-            audit.problems().join("; ")
+            problems.join("; ")
         ));
     }
     Ok(audit)
@@ -421,9 +413,8 @@ fn replay_audit(values: BTreeMap<String, Vec<f64>>) -> Result<preservation::Audi
 
 fn minimum_preservation(audit: &preservation::Audit) -> Result<f64> {
     audit
-        .checked()
-        .values()
-        .filter_map(Value::as_f64)
+        .checked_entries()
+        .filter_map(|(_, value)| value.as_f64())
         .min_by(f64::total_cmp)
         .ok_or_else(|| "saved native run lacks mandatory semantic checks".into())
 }
@@ -528,208 +519,219 @@ fn replay_unit_style(
     Ok(round.scores)
 }
 
-fn local_scores(
-    source: &str,
-    candidate: &str,
-    context: &Value,
-    history: &Value,
-    params: &[Param],
-    pairs: &[Pair],
-    sets: &BTreeMap<usize, ScoreSet<'_>>,
-    declared_allow: &[String],
-) -> Result<BTreeMap<String, f64>> {
-    let units = alternatives_for(source, context)?;
-    let profile = context["profile"]
-        .as_str()
-        .ok_or("missing native score profile")?;
-    let rows = history["units"]
-        .as_array()
-        .ok_or("saved native run lacks unit scores")?;
-    let mut bodies: Vec<_> = units.iter().map(|unit| unit.text.clone()).collect();
-    let mut native_units = rows.iter();
-    let mut mins = BTreeMap::<String, f64>::new();
-    for (index, unit) in units.iter().enumerate().filter(|(_, unit)| !unit.frozen) {
-        let row = native_units
-            .next()
-            .ok_or("saved native run is missing a scored unit")?;
-        let text = row["text"]
-            .as_str()
-            .ok_or("saved native unit lacks candidate text")?;
-        if row["key"] != format!("u{index}") || row["source"] != unit.text {
-            return Err("saved unit does not match the source segmentation".into());
-        }
-        bodies[index] = text.to_owned();
-        let scores = exact_scores(&row["scores"], params)?;
-        let candidate_hash = text_hash(text);
-        let source_hash = text_hash(&unit.text);
-        let unit_sets: Vec<_> = sets
-            .values()
-            .filter(|set| {
-                set.source_hash == source_hash
-                    && set.candidate_hash == candidate_hash
-                    && matches!(set.stage, "search" | "search_recheck" | "repeatability")
-                    && set.pairs.iter().all(|pair| {
-                        pair.request["state"]["context"]["unit_index"] == index
-                            && pair.request["state"]["context"]["unit_count"] == units.len()
-                            && pair.request["state"]["context"]["audience"] == context["audience"]
-                    })
-            })
-            .collect();
-        let observed = replay_unit_style(
-            &unit_sets,
-            &unit.text,
-            text,
-            profile,
-            declared_allow,
-            params,
-        )?;
-        for (id, score) in &scores {
-            let evidence = if id == "faithful" {
-                if text == unit.text {
-                    *score == 1.0
-                } else {
-                    let first_style_request = unit_sets[0].pairs[0].ordinal;
-                    let before_scoring = &pairs[..first_style_request - 1];
-                    let audit =
-                        replay_audit(semantic_values(before_scoring, &unit.text, text, "full")?)?;
-                    minimum_preservation(&audit)? == *score
-                }
-            } else {
-                observed.get(id).is_some_and(|reading| reading == score)
-            };
-            if !evidence {
-                return Err(format!(
-                    "{id}: saved unit score is disconnected from typed evidence"
-                ));
-            }
-            mins.entry(id.clone())
-                .and_modify(|old| *old = old.min(*score))
-                .or_insert(*score);
-        }
-    }
-    if native_units.next().is_some() || units::join_units(&bodies, &units)? != candidate {
-        return Err("saved unit candidates do not assemble to the returned text".into());
-    }
-    Ok(mins)
+struct ScoreReplay<'a> {
+    units: Vec<units::Unit>,
+    audience: &'a Value,
+    profile: &'a str,
+    params: &'a [Param],
+    declared_allow: &'a [String],
+    pairs: &'a [Pair],
+    sets: BTreeMap<usize, ScoreSet<'a>>,
 }
 
-fn fresh_scores(
-    saved: &Value,
-    source: &str,
-    candidate: &str,
-    context: &Value,
-    params: &[Param],
-    pairs: &[Pair],
-    sets: &BTreeMap<usize, ScoreSet<'_>>,
-    declared_allow: &[String],
-) -> Result<BTreeMap<String, f64>> {
-    let profile = context["profile"]
-        .as_str()
-        .ok_or("missing native score profile")?;
-    let source_hash = text_hash(source);
-    let candidate_hash = text_hash(candidate);
-    let mut matches = sets.values().filter(|set| {
-        set.source_hash == source_hash
-            && set.candidate_hash == candidate_hash
-            && matches!(set.stage, "final_verification" | "final_recheck")
-    });
-    let first = matches
-        .next()
-        .filter(|set| set.stage == "final_verification")
-        .ok_or("missing typed final score for the returned text")?;
-    let check_scope = |set: &ScoreSet<'_>| {
-        set.pairs.iter().all(|pair| {
-            pair.request["state"]["context"]["scope"] == "document"
-                && pair.request["state"]["context"]["audience"] == context["audience"]
-        })
-    };
-    if !check_scope(first) {
-        return Err("saved final score request has a mismatched document context".into());
-    }
-    let round = style_scores(first, params, source, candidate, profile, declared_allow)?;
-    let evidence = saved["final_recheck_readings"]
-        .as_object()
-        .ok_or("invalid final recheck receipts")?;
-    let local = round
-        .scores
-        .keys()
-        .map(|id| {
-            let value = saved["local_scores"][id]
-                .as_f64()
-                .ok_or("missing local score at final verification")?;
-            Ok((id.clone(), value))
-        })
-        .collect::<Result<Scores>>()?;
-    let mut rechecks = Rechecks::for_style(
-        StyleStage::Document(&local),
-        &style_recheck_inputs(&round, params),
-    );
-    let mut scores = round.scores;
-    if evidence.len() != rechecks.ids().len() || !rechecks.ids().all(|id| evidence.contains_key(id))
-    {
-        return Err("saved final rechecks do not cover the parameters requiring a repeat".into());
-    }
-    for (id, values) in evidence {
-        let readings = values
+impl ScoreReplay<'_> {
+    fn local_scores(&self, candidate: &str, history: &Value) -> Result<BTreeMap<String, f64>> {
+        let units = &self.units;
+        let rows = history["units"]
             .as_array()
-            .filter(|v| (2..=3).contains(&v.len()))
-            .ok_or("invalid final recheck length")?;
-        if scores.get(id).copied() != readings[0].as_f64() {
-            return Err(format!(
-                "{id}: final recheck is disconnected from the initial score"
-            ));
+            .ok_or("saved native run lacks unit scores")?;
+        let mut bodies: Vec<_> = units.iter().map(|unit| unit.text.clone()).collect();
+        let mut native_units = rows.iter();
+        let mut mins = BTreeMap::<String, f64>::new();
+        for (index, unit) in units.iter().enumerate().filter(|(_, unit)| !unit.frozen) {
+            let row = native_units
+                .next()
+                .ok_or("saved native run is missing a scored unit")?;
+            let text = row["text"]
+                .as_str()
+                .ok_or("saved native unit lacks candidate text")?;
+            if row["key"] != format!("u{index}") || row["source"] != unit.text {
+                return Err("saved unit does not match the source segmentation".into());
+            }
+            bodies[index] = text.to_owned();
+            let scores = exact_scores(&row["scores"], self.params)?;
+            let candidate_hash = text_hash(text);
+            let source_hash = text_hash(&unit.text);
+            let unit_sets: Vec<_> = self
+                .sets
+                .values()
+                .filter(|set| {
+                    set.source_hash == source_hash
+                        && set.candidate_hash == candidate_hash
+                        && matches!(set.stage, "search" | "search_recheck" | "repeatability")
+                        && set.pairs.iter().all(|pair| {
+                            pair.request["state"]["context"]["unit_index"] == index
+                                && pair.request["state"]["context"]["unit_count"] == units.len()
+                                && pair.request["state"]["context"]["audience"] == *self.audience
+                        })
+                })
+                .collect();
+            let observed = replay_unit_style(
+                &unit_sets,
+                &unit.text,
+                text,
+                self.profile,
+                self.declared_allow,
+                self.params,
+            )?;
+            for (id, score) in &scores {
+                let evidence = if id == "faithful" {
+                    if text == unit.text {
+                        *score == 1.0
+                    } else {
+                        let first_style_request = unit_sets[0].pairs[0].ordinal;
+                        let before_scoring = &self.pairs[..first_style_request - 1];
+                        let audit = replay_audit(semantic_values(
+                            before_scoring,
+                            &unit.text,
+                            text,
+                            "full",
+                        )?)?;
+                        minimum_preservation(&audit)? == *score
+                    }
+                } else {
+                    observed.get(id).is_some_and(|reading| reading == score)
+                };
+                if !evidence {
+                    return Err(format!(
+                        "{id}: saved unit score is disconnected from typed evidence"
+                    ));
+                }
+                mins.entry(id.clone())
+                    .and_modify(|old| *old = old.min(*score))
+                    .or_insert(*score);
+            }
         }
+        if native_units.next().is_some() || units::join_units(&bodies, units)? != candidate {
+            return Err("saved unit candidates do not assemble to the returned text".into());
+        }
+        Ok(mins)
     }
-    for set in matches {
-        if set.stage != "final_recheck" || !check_scope(set) || !rechecks.needs_reply() {
-            return Err("unexpected final score set or extra recheck receipt".into());
+
+    fn fresh_scores(
+        &self,
+        source: &str,
+        candidate: &str,
+        saved: &Value,
+    ) -> Result<BTreeMap<String, f64>> {
+        let source_hash = text_hash(source);
+        let candidate_hash = text_hash(candidate);
+        let mut matches = self.sets.values().filter(|set| {
+            set.source_hash == source_hash
+                && set.candidate_hash == candidate_hash
+                && matches!(set.stage, "final_verification" | "final_recheck")
+        });
+        let first = matches
+            .next()
+            .filter(|set| set.stage == "final_verification")
+            .ok_or("missing typed final score for the returned text")?;
+        let check_scope = |set: &ScoreSet<'_>| {
+            set.pairs.iter().all(|pair| {
+                pair.request["state"]["context"]["scope"] == "document"
+                    && pair.request["state"]["context"]["audience"] == *self.audience
+            })
+        };
+        if !check_scope(first) {
+            return Err("saved final score request has a mismatched document context".into());
         }
-        let reading = style_scores(set, params, source, candidate, profile, declared_allow)?;
-        // Report faults in saved receipts in parameter order.
-        let mut pending: Vec<_> = rechecks.pending().collect();
-        pending.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        for (id, row) in pending {
-            let expected = evidence[id].as_array().unwrap();
-            let value = reading.scores[id];
-            if expected.get(row.len()).and_then(Value::as_f64) != Some(value) {
+        let read_scores = |set: &ScoreSet<'_>| {
+            style_scores(
+                set,
+                self.params,
+                source,
+                candidate,
+                self.profile,
+                self.declared_allow,
+            )
+        };
+        let round = read_scores(first)?;
+        let evidence = saved["final_recheck_readings"]
+            .as_object()
+            .ok_or("invalid final recheck receipts")?;
+        let local = round
+            .scores
+            .keys()
+            .map(|id| {
+                let value = saved["local_scores"][id]
+                    .as_f64()
+                    .ok_or("missing local score at final verification")?;
+                Ok((id.clone(), value))
+            })
+            .collect::<Result<Scores>>()?;
+        let mut rechecks = Rechecks::for_style(
+            StyleStage::Document(&local),
+            &style_recheck_inputs(&round, self.params),
+        );
+        let mut scores = round.scores;
+        if evidence.len() != rechecks.ids().len()
+            || !rechecks.ids().all(|id| evidence.contains_key(id))
+        {
+            return Err(
+                "saved final rechecks do not cover the parameters requiring a repeat".into(),
+            );
+        }
+        for (id, values) in evidence {
+            let readings = values
+                .as_array()
+                .filter(|v| (2..=3).contains(&v.len()))
+                .ok_or("invalid final recheck length")?;
+            if scores.get(id).copied() != readings[0].as_f64() {
                 return Err(format!(
-                    "{id}: saved final recheck differs from the typed response"
+                    "{id}: final recheck is disconnected from the initial score"
                 ));
             }
-            row.push(value);
-            if !row.needs_reply() && row.len() != expected.len() {
-                return Err(format!("{id}: saved final recheck has unused responses"));
+        }
+        for set in matches {
+            if set.stage != "final_recheck" || !check_scope(set) || !rechecks.needs_reply() {
+                return Err("unexpected final score set or extra recheck receipt".into());
+            }
+            let reading = read_scores(set)?;
+            // Report faults in saved receipts in parameter order.
+            let mut pending: Vec<_> = rechecks.pending().collect();
+            pending.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (id, row) in pending {
+                let expected = evidence[id].as_array().unwrap();
+                let value = reading.scores[id];
+                if expected.get(row.len()).and_then(Value::as_f64) != Some(value) {
+                    return Err(format!(
+                        "{id}: saved final recheck differs from the typed response"
+                    ));
+                }
+                row.push(value);
+                if !row.needs_reply() && row.len() != expected.len() {
+                    return Err(format!("{id}: saved final recheck has unused responses"));
+                }
             }
         }
+        rechecks
+            .finish(|id, value| *scores.get_mut(id).unwrap() = value)
+            .ok_or("saved final rechecks are incomplete")?;
+        let audit_scope = if self.units.len() > 1 {
+            "document"
+        } else {
+            "full"
+        };
+        if saved["audit_scope"] != audit_scope {
+            return Err("saved final semantic audit has a mismatched document scope".into());
+        }
+        let first_score = first.pairs[0].ordinal;
+        let first_audit = self.pairs[..first_score - 1]
+            .iter()
+            .rposition(|pair| pair.request.get("score_binding").is_some())
+            .map_or(0, |index| index + 1);
+        let faithful = final_audit(
+            &self.pairs[first_audit..first_score - 1],
+            source,
+            candidate,
+            audit_scope,
+            &saved["semantic_probabilities"],
+        )?;
+        scores.insert(
+            "faithful".into(),
+            if source == candidate { 1.0 } else { faithful },
+        );
+        Ok(scores)
     }
-    rechecks
-        .finish(|id, value| *scores.get_mut(id).unwrap() = value)
-        .ok_or("saved final rechecks are incomplete")?;
-    let audit_scope = if alternatives_for(source, context)?.len() > 1 {
-        "document"
-    } else {
-        "full"
-    };
-    if saved["audit_scope"] != audit_scope {
-        return Err("saved final semantic audit has a mismatched document scope".into());
-    }
-    let first_score = first.pairs[0].ordinal;
-    let first_audit = pairs[..first_score - 1]
-        .iter()
-        .rposition(|pair| pair.request.get("score_binding").is_some())
-        .map_or(0, |index| index + 1);
-    let faithful = final_audit(
-        &pairs[first_audit..first_score - 1],
-        source,
-        candidate,
-        audit_scope,
-        &saved["semantic_probabilities"],
-    )?;
-    scores.insert(
-        "faithful".into(),
-        if source == candidate { 1.0 } else { faithful },
-    );
-    Ok(scores)
 }
 
 pub(super) fn verify_saved(
@@ -807,26 +809,17 @@ fn replay_saved(
     let pairs = load_pairs(root, metadata)?;
     let sets = score_sets(&pairs)?;
     let history = read_receipt(&root.join("history.json"))?;
-    let local = local_scores(
-        source,
-        candidate,
-        context,
-        &history,
-        &execution_params,
-        &pairs,
-        &sets,
-        &declared_allow,
-    )?;
-    let fresh = fresh_scores(
-        receipt,
-        source,
-        candidate,
-        context,
-        &execution_params,
-        &pairs,
-        &sets,
-        &declared_allow,
-    )?;
+    let replay = ScoreReplay {
+        units: alternatives_for(source, context)?,
+        audience: &context["audience"],
+        profile,
+        params: &execution_params,
+        declared_allow: &declared_allow,
+        pairs: &pairs,
+        sets,
+    };
+    let local = replay.local_scores(candidate, &history)?;
+    let fresh = replay.fresh_scores(source, candidate, receipt)?;
     if local != exact_scores(&receipt["local_scores"], &execution_params)?
         || fresh != exact_scores(&receipt["final_scores"], &execution_params)?
     {

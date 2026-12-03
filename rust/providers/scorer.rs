@@ -3,7 +3,7 @@ use super::{
     jev::{ScoreBinding, evaluation_error},
     noul, quoted_text, score, truthy,
 };
-use crate::battery::evaluation::{AnswerOptions, answer_record, validate_scores};
+use crate::battery::evaluation::{AnswerOptions, answer_record, noul_probability, validate_scores};
 use crate::{battery, preservation, spec};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -33,31 +33,18 @@ const MARKUP_VISIBLE: &[&str] = &[
     "paragraph_uniformity",
 ];
 const DOCUMENT_CONTEXT: &str = "paragraph_uniformity";
-const OCCURRENCE_CAP: usize = 6;
 const FAITHFUL_QUESTION: &str = "Does `rewrite` preserve every substantive assertion, relationship, qualification, attribution, and commitment of `original`, without unsupported additions?";
 
-#[derive(Clone, Copy)]
-pub struct ScoreRequest<'a> {
-    pub text: &'a str,
-    pub original: &'a str,
-    pub profile: &'a str,
-    pub allow: &'a [String],
-    pub context: &'a Value,
-    pub stage: &'a str,
-    pub shuffle_seed: Option<u64>,
-}
-
-impl Default for ScoreRequest<'_> {
-    fn default() -> Self {
-        Self {
-            text: "",
-            original: "",
-            profile: "general",
-            allow: &[],
-            context: &Value::Null,
-            stage: "search",
-            shuffle_seed: None,
-        }
+crate::struct_defaults! {
+    #[derive(Clone, Copy)]
+    pub struct ScoreRequest<'a> {
+        text: &'a str = "";
+        original: &'a str = "";
+        profile: &'a str = "general";
+        allow: &'a [String] = &[];
+        context: &'a Value = &Value::Null;
+        stage: &'a str = "search";
+        shuffle_seed: Option<u64> = None;
     }
 }
 
@@ -201,36 +188,28 @@ impl JevScorer {
         let by_id: HashMap<&str, &battery::Param> = judged(params)
             .map(|param| (param.id.as_str(), param))
             .collect();
-        let findings =
-            capped_findings(spec::findings(request.text, request.allow, request.profile));
+        let plan = StyleQuestions::new(params, request, self.framing);
         let mut context = request.context.as_object().cloned().unwrap_or_default();
         let document = context.shift_remove("document").filter(truthy);
         let mut allowed = request.allow.to_vec();
         allowed.sort();
         allowed.dedup();
-        let candidate = spec::ScoringViews::new(request.text);
+        let candidate = &plan.views;
         let original = spec::ScoringViews::new(request.original);
         let state = json!({
             "text": candidate.prose,
             "profile": request.profile,
             "allowed_terms": allowed,
             "context": context,
-            "candidate_findings": findings,
+            "candidate_findings": plan.findings,
         });
-        let mut questions = questions(params, self.framing, request.shuffle_seed, request.stage);
-        let mut occurrences = HashMap::new();
-        for (key, param, finding) in occurrence_findings(params, &findings) {
-            occurrences.insert(key.clone(), (param.id.as_str(), finding));
-            questions.insert(key, occurrence_question(param, finding, self.framing));
-        }
-
         let decided = by_id.get("heading_style").filter(|_| {
             battery::CODE_DECIDABLE.contains(&"heading_style")
                 && preservation::headings_unchanged(request.original, request.text)
         });
         let mut groups: BTreeMap<(bool, bool, bool), Map<String, Value>> = BTreeMap::new();
-        for (key, question) in questions {
-            let pid = occurrences.get(&key).map_or(key.as_str(), |(pid, _)| *pid);
+        for (key, question) in &plan.questions {
+            let pid = finding_parameter(key, question);
             if pid == "heading_style" && decided.is_some() {
                 continue;
             }
@@ -242,7 +221,7 @@ impl JevScorer {
                     markup,
                 ))
                 .or_default()
-                .insert(key, question);
+                .insert(key.clone(), question.clone());
         }
 
         let source_hash = battery::text_hash(request.original);
@@ -273,61 +252,45 @@ impl JevScorer {
             );
         }
 
-        let mut records = Map::new();
-        let mut evidence: HashMap<&str, Vec<Value>> = HashMap::new();
+        let mut answers = StyleAnswers::default();
         for response in &responses {
             for (key, answer) in response.answers() {
-                let occurrence = occurrences.get(key);
-                let pid = occurrence.map_or(key.as_str(), |(pid, _)| *pid);
+                let question = &plan.questions[key];
+                let pid = finding_parameter(key, question);
                 let p = by_id[pid];
-                let record = answer_record(
-                    pid,
-                    answer,
-                    AnswerOptions {
-                        candidate: request.text,
-                        original: request.original,
-                        context: &state,
-                        stage: request.stage,
-                        model: &response.model,
-                        request_id: &response.id,
-                        ..self.framing.answer_options(p)
-                    },
-                )
-                .map_err(evaluation_error)?;
-                if let Some((_, finding)) = occurrence {
-                    let mut item = (*finding).clone();
-                    item["probability"] = record["score"].clone();
-                    item["raw"] = record["raw"].clone();
-                    item["request_id"] = record["request_id"].clone();
-                    evidence.entry(pid).or_default().push(item);
-                } else {
-                    records.insert(pid.to_owned(), record);
-                }
+                answers
+                    .add(
+                        pid,
+                        question,
+                        answer,
+                        AnswerOptions {
+                            candidate: request.text,
+                            original: request.original,
+                            context: &state,
+                            stage: request.stage,
+                            model: &response.model,
+                            request_id: &response.id,
+                            ..self.framing.answer_options(p)
+                        },
+                    )
+                    .map_err(evaluation_error)?;
             }
         }
         if let Some(param) = decided {
-            records.insert(
+            answers.records.insert(
                 "heading_style".into(),
                 code_heading_record(request, &state, param),
             );
         }
         let scores = Value::Object(
-            records
+            answers
+                .records
                 .iter()
                 .map(|(pid, record)| (pid.clone(), record["score"].clone()))
                 .collect(),
         );
         validate_scores(&scores, by_id.keys().copied()).map_err(evaluation_error)?;
-        for (pid, record) in &mut records {
-            let evidence = evidence.remove(pid.as_str()).unwrap_or_default();
-            let score = evidence
-                .iter()
-                .filter_map(|item| item["probability"].as_f64())
-                .fold(record["score"].as_f64().expect("validated score"), f64::min);
-            record["score"] = json!(score);
-            record["evidence"] = json!(evidence);
-        }
-        Ok((records, response_cost(&responses)?))
+        Ok((answers.finish(), response_cost(&responses)?))
     }
 
     pub async fn faithful(&self, original: &str, text: &str) -> Result<(f64, f64), ProviderError> {
@@ -344,21 +307,8 @@ impl JevScorer {
         )]);
         let responses = self.client.batches(&state, &questions).await?;
         let response = &responses[0];
-        let record = answer_record(
-            "faithful",
-            &response.answers()["q"],
-            AnswerOptions {
-                kind: "gate",
-                original,
-                candidate: text,
-                model: &response.model,
-                request_id: &response.id,
-                ..Default::default()
-            },
-        )
-        .map_err(evaluation_error)?;
         Ok((
-            record["score"].as_f64().expect("validated score"),
+            noul_probability("faithful", &response.answers()["q"]).map_err(evaluation_error)?,
             response.cost()?,
         ))
     }
@@ -381,34 +331,7 @@ impl JevScorer {
         for (state, questions) in plan.requests {
             responses.extend(self.client.batches(&state, &questions).await?);
         }
-        let mut probabilities = Map::new();
-        for response in &responses {
-            for (key, answer) in response.answers() {
-                if probabilities.contains_key(key) {
-                    return Err(evaluation_error(format!(
-                        "Duplicate semantic audit answer: {key}"
-                    )));
-                }
-                let record = answer_record(
-                    key,
-                    answer,
-                    AnswerOptions {
-                        kind: "gate",
-                        original,
-                        candidate: text,
-                        model: &response.model,
-                        ..Default::default()
-                    },
-                )
-                .map_err(evaluation_error)?;
-                probabilities.insert(key.clone(), record["score"].clone());
-            }
-        }
-        validate_scores(
-            &Value::Object(probabilities.clone()),
-            plan.expected.iter().map(String::as_str),
-        )
-        .map_err(evaluation_error)?;
+        let probabilities = batch_probabilities(&responses, &plan.expected, true)?;
         let audit = preservation::Audit {
             probabilities,
             expected: plan.expected,
@@ -446,25 +369,7 @@ impl JevScorer {
             .client
             .batches(&json!({"text": text}), &questions)
             .await?;
-        let mut output = Map::new();
-        for response in &responses {
-            for (pid, answer) in response.answers() {
-                let record = answer_record(
-                    pid,
-                    answer,
-                    AnswerOptions {
-                        kind: "jev",
-                        candidate: text,
-                        model: &response.model,
-                        ..Default::default()
-                    },
-                )
-                .map_err(evaluation_error)?;
-                output.insert(pid.clone(), record["score"].clone());
-            }
-        }
-        let scores = validate_scores(&Value::Object(output), pids.iter().map(String::as_str))
-            .map_err(evaluation_error)?;
+        let scores = batch_probabilities(&responses, pids, false)?;
         Ok((scores, response_cost(&responses)?))
     }
 
@@ -525,20 +430,7 @@ impl JevScorer {
         for response in &responses {
             for (key, answer) in response.answers() {
                 let (p, span) = references[key];
-                let record = answer_record(
-                    key,
-                    answer,
-                    AnswerOptions {
-                        kind: "jev",
-                        candidate: request.text,
-                        original: request.original,
-                        stage: "diagnosis",
-                        model: &response.model,
-                        ..Default::default()
-                    },
-                )
-                .map_err(evaluation_error)?;
-                let score = record["score"].as_f64().expect("validated score");
+                let score = noul_probability(key, answer).map_err(evaluation_error)?;
                 if score >= p.floor() {
                     findings.push(json!({
                         "parameter_id": p.id, "start": span.start, "end": span.end, "text": span.text,
@@ -560,9 +452,7 @@ impl JevScorer {
         for response in &responses {
             answers.extend(response.answers().clone());
         }
-        if answers.len() != questions.len()
-            || !questions.keys().all(|key| answers.contains_key(key))
-        {
+        if !crate::json::matches_keys(&answers, questions.keys()) {
             return Err(evaluation_error(
                 "Chained step answers do not match its questions",
             ));
@@ -590,6 +480,33 @@ fn parse_framing(framing: &str) -> Result<Framing, ProviderError> {
             format!("unknown framing {}", quoted_text(framing)),
         )),
     }
+}
+
+fn batch_probabilities(
+    responses: &[JevResponse],
+    expected: &[String],
+    audit: bool,
+) -> Result<Map<String, Value>, ProviderError> {
+    let mut probabilities = Map::new();
+    for response in responses {
+        for (key, answer) in response.answers() {
+            if audit && probabilities.contains_key(key) {
+                return Err(evaluation_error(format!(
+                    "Duplicate semantic audit answer: {key}"
+                )));
+            }
+            probabilities.insert(
+                key.clone(),
+                json!(noul_probability(key, answer).map_err(evaluation_error)?),
+            );
+        }
+    }
+    let validated = validate_scores(
+        &Value::Object(probabilities.clone()),
+        expected.iter().map(String::as_str),
+    )
+    .map_err(evaluation_error)?;
+    Ok(if audit { probabilities } else { validated })
 }
 
 fn response_cost(responses: &[JevResponse]) -> Result<f64, ProviderError> {
@@ -692,31 +609,90 @@ fn questions(
     }).collect()
 }
 
-fn occurrence_findings<'a>(
-    params: &'a [battery::Param],
-    findings: &'a [Value],
-) -> impl Iterator<Item = (String, &'a battery::Param, &'a Value)> {
-    findings.iter().enumerate().filter_map(|(index, finding)| {
-        let pid = finding["parameter_id"].as_str()?;
-        let param = params.iter().find(|param| {
-            param.id == pid && param.kind == "hybrid" && param.aggregate == "worst_occurrence"
-        })?;
-        Some((format!("{pid}__occurrence_{index}"), param, finding))
-    })
+/// Both dispatch and offline verification derive the rubric and occurrence IDs here.
+pub(crate) struct StyleQuestions {
+    pub(crate) views: spec::ScoringViews,
+    pub(crate) findings: Vec<Value>,
+    pub(crate) questions: Map<String, Value>,
 }
 
-/// Reconstruct the capped findings and every issued production occurrence question.
-pub(crate) fn production_occurrence_questions(
-    params: &[battery::Param],
-    candidate: &str,
-    allowed: &[String],
-    profile: &str,
-) -> (Vec<Value>, Map<String, Value>) {
-    let findings = capped_findings(spec::findings(candidate, allowed, profile));
-    let questions = occurrence_findings(params, &findings)
-        .map(|(key, param, finding)| (key, occurrence_question(param, finding, Framing::Defect)))
-        .collect();
-    (findings, questions)
+impl StyleQuestions {
+    pub(crate) fn production(params: &[battery::Param], request: ScoreRequest<'_>) -> Self {
+        Self::new(params, request, Framing::Defect)
+    }
+
+    fn new(params: &[battery::Param], request: ScoreRequest<'_>, framing: Framing) -> Self {
+        let (views, findings) = spec::style_evidence(request.text, request.allow);
+        let mut questions = questions(params, framing, request.shuffle_seed, request.stage);
+        for (index, finding) in findings.iter().enumerate() {
+            let Some(pid) = finding["parameter_id"].as_str() else {
+                continue;
+            };
+            if let Some(param) = params
+                .iter()
+                .find(|p| p.id == pid && p.kind == "hybrid" && p.aggregate == "worst_occurrence")
+            {
+                questions.insert(
+                    format!("{pid}__occurrence_{index}"),
+                    occurrence_question(param, finding, framing),
+                );
+            }
+        }
+        Self {
+            views,
+            findings,
+            questions,
+        }
+    }
+}
+
+/// Whole-text answers own each score. Occurrence answers can only lower it.
+#[derive(Default)]
+pub(crate) struct StyleAnswers {
+    pub(crate) records: Map<String, Value>,
+    evidence: HashMap<String, Vec<Value>>,
+}
+
+impl StyleAnswers {
+    pub(crate) fn add(
+        &mut self,
+        pid: &str,
+        question: &Value,
+        answer: &Value,
+        options: AnswerOptions<'_>,
+    ) -> Result<(), String> {
+        if let Some(finding) = question["instructions"].get("finding") {
+            let mut item = finding.clone();
+            item["probability"] =
+                json!(crate::battery::evaluation::normalize(pid, answer, &options)?.score);
+            item["raw"] = answer.clone();
+            item["request_id"] = json!(options.request_id);
+            self.evidence.entry(pid.to_owned()).or_default().push(item);
+        } else {
+            self.records
+                .insert(pid.into(), answer_record(pid, answer, options)?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> Map<String, Value> {
+        for (pid, record) in &mut self.records {
+            let evidence = self.evidence.remove(pid.as_str()).unwrap_or_default();
+            let score = evidence
+                .iter()
+                .filter_map(|item| item["probability"].as_f64())
+                .fold(record["score"].as_f64().expect("validated score"), f64::min);
+            record["score"] = json!(score);
+            record["evidence"] = Value::Array(evidence);
+        }
+        self.records
+    }
+}
+
+fn finding_parameter<'a>(key: &'a str, question: &'a Value) -> &'a str {
+    question["instructions"]["finding"]["parameter_id"]
+        .as_str()
+        .unwrap_or(key)
 }
 
 fn occurrence_question(param: &battery::Param, finding: &Value, framing: Framing) -> Value {
@@ -746,19 +722,6 @@ fn occurrence_question(param: &battery::Param, finding: &Value, framing: Framing
             json!({"true": accept, "false": reject}),
         ),
     }
-}
-
-fn capped_findings(findings: Vec<Value>) -> Vec<Value> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    findings
-        .into_iter()
-        .filter(|finding| {
-            let pid = finding["parameter_id"].as_str().unwrap_or_default();
-            let count = counts.entry(pid.to_owned()).or_default();
-            *count += 1;
-            *count <= OCCURRENCE_CAP
-        })
-        .collect()
 }
 
 fn code_heading_record(request: ScoreRequest<'_>, state: &Value, param: &battery::Param) -> Value {

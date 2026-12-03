@@ -4,8 +4,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::battery::Param;
 use crate::battery::evaluation::{self, AnswerOptions};
+use crate::battery::{self, Param};
 use crate::providers::{DEFAULT_JUDGE, JevClient, noul, score};
 
 use super::{round, sum_with_finite_correction};
@@ -15,13 +15,7 @@ const FIDELITY: [&str; 2] = [
     "Would a reader of `rewrite` come away with the same information as a reader of `original`?",
 ];
 
-#[derive(Clone)]
-struct Question {
-    request: Value,
-    levels: Vec<String>,
-}
-
-type Questions = indexmap::IndexMap<String, Question>;
+type Questions = Map<String, Value>;
 
 fn style_questions(battery: &[Param]) -> Questions {
     // The bundled rubric supplies the reference phrasing even when the installed
@@ -38,13 +32,7 @@ fn style_questions(battery: &[Param]) -> Questions {
             } else {
                 noul(json!(phrasing), Value::Null)
             };
-            questions.insert(
-                format!("{}#0", reference.id),
-                Question {
-                    request,
-                    levels: reference.levels.clone(),
-                },
-            );
+            questions.insert(format!("{}#0", reference.id), request);
         }
     }
     questions
@@ -54,15 +42,7 @@ fn fidelity_questions() -> Questions {
     FIDELITY
         .iter()
         .enumerate()
-        .map(|(index, phrase)| {
-            (
-                format!("f{index}"),
-                Question {
-                    request: noul(json!(phrase), Value::Null),
-                    levels: Vec::new(),
-                },
-            )
-        })
+        .map(|(index, phrase)| (format!("f{index}"), noul(json!(phrase), Value::Null)))
         .collect()
 }
 
@@ -74,31 +54,20 @@ struct Lab {
 
 impl Lab {
     async fn ask(&self, state: &Value, questions: &Questions) -> Result<Vec<f64>, String> {
-        let request: Map<String, Value> = questions
-            .iter()
-            .map(|(id, question)| (id.clone(), question.request.clone()))
-            .collect();
         let slot = self.slots.acquire().await.map_err(|err| err.to_string())?;
         let response = self
             .client
-            .ask_lab_async(state, &request)
+            .ask_lab_async(state, questions)
             .await
             .map_err(|err| format!("{}: {}", err.name, err))?;
         drop(slot);
         let answers = response
             .get("answers")
             .and_then(Value::as_object)
-            .filter(|answers| {
-                answers.len() == questions.len()
-                    && questions.keys().all(|id| answers.contains_key(id))
-            })
+            .filter(|answers| crate::json::matches_keys(answers, questions.keys()))
             .ok_or("Laboratory response omitted or added question IDs")?;
         let model = response["model"].as_str().unwrap_or_default();
-        if model.strip_prefix("typesafe/").unwrap_or(model)
-            != DEFAULT_JUDGE
-                .strip_prefix("typesafe/")
-                .unwrap_or(DEFAULT_JUDGE)
-        {
+        if battery::judge_name(model) != battery::judge_name(DEFAULT_JUDGE) {
             return Err("Laboratory response model differs from the pinned request".into());
         }
         let cost = response["usage"]["cost"]
@@ -109,25 +78,22 @@ impl Lab {
         questions
             .iter()
             .map(|(id, question)| {
-                let is_score = question.request["type"] == "score";
+                if question["type"] != "score" {
+                    return evaluation::noul_probability(id, &answers[id]);
+                }
+                let levels = evaluation::question_levels(question).expect("bundled score levels");
                 let options = AnswerOptions {
-                    kind: if is_score { "score" } else { "jev" },
-                    levels: &question.levels,
-                    acceptable_levels: if is_score { &[0] } else { &[] },
-                    context: state,
-                    stage: "synthetic_diagnostic",
-                    model,
+                    kind: "score",
+                    levels: &levels,
+                    acceptable_levels: &[0],
                     ..Default::default()
                 };
-                let record = evaluation::answer_record(id, &answers[id], options)?;
-                if is_score {
-                    Ok(record["expected_level"]
-                        .as_f64()
-                        .expect("validated expected level")
-                        / question.levels.len().saturating_sub(1).max(1) as f64)
-                } else {
-                    Ok(record["score"].as_f64().expect("validated probability"))
-                }
+                let record = evaluation::normalize(id, &answers[id], &options)?;
+                Ok(record
+                    .expected_level
+                    .as_f64()
+                    .expect("validated expected level")
+                    / levels.len().saturating_sub(1).max(1) as f64)
             })
             .collect::<Result<Vec<_>, String>>()
     }
@@ -135,34 +101,27 @@ impl Lab {
     async fn style(self: &Arc<Self>, text: &str, questions: &Questions) -> Result<f64, String> {
         let state = json!({"text": text});
         let mut tasks = JoinSet::new();
-        let mut idx = 0;
-        for start in (0..questions.len()).step_by(40) {
-            let end = usize::min(start + 40, questions.len());
-            let chunk = questions.get_range(start..end).expect("question chunk");
-            let payload = chunk
-                .iter()
-                .map(|(id, q)| (id.clone(), q.request.clone()))
+        let mut remaining = questions.iter().peekable();
+        while remaining.peek().is_some() {
+            let chunk = remaining
+                .by_ref()
+                .take(40)
+                .map(|(id, q)| (id.clone(), q.clone()))
                 .collect();
-            for batch in evaluation::question_batches(&state, &payload, 60000, 30000)? {
-                let requests = batch.as_object().expect("question batch");
-                let questions: Questions = requests
-                    .keys()
-                    .map(|key| (key.clone(), questions[key].clone()))
-                    .collect();
+            for batch in evaluation::question_batches(&state, &chunk, 60000, 30000)? {
                 let lab = Arc::clone(self);
                 let state = state.clone();
-                let position = idx;
+                let position = tasks.len();
                 tasks.spawn(async move {
-                    Ok::<_, String>((position, lab.ask(&state, &questions).await?))
+                    Ok::<_, String>((
+                        position,
+                        lab.ask(&state, batch.as_object().expect("question batch"))
+                            .await?,
+                    ))
                 });
-                idx += 1;
             }
         }
-        let mut parts = vec![Vec::new(); idx];
-        while let Some(task) = tasks.join_next().await {
-            let (idx, part) = task.map_err(|err| err.to_string())??;
-            parts[idx] = part;
-        }
+        let parts = super::ordered_results(tasks).await?;
         let count = parts.iter().map(Vec::len).sum::<usize>();
         let sum = sum_with_finite_correction(parts.iter().flatten().copied());
         Ok(round(sum / count as f64, 3))
@@ -237,7 +196,13 @@ mod tests {
         let questions = style_questions(&active);
         let payloads: Vec<_> = questions
             .iter()
-            .map(|(id, question)| (id, &question.request, &question.levels))
+            .map(|(id, question)| {
+                (
+                    id,
+                    question,
+                    evaluation::question_levels(question).unwrap_or_default(),
+                )
+            })
             .collect();
         // Fingerprint of the ordered benchmark requests, including the Score levels.
         assert_eq!(

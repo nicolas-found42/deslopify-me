@@ -14,10 +14,9 @@ fn verification_pair(
 
 fn minimum(audit: &Audit) -> Result<f64> {
     audit
-        .checked()
-        .into_iter()
+        .checked_entries()
         .map(|(id, value)| {
-            battery::evaluation::probability(&value, &id).map_err(EngineError::evaluation)
+            battery::evaluation::probability(value, id).map_err(EngineError::evaluation)
         })
         .collect::<Result<Vec<_>>>()?
         .into_iter()
@@ -228,8 +227,8 @@ impl<A: EngineApi> Context<'_, A> {
         let audit = self
             .audit(self.original, candidate, "final_verification", "", scope)
             .await?;
-        if !audit.accepted() {
-            return Ok(Verified::Rejected(audit.problems()));
+        if let (false, problems) = audit.verdict() {
+            return Ok(Verified::Rejected(problems));
         }
         let context = json!({"scope": "document", "audience": self.config.audience});
         let allow = self.allow(source);

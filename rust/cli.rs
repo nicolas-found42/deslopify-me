@@ -162,8 +162,7 @@ fn printable(c: char) -> bool {
         return !c.is_ascii_control();
     }
     // The CLI representation escapes Unicode separators and all Other categories.
-    static NONPRINTABLE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"[\p{Z}\p{C}]").unwrap());
+    crate::regexes! { NONPRINTABLE = r"[\p{Z}\p{C}]"; }
     !NONPRINTABLE.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
@@ -422,8 +421,7 @@ impl Parser {
             return Token::Option(matches);
         }
 
-        static NEGATIVE: LazyLock<regex::Regex> =
-            LazyLock::new(|| regex::Regex::new(r"^-\.?\d").unwrap());
+        crate::regexes! { NEGATIVE = r"^-\.?\d"; }
         if argument.contains(' ') || NEGATIVE.is_match(argument) {
             Token::Argument
         } else {

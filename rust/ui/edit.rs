@@ -2,7 +2,6 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use std::ops::Range;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -208,7 +207,7 @@ impl Editor {
         true
     }
 
-    fn logical_line(&self) -> Range<usize> {
+    pub(super) fn logical_line(&self) -> Range<usize> {
         let left = self.text[..self.cursor]
             .rfind('\n')
             .map_or(0, |index| index + 1);
@@ -231,12 +230,16 @@ impl Editor {
             .map_or(self.cursor, |c| self.cursor + c.len_utf8())
     }
 
-    fn previous_word(&self, multiline: bool) -> usize {
-        let line = if multiline {
+    fn word_search_range(&self, multiline: bool) -> Range<usize> {
+        if multiline {
             self.logical_line()
         } else {
             0..self.text.len()
-        };
+        }
+    }
+
+    fn previous_word(&self, multiline: bool) -> usize {
+        let line = self.word_search_range(multiline);
         if multiline && self.cursor == line.start {
             return self.previous();
         }
@@ -250,11 +253,7 @@ impl Editor {
     }
 
     fn next_word(&self, multiline: bool) -> usize {
-        let line = if multiline {
-            self.logical_line()
-        } else {
-            0..self.text.len()
-        };
+        let line = self.word_search_range(multiline);
         if multiline && self.cursor == line.end {
             return self.next();
         }
@@ -511,8 +510,7 @@ fn word_boundaries(text: &str, starts_only: bool) -> impl Iterator<Item = usize>
     text.char_indices().filter_map(move |(offset, character)| {
         // Treat letters, numbers, and underscores as word characters.
         // Rust's Alphabetic property also includes combining marks.
-        static WORD: LazyLock<regex::Regex> =
-            LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{N}_]$").unwrap());
+        crate::regexes! { WORD = r"^[\p{L}\p{N}_]$"; }
         let next = if character.is_ascii() {
             character.is_ascii_alphanumeric() || character == '_'
         } else {

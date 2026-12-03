@@ -1,7 +1,7 @@
 //! Sentence-level candidates, questions and checks used by the search engine.
 use crate::{
     battery::{Param, evaluation::probability},
-    engine::{EngineError, opcodes},
+    engine::{EngineError, changed_ranges},
     preservation::{self, IndexedText},
 };
 use indexmap::IndexMap;
@@ -39,7 +39,7 @@ static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
         .join("|");
     Regex::new(&format!(r"(?i)\b(?:{alternatives})\b")).unwrap()
 });
-static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\x1c-\x1f]{2,}").unwrap());
+crate::regexes! { SPACES = r"[\s\x1c-\x1f]{2,}"; }
 
 fn capitalize(s: &str) -> String {
     preservation::capitalize(s.trim_start_matches(preservation::is_space))
@@ -142,7 +142,7 @@ pub fn clauses(passage: &str) -> Vec<String> {
 }
 
 pub fn slug(text: &str, taken: &mut BTreeSet<String>) -> String {
-    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new("[a-z0-9]+").unwrap());
+    crate::regexes! { WORD = "[a-z0-9]+"; }
     let lowered = text.to_lowercase();
     let mut base = WORD
         .find_iter(&lowered)
@@ -185,9 +185,9 @@ pub fn alternatives(best: &str, others: &[String], _profile: &str) -> Vec<Altern
             .map(|s| offsets.slice(s.start..s.end))
             .collect();
         let keys: Vec<_> = theirs.iter().map(|s| preservation::edit_key(s)).collect();
-        for (op, a0, a1, b0, b1) in opcodes(&mine, &keys) {
-            if op == "replace" && a1 - a0 == b1 - b0 {
-                for (i, j) in (a0..a1).zip(b0..b1) {
+        for (removed, inserted) in changed_ranges(&mine, &keys) {
+            if removed.len() == inserted.len() {
+                for (i, j) in removed.zip(inserted) {
                     found
                         .entry((i, theirs[j].to_owned()))
                         .or_insert_with(|| Alternative {

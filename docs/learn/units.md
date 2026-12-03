@@ -6,7 +6,7 @@ A long text has many tells in many places. A writer asked to fix all of them at 
 
 ## Units
 
-A **unit** is a part of the document edited on its own. The splitter cuts the text at paragraph breaks into units of about 220 words ([`--unit-words`](../reference/cli.md#--unit-words)). A long paragraph splits at sentence ends. The separators between units are kept exactly, so the units rejoin into the same layout.
+A **unit** is a part of the document edited on its own. The splitter cuts the text at paragraph breaks into units of about 220 words. A long paragraph splits at sentence ends. The separators between units are kept exactly, so the units rejoin into the same layout.
 
 
 ## Protected material

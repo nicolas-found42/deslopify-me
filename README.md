@@ -10,10 +10,10 @@ A parameter is one question about the text. A floor is the lowest score that a p
 
 ## Start
 
-Start with a short sample that you can share. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **s** to stop after the current round.
+Run `deslop`, add a writer with **Ctrl+N**, and paste a short sample. Pasting starts the run. The app remembers your team for the next draft. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **s** to stop after the current round.
 
 - [Quick start for the app](docs/quick-start/app.md) shows how to install it, set your OpenRouter key, and run your first text.
-- [Quick start for the command line](docs/quick-start/cli.md) shows how to edit a file with a spending target.
+- [Quick start for the command line](docs/quick-start/cli.md) shows how to edit a file with your saved writer team.
 - [Learn](docs/learn/why.md) teaches the concepts in order: writers and the judge, parameters and floors, units, tries, the search, acceptance.
 - [Guides](docs/guides/academic-paper.md) each do one task, such as [checking an edit offline](docs/guides/check-an-edit-offline.md) or [finding out why a run did not pass](docs/guides/why-a-run-did-not-pass.md).
 - [Reference](docs/reference/cli.md) covers every option, key, parameter, outcome, event, provider and file.
@@ -48,7 +48,7 @@ cargo test --locked --all-features
 cargo build --locked --bins
 ```
 
-The command entry points are in [rust/bin](rust/bin). The [editing engine](rust/engine.rs), [terminal UI](rust/ui.rs), and [providers](rust/providers.rs) share the [scoring policy](rust/battery.rs) and [preservation checks](rust/preservation.rs).
+The command entry points are in [src/bin](src/bin). The [editing engine](rust/engine.rs), [terminal UI](rust/ui.rs), and [providers](rust/providers.rs) share the [scoring policy](rust/battery.rs) and [preservation checks](rust/preservation.rs).
 
 The [documentation](docs/index.md) includes examples for the six commands. Build and check the documentation site locally with the following commands.
 

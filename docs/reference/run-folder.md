@@ -40,4 +40,4 @@ A folder of the judge requests and responses, without credentials. Each holds th
 
 ### `settings.json`
 
-`~/.config/deslopify-me/settings.json`, or under [`XDG_CONFIG_HOME`](environment.md#XDG_CONFIG_HOME). The app remembers the last writer team, prices, writing preferences and search limits here. It never holds a key or an input text. See [the writer team](../learn/writer-team.md).
+`~/.config/deslopify-me/settings.json`, or under [`XDG_CONFIG_HOME`](environment.md#XDG_CONFIG_HOME). The app remembers the writer team, prices and optional fallback writer here. It never holds a key or an input text. See [the writer team](../learn/writer-team.md).

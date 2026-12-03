@@ -8,17 +8,53 @@ use serde_json::{Map, Value, json};
 
 use crate::battery::{
     self, canonical_digest,
-    evaluation::{AnswerOptions, answer_record},
+    evaluation::{AnswerOptions, normalize},
 };
 
 use super::{
-    Result, SPLITS, frozen_digest, has_exact_keys, jsonl, nonempty, path_arg, print_with_path,
-    probability, read_text, served_models, text_hash, validate_dataset, word_count, write_jsonl,
+    Result, SPLITS, frozen_digest, jsonl, nonempty, path_arg, print_with_path, probability,
+    read_text, served_models, text_hash, validate_dataset, word_count, write_jsonl,
 };
 
 pub(super) fn read_json(path: &Path) -> Result<Value> {
     let text = read_text(path)?;
     serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+const ANSWER_IDS_ERROR: &str = "saved typed answer IDs differ from the requested questions";
+
+pub(super) fn saved_questions<'a>(
+    request: &'a Value,
+    response: &Value,
+    missing: &str,
+) -> Result<&'a Map<String, Value>> {
+    let questions = request["questions"]
+        .as_object()
+        .filter(|q| !q.is_empty())
+        .ok_or(missing)?;
+    if response["answers"]
+        .as_object()
+        .is_some_and(|answers| crate::json::matches_keys(answers, questions.keys()))
+    {
+        Ok(questions)
+    } else {
+        Err(ANSWER_IDS_ERROR.into())
+    }
+}
+
+pub(super) fn check_answer(id: &str, answer: &Value, kind: &str, levels: &[String]) -> Result<()> {
+    let accepted = levels.len().checked_sub(1);
+    normalize(
+        id,
+        answer,
+        &AnswerOptions {
+            kind,
+            levels,
+            acceptable_levels: accepted.as_slice(),
+            ..Default::default()
+        },
+    )
+    .map(|_| ())
 }
 
 fn legacy_score_provenance(root: &Path, metadata: &Value, context: &Value) -> Result<Value> {
@@ -72,16 +108,7 @@ fn legacy_score_provenance(root: &Path, metadata: &Value, context: &Value) -> Re
         }
         let known_models = json!([response["model"]]);
         served.extend(served_models(&known_models)?.into_iter().map(str::to_owned));
-        let questions = request["questions"]
-            .as_object()
-            .filter(|q| !q.is_empty())
-            .ok_or_else(|| {
-                "saved typed answer IDs differ from the requested questions".to_owned()
-            })?;
-        let question_keys = questions.keys().map(String::as_str).collect::<HashSet<_>>();
-        if !has_exact_keys(&response["answers"], &question_keys) {
-            return Err("saved typed answer IDs differ from the requested questions".into());
-        }
+        let questions = saved_questions(&request, &response, ANSWER_IDS_ERROR)?;
         for (key, question) in questions {
             let kind = question["type"]
                 .as_str()
@@ -100,18 +127,8 @@ fn legacy_score_provenance(root: &Path, metadata: &Value, context: &Value) -> Re
             } else {
                 Vec::new()
             };
-            let accepted: Vec<_> = levels.len().checked_sub(1).into_iter().collect();
-            answer_record(
-                key,
-                &response["answers"][key],
-                AnswerOptions {
-                    kind,
-                    levels: &levels,
-                    acceptable_levels: &accepted,
-                    ..Default::default()
-                },
-            )
-            .map_err(|error| format!("invalid saved typed response: {error}"))?;
+            check_answer(key, &response["answers"][key], kind, &levels)
+                .map_err(|error| format!("invalid saved typed response: {error}"))?;
             observed_parameters.insert(key.clone());
         }
         pairs.push(json!({"request": request, "response": response}));

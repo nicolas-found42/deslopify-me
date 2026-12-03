@@ -1,5 +1,7 @@
 //! Terminal lifetime, Unicode cell measurements, and incremental row rendering.
 
+pub(crate) use super::text::cell_prefix;
+pub(super) use super::text::{width, wrap};
 use crossterm::{
     style::{Color, SetBackgroundColor, SetForegroundColor},
     terminal,
@@ -10,7 +12,10 @@ use std::{
     ops::Range,
     time::Instant,
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
+
+pub(super) const CARET_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub(super) const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
@@ -77,7 +82,6 @@ pub const BACKGROUND: Color = rgb(18, 18, 18);
 pub const SURFACE: Color = rgb(30, 30, 30);
 pub const LIGHT: Color = rgb(224, 224, 224);
 pub const FOCUS: Color = rgb(19, 68, 107);
-pub const RED: Color = rgb(238, 100, 115);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Style {
@@ -91,6 +95,10 @@ pub struct Style {
 }
 
 impl Style {
+    pub(super) const fn on_canvas(fg: Color) -> Self {
+        Self::new(fg, BACKGROUND)
+    }
+
     pub const fn new(fg: Color, bg: Color) -> Self {
         Self {
             fg,
@@ -136,7 +144,38 @@ impl Style {
     }
 }
 
-pub const NORMAL: Style = Style::new(LIGHT, BACKGROUND);
+pub(super) fn table_header(focused: bool) -> Style {
+    Style::new(
+        LIGHT,
+        if focused {
+            rgb(45, 55, 64)
+        } else {
+            rgb(36, 47, 56)
+        },
+    )
+    .bold()
+}
+
+pub(super) fn table_row(index: usize, selected: usize, focused: bool) -> Style {
+    if index == selected {
+        if focused {
+            Style::new(rgb(221, 237, 249), rgb(1, 120, 212)).bold()
+        } else {
+            Style::new(LIGHT, rgb(21, 56, 84))
+        }
+    } else {
+        let background = if index % 2 == 0 {
+            rgb(23, 23, 23)
+        } else if focused {
+            rgb(39, 39, 39)
+        } else {
+            SURFACE
+        };
+        Style::new(LIGHT, background)
+    }
+}
+
+pub const NORMAL: Style = Style::on_canvas(LIGHT);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Cell {
@@ -178,8 +217,18 @@ pub struct SetupGeometry {
 }
 
 impl SetupGeometry {
+    fn status_rows(&self, height: usize) -> impl Iterator<Item = usize> {
+        std::iter::once(self.count)
+            .chain(self.readiness.clone())
+            .filter(move |&row| row < height)
+    }
+
     fn sheet_columns(&self, width: usize) -> Range<usize> {
         self.sheet.start.saturating_sub(1)..(self.sheet.end + 1).min(width)
+    }
+
+    fn visible_rows(&self, height: usize) -> Range<usize> {
+        self.top..(self.top + self.occupied_rows).min(height)
     }
 
     fn paint_columns(&self, width: usize) -> Range<usize> {
@@ -204,17 +253,39 @@ pub struct DamageRegion {
     pub columns: Range<usize>,
 }
 
-#[derive(Clone)]
-pub struct GuideGeometry {
-    pub box_region: DamageRegion,
-    pub content_region: DamageRegion,
-    pub footer_region: DamageRegion,
+impl DamageRegion {
+    pub(super) fn new(columns: Range<usize>, rows: Range<usize>) -> Self {
+        Self { rows, columns }
+    }
+
+    pub(super) fn rect(left: usize, top: usize, width: usize, height: usize) -> Self {
+        Self::new(left..left + width, top..top + height)
+    }
+}
+
+pub(super) fn centered_box(
+    width: usize,
+    height: usize,
+    max_width: usize,
+    max_height: usize,
+) -> (usize, usize, usize, usize) {
+    let w = width.min(max_width);
+    let h = height.min(max_height);
+    ((width - w) / 2, (height - h) / 2, w, h)
 }
 
 #[derive(Clone)]
 pub struct ReadingGeometry {
-    pub frame: GuideGeometry,
-    pub footer_ink: Style,
+    pub box_region: DamageRegion,
+    pub content_region: DamageRegion,
+    pub footer_region: DamageRegion,
+    pub footer: ReadingFooter,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ReadingFooter {
+    Guide,
+    Close(Style),
 }
 
 #[derive(Clone)]
@@ -240,8 +311,7 @@ pub struct Frame {
     empty_segments: Vec<Vec<(usize, Style)>>,
     widget_boundaries: Vec<Vec<usize>>,
     pub(super) setup_geometry: Option<SetupGeometry>,
-    guide_geometry: Option<GuideGeometry>,
-    pub(super) reading_geometry: Option<ReadingGeometry>,
+    reading_geometry: Option<ReadingGeometry>,
     pub(super) menu_geometry: Option<MenuGeometry>,
     dashboard: bool,
     pub(super) picker_geometry: Option<super::picker::Paint>,
@@ -283,6 +353,17 @@ impl Frame {
         }
     }
 
+    pub(super) fn segments(&mut self, y: usize, xs: impl IntoIterator<Item = usize>) {
+        for x in xs {
+            self.segment(x, y);
+        }
+    }
+
+    pub(super) fn widget_edges(&mut self, y: usize, left: usize, right: usize) {
+        self.widget_boundary(left, y);
+        self.widget_boundary(right, y);
+    }
+
     pub fn segment(&mut self, x: usize, y: usize) {
         if let Some(cell) = self.rows.get_mut(y).and_then(|row| row.get_mut(x)) {
             cell.split = true;
@@ -316,9 +397,11 @@ impl Frame {
         }
     }
 
-    pub fn guide_geometry(&mut self, geometry: GuideGeometry) {
-        self.guide_geometry = Some(geometry);
-        self.cursor = self.background_cursor;
+    pub(super) fn reading_pane(&mut self, geometry: ReadingGeometry) {
+        if geometry.footer == ReadingFooter::Guide {
+            self.cursor = self.background_cursor;
+        }
+        self.reading_geometry = Some(geometry);
     }
 
     pub(super) fn press_fallback_button(&mut self, row: usize, columns: Range<usize>) {
@@ -406,10 +489,7 @@ impl Frame {
     }
 
     pub fn dim_for_modal(&mut self) {
-        self.dim_region(&DamageRegion {
-            rows: 0..self.height,
-            columns: 0..self.width,
-        });
+        self.dim_region(&DamageRegion::new(0..self.width, 0..self.height));
     }
 
     fn dim_region(&mut self, area: &DamageRegion) {
@@ -510,7 +590,7 @@ fn dim_style(style: &mut Style) {
     style.bg = blend(style.bg, BACKGROUND);
 }
 
-pub(crate) const ENTER_SCREEN: &str = concat!(
+const ENTER_SCREEN: &str = concat!(
     "\x1b[?1049h",                                  // alternate screen
     "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h", // mouse events
     "\x1b[?25l\x1b[?1004h",                         // hide the cursor, enable focus reports
@@ -525,7 +605,6 @@ const EXIT_SCREEN: &str = concat!(
     "\x1b[<u\x1b[?1049l\x1b[?25h\x1b[?1004l",
     "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l",
 );
-#[cfg(unix)]
 pub(crate) fn tty_attributes(fd: libc::c_int) -> io::Result<libc::termios> {
     let mut value = std::mem::MaybeUninit::<libc::termios>::uninit();
     // The kernel initializes the termios record on success.
@@ -535,7 +614,6 @@ pub(crate) fn tty_attributes(fd: libc::c_int) -> io::Result<libc::termios> {
     Ok(unsafe { value.assume_init() })
 }
 
-#[cfg(unix)]
 pub(crate) fn set_tty_output_flags(flags: libc::tcflag_t) -> io::Result<()> {
     let mut attributes = tty_attributes(libc::STDIN_FILENO)?;
     attributes.c_oflag = flags;
@@ -546,20 +624,24 @@ pub(crate) fn set_tty_output_flags(flags: libc::tcflag_t) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct PreviousFrame {
+    rows: Vec<Vec<Cell>>,
+    cursor: Option<(usize, usize)>,
+    setup: Option<SetupGeometry>,
+    reading: Option<ReadingFooter>,
+    menu: Option<DamageRegion>,
+    picker: Option<super::picker::Paint>,
+    prompt_input: Option<DamageRegion>,
+}
+
 pub struct Terminal {
-    out: io::Stderr,
-    previous: Vec<Vec<Cell>>,
-    previous_cursor: Option<(usize, usize)>,
-    previous_setup: Option<SetupGeometry>,
-    previous_guide: bool,
-    previous_reading: bool,
-    previous_menu: Option<DamageRegion>,
-    previous_picker: Option<super::picker::Paint>,
+    screen: Screen,
+    previous: PreviousFrame,
     previous_picker_frame: Option<Frame>,
     last_picker_cursor: Option<(usize, usize)>,
     last_input_cursor: Option<(usize, usize)>,
     next_dashboard_redraw: Option<Instant>,
-    previous_prompt_input: Option<DamageRegion>,
     prompt_blink_at: Option<Instant>,
     previous_prompt_frame: Option<Frame>,
     prompt_cursor: Option<(usize, usize)>,
@@ -572,38 +654,31 @@ pub struct Terminal {
     color: Palette,
     dumb: bool,
     output_crlf: bool,
-    #[cfg(unix)]
     raw_output_flags: Option<libc::tcflag_t>,
-    #[cfg(unix)]
     original_output_flags: libc::tcflag_t,
 }
 
 impl Terminal {
     pub fn open() -> io::Result<Self> {
-        #[cfg(unix)]
         let original_flags = tty_attributes(libc::STDIN_FILENO)?.c_oflag;
-        #[cfg(unix)]
         let output_crlf = tty_attributes(libc::STDERR_FILENO).is_ok_and(|attributes| {
             let conversion = libc::OPOST | libc::ONLCR;
             attributes.c_oflag & conversion == conversion
         });
-        #[cfg(not(unix))]
-        let output_crlf = true;
-        terminal::enable_raw_mode()?;
-        let mut terminal = Self {
-            out: io::stderr(),
-            previous: Vec::new(),
-            previous_cursor: None,
-            previous_setup: None,
-            previous_guide: false,
-            previous_reading: false,
-            previous_menu: None,
-            previous_picker: None,
+        let mut raw_output_flags = None;
+        let mut screen = Screen::enter(|| {
+            raw_output_flags = Some(tty_attributes(libc::STDIN_FILENO)?.c_oflag);
+            set_tty_output_flags(original_flags)
+        })?;
+        screen.output.write_all(b"\x1b]22;default\x07")?;
+        screen.output.flush()?;
+        Ok(Self {
+            screen,
+            previous: PreviousFrame::default(),
             previous_picker_frame: None,
             last_picker_cursor: None,
             last_input_cursor: None,
             next_dashboard_redraw: None,
-            previous_prompt_input: None,
             prompt_blink_at: None,
             previous_prompt_frame: None,
             prompt_cursor: None,
@@ -618,27 +693,16 @@ impl Terminal {
                 term.eq_ignore_ascii_case("dumb") || term.eq_ignore_ascii_case("unknown")
             }),
             output_crlf,
-            #[cfg(unix)]
-            raw_output_flags: None,
-            #[cfg(unix)]
+            raw_output_flags,
             original_output_flags: original_flags,
-        };
-        #[cfg(unix)]
-        {
-            let raw_flags = tty_attributes(libc::STDIN_FILENO)?.c_oflag;
-            set_tty_output_flags(original_flags)?;
-            terminal.raw_output_flags = Some(raw_flags);
-        }
-        terminal.out.write_all(ENTER_SCREEN.as_bytes())?;
-        terminal.out.write_all(b"\x1b]22;default\x07")?;
-        terminal.out.flush()?;
-        Ok(terminal)
+        })
     }
 
     pub fn time_until_refresh(&self) -> Option<std::time::Duration> {
         [
             self.next_blink.filter(|_| !self.setup_suspended),
-            self.previous_picker
+            self.previous
+                .picker
                 .as_ref()
                 .and_then(|picker| picker.blink_at),
             self.next_dashboard_redraw,
@@ -651,11 +715,11 @@ impl Terminal {
     }
 
     pub fn reveal_setup_caret_before_modal(&mut self) -> bool {
-        if self.previous_setup.is_none() || self.previous_cursor.is_none() {
+        if self.previous.setup.is_none() || self.previous.cursor.is_none() {
             return false;
         }
         if self.caret_drawn {
-            self.next_blink = Some(Instant::now() + std::time::Duration::from_millis(500));
+            self.next_blink = Some(Instant::now() + CARET_INTERVAL);
             return false;
         }
         self.restart_setup_blink = true;
@@ -671,30 +735,29 @@ impl Terminal {
         mut frame: Frame,
         initial_layout: Option<&SetupMount>,
     ) -> io::Result<()> {
-        let resize_cursor = self.resumed_setup_cursor.or(self.previous_cursor);
+        let resize_cursor = self.resumed_setup_cursor.or(self.previous.cursor);
         match frame.cursor {
             Some(cursor) => self.last_input_cursor = Some(cursor),
             None if frame.dashboard
                 || frame.menu_geometry.is_some()
-                || self.previous_menu.is_some() =>
+                || self.previous.menu.is_some() =>
             {
                 frame.cursor = self.last_input_cursor;
             }
             None => {}
         }
-        let resized = frame.height != self.previous.len()
-            || frame.width != self.previous.first().map_or(0, Vec::len);
+        let resized = frame.height != self.previous.rows.len()
+            || frame.width != self.previous.rows.first().map_or(0, Vec::len);
         if resized {
-            self.previous.clear();
+            self.previous.rows.clear();
         }
 
-        let changed_draft = matches!((&self.previous_setup, &frame.setup_geometry),
+        let changed_draft = matches!((&self.previous.setup, &frame.setup_geometry),
             (Some(before), Some(after)) if before.draft != after.draft);
         let prompt_cursor_changed = self
             .previous_prompt_frame
             .as_ref()
             .is_none_or(|before| before.cursor != frame.cursor);
-        let interval = std::time::Duration::from_millis(500);
         let now = Instant::now();
         let restart_setup_blink = std::mem::take(&mut self.restart_setup_blink);
         let dashboard_redraw =
@@ -717,18 +780,18 @@ impl Terminal {
             }
             if self.next_blink.is_none()
                 || (!self.setup_suspended
-                    && (frame.cursor != self.previous_cursor || changed_draft))
+                    && (frame.cursor != self.previous.cursor || changed_draft))
                 || validation_update
                 || restart_setup_blink
             {
-                self.next_blink = Some(now + interval);
+                self.next_blink = Some(now + CARET_INTERVAL);
                 caret_visible = true;
                 if !restart_setup_blink {
                     self.resumed_setup_cursor = None;
                 }
             }
             while self.next_blink.is_some_and(|tick| tick <= now) {
-                self.next_blink = self.next_blink.map(|tick| tick + interval);
+                self.next_blink = self.next_blink.map(|tick| tick + CARET_INTERVAL);
                 caret_visible = !caret_visible;
             }
             if !caret_visible {
@@ -740,82 +803,61 @@ impl Terminal {
             // The covered TextArea keeps the timer's cadence and skips ticks
             // on the inactive screen.
             while self.next_blink.is_some_and(|tick| tick <= now) {
-                self.next_blink = self.next_blink.map(|tick| tick + interval);
+                self.next_blink = self.next_blink.map(|tick| tick + CARET_INTERVAL);
             }
         } else {
             self.next_blink = None;
             caret_visible = true;
         }
-        let mut output = String::new();
-        let mut writes = Vec::new();
-        let mut picker_damage = None;
+        let mut batch = PaintBatch {
+            output: String::new(),
+            writes: Vec::new(),
+            picker_damage: None,
+            colors: self.color,
+        };
         if !self.started
             && let Some(geometry) = &frame.setup_geometry
         {
             if let Some(initial) = initial_layout {
-                paint_provisional_setup_mount(
-                    &mut output,
-                    &mut writes,
-                    &frame,
-                    initial,
-                    geometry,
-                    self.color,
-                );
+                batch.provisional_setup_mount(&frame, initial, geometry);
             } else {
-                paint_setup_mount(&mut output, &mut writes, &frame, geometry, self.color);
+                batch.setup_mount(&frame, geometry);
             }
         } else if !self.started && frame.dashboard {
-            paint_dashboard_mount(&mut output, &frame, self.color);
+            batch.dashboard_mount(&frame);
         } else if frame
             .setup_geometry
             .as_ref()
             .is_some_and(|setup| setup.mounted_scroll)
         {
-            paint_full(&mut output, &frame, self.color);
-            restore_cursor(&mut output, frame.cursor.or(self.previous_cursor));
-        } else if !self.previous_guide
-            && let Some(guide) = &frame.guide_geometry
-        {
-            paint_modal_mount(&mut output, &frame, &frame, guide, self.color);
-        } else if self.previous_guide && frame.guide_geometry.is_none() {
-            for _ in 0..2 {
-                repaint_frame(&mut output, &frame, self.color);
+            batch.full_at(&frame, frame.cursor.or(self.previous.cursor));
+        } else if self.previous.reading != frame.reading_geometry.as_ref().map(|pane| pane.footer) {
+            match &frame.reading_geometry {
+                Some(pane)
+                    if pane.footer == ReadingFooter::Guide
+                        || self.previous.reading != Some(ReadingFooter::Guide) =>
+                {
+                    batch.modal_mount(&frame, pane)
+                }
+                _ => {
+                    for _ in 0..2 {
+                        batch.repaint_frame(&frame);
+                    }
+                }
             }
-        } else if !self.previous_reading
-            && let Some(reading) = &frame.reading_geometry
-        {
-            let mut initial = frame.clone();
-            let footer = &reading.frame.footer_region;
-            initial.fill(
-                footer.columns.start,
-                footer.rows.start,
-                footer.columns.len(),
-                1,
-                Style::new(Color::Reset, reading.footer_ink.bg),
-            );
-            initial.empty_segment(footer.columns.start, footer.rows.start, reading.footer_ink);
-            paint_modal_mount(&mut output, &frame, &initial, &reading.frame, self.color);
-        } else if self.previous_reading && frame.reading_geometry.is_none() {
-            for _ in 0..2 {
-                repaint_frame(&mut output, &frame, self.color);
-            }
-        } else if paint_picker_transition(
-            &mut output,
-            &mut writes,
-            &mut picker_damage,
+        } else if batch.picker_transition(
             &frame,
-            self.previous_picker.as_ref(),
+            self.previous.picker.as_ref(),
             self.last_picker_cursor,
-            self.color,
         ) {
-        } else if (self.previous_menu.is_none()
+        } else if (self.previous.menu.is_none()
             || picker_changed_menu(
-                self.previous_picker.as_ref(),
+                self.previous.picker.as_ref(),
                 frame.picker_geometry.as_ref(),
             ))
             && let Some(menu) = &frame.menu_geometry
         {
-            paint_menu_mount(&mut output, &frame, menu, self.color);
+            batch.menu_mount(&frame, menu);
         } else if resized
             && let (Some(before), Some(bounds)) =
                 (&self.previous_prompt_frame, &frame.prompt_bounds)
@@ -828,17 +870,13 @@ impl Terminal {
             let cursor = self
                 .prompt_cursor
                 .map(|(x, y)| (x.min(frame.width - 1), y.min(frame.height - 1)));
-            paint_full(&mut output, &clipped, self.color);
-            restore_cursor(&mut output, cursor);
+            batch.full_at(&clipped, cursor);
             if let Some(underlay) = &frame.resize_underlay {
-                paint_full(&mut output, underlay, self.color);
-                restore_cursor(&mut output, cursor);
-                paint_region(&mut output, &frame, bounds, self.color);
-                restore_cursor(&mut output, cursor);
+                batch.full_at(underlay, cursor);
+                batch.region_at(&frame, bounds, cursor);
             }
             for _ in 0..2 {
-                paint_full(&mut output, &frame, self.color);
-                restore_cursor(&mut output, cursor);
+                batch.full_at(&frame, cursor);
             }
         } else if resized
             && let (Some(initial), Some(setup)) = (&frame.resize_underlay, &frame.setup_geometry)
@@ -847,19 +885,11 @@ impl Terminal {
             && let Some(cursor) = resize_cursor
         {
             let had_scrollbar = self
-                .previous_setup
+                .previous
+                .setup
                 .as_ref()
                 .is_some_and(|setup| setup.outer_scrollbar);
-            writes = paint_setup_resize(
-                &mut output,
-                &frame,
-                initial,
-                setup,
-                cursor,
-                had_scrollbar,
-                self.color,
-            );
-            #[cfg(unix)]
+            batch.setup_resize(&frame, initial, setup, cursor, had_scrollbar);
             {
                 let raw_flags = tty_attributes(libc::STDIN_FILENO)?.c_oflag;
                 set_tty_output_flags(self.original_output_flags)?;
@@ -868,13 +898,7 @@ impl Terminal {
         } else if frame.accepted_picker_price
             && let Some(setup) = &frame.setup_geometry
         {
-            paint_picker_price_acceptance(
-                &mut output,
-                &frame,
-                setup,
-                self.prompt_cursor,
-                self.color,
-            );
+            batch.picker_price_acceptance(&frame, setup, self.prompt_cursor);
             self.resumed_setup_cursor = self.prompt_cursor;
         } else if let (Some(previous), Some(after)) =
             (&self.previous_prompt_frame, &frame.setup_geometry)
@@ -885,7 +909,7 @@ impl Terminal {
                 if let Some(input) = &previous.prompt_input {
                     let mut blurred = previous.clone();
                     blurred.erase_prompt_caret();
-                    paint_region(&mut output, &blurred, input, self.color);
+                    batch.region(&blurred, input);
                 }
             }
             let cursor = if file_loaded {
@@ -903,154 +927,137 @@ impl Terminal {
             } else {
                 self.prompt_cursor
             };
-            if !output.is_empty()
-                && let Some((x, y)) = cursor
-            {
-                move_to(&mut output, x, y);
+            if !batch.output.is_empty() {
+                batch.restore_cursor(cursor);
             }
-            paint_full(&mut output, &frame, self.color);
-            restore_cursor(&mut output, cursor);
+            batch.full_at(&frame, cursor);
             if let Some(before) = before.filter(|_| file_loaded) {
-                paint_setup_edit(&mut output, &frame, before, after, self.color, true);
+                batch.setup_edit(&frame, before, after, true);
             }
-            paint_full(&mut output, &frame, self.color);
-            restore_cursor(&mut output, cursor);
+            batch.full_at(&frame, cursor);
         } else if let Some(mount) = &frame.prompt_mount {
             if frame.picker_price
                 && let Some(picker) = &self.previous_picker_frame
                 && let Some(selected) = self
-                    .previous_picker
+                    .previous
+                    .picker
                     .as_ref()
                     .and_then(|geometry| geometry.selected.as_ref())
             {
-                paint_region(&mut output, picker, selected, self.color);
-                restore_cursor(&mut output, picker.cursor);
+                batch.region_at(picker, selected, picker.cursor);
             }
-            output.push_str("\x1b]22;default\x07");
-            paint_full(&mut output, &mount.unfocused, self.color);
+            batch.output.push_str("\x1b]22;default\x07");
+            batch.full(&mount.unfocused);
             let cursor_x = if mount.dashboard { 19 } else { 4 };
             let cursor_x = cursor_x.min(frame.width - 1);
             let cursor_y = 1.min(frame.height - 1);
-            move_to(&mut output, cursor_x, cursor_y);
-            paint_region(&mut output, &mount.unfocused, &mount.first, self.color);
-            move_to(&mut output, cursor_x, cursor_y);
-            paint_region(&mut output, &frame, &mount.input, self.color);
+            batch.move_to(cursor_x, cursor_y);
+            batch.region(&mount.unfocused, &mount.first);
+            batch.move_to(cursor_x, cursor_y);
+            batch.region(&frame, &mount.input);
             for y in mount.button_rows.clone() {
-                output.push_str("\r\n");
+                batch.output.push_str("\r\n");
                 for (index, columns) in mount.buttons.iter().enumerate() {
                     if index > 0 && (y + 1 < mount.button_rows.end || !frame.notices.is_empty()) {
-                        output.push_str("\r\n");
+                        batch.output.push_str("\r\n");
                     }
-                    paint_widgets(&mut output, &frame, y, columns.clone(), self.color);
+                    batch.widgets(&frame, y, columns.clone());
                 }
             }
             for notice in frame.notices.iter().rev() {
-                output.push_str("\r\n");
-                paint_region(&mut output, &frame, notice, self.color);
+                batch.output.push_str("\r\n");
+                batch.region(&frame, notice);
             }
-            restore_cursor(&mut output, frame.cursor);
-            repaint_frame(&mut output, &frame, self.color);
+            batch.restore_cursor(frame.cursor);
+            batch.repaint_frame(&frame);
             if !frame.notices.is_empty() {
-                paint_notices(&mut output, &frame, self.color);
-                restore_cursor(&mut output, frame.cursor);
+                batch.notices(&frame);
+                batch.restore_cursor(frame.cursor);
             }
         } else if let Some(area) = &frame.prompt_refresh {
             for _ in 0..2 {
-                paint_region(&mut output, &frame, area, self.color);
-                restore_cursor(&mut output, self.prompt_cursor);
+                batch.region_at(&frame, area, self.prompt_cursor);
             }
         } else if frame.reused_result
             && let (Some(before), Some(setup)) = (&frame.before_notices, &frame.setup_geometry)
         {
-            paint_reused_result(&mut output, &frame, before, setup, self.color);
+            batch.reused_result(&frame, before, setup);
         } else if let Some(before) = &frame.before_notices
-            && (self.previous_prompt_input.is_some() || self.previous_menu.is_some())
+            && (self.previous.prompt_input.is_some() || self.previous.menu.is_some())
         {
             if frame.cursor.is_none() {
                 frame.cursor = self.last_input_cursor;
             }
-            paint_full(&mut output, before, self.color);
-            restore_cursor(&mut output, frame.cursor);
-            paint_notices(&mut output, &frame, self.color);
-            restore_cursor(&mut output, frame.cursor);
-            repaint_frame(&mut output, &frame, self.color);
-            if self.previous_menu.is_some() {
-                paint_dashboard_resume(&mut output, &frame, self.color);
+            batch.full_at(before, frame.cursor);
+            batch.notices(&frame);
+            batch.restore_cursor(frame.cursor);
+            batch.repaint_frame(&frame);
+            if self.previous.menu.is_some() {
+                batch.dashboard_resume(&frame);
             } else {
-                paint_notices(&mut output, &frame, self.color);
+                batch.notices(&frame);
             }
-            restore_cursor(&mut output, frame.cursor);
+            batch.restore_cursor(frame.cursor);
         } else if let Some(area) = &frame.prompt_input
-            && Some(area) == self.previous_prompt_input.as_ref()
-            && only_region_changed(&frame, &self.previous, area)
+            && Some(area) == self.previous.prompt_input.as_ref()
+            && only_region_changed(&frame, &self.previous.rows, area)
         {
-            paint_region(&mut output, &frame, area, self.color);
+            batch.region(&frame, area);
             let cursor = if prompt_cursor_changed {
                 frame.cursor
             } else {
                 self.prompt_cursor.or(frame.cursor)
             };
             if let Some((x, y)) = cursor {
-                move_to(&mut output, x.min(frame.width - 1), y.min(frame.height - 1));
+                batch.move_to(x.min(frame.width - 1), y.min(frame.height - 1));
             }
         } else if let Some(menu) = &frame.menu_geometry
-            && Some(&menu.list) == self.previous_menu.as_ref()
-            && only_region_changed(&frame, &self.previous, &menu.list)
+            && Some(&menu.list) == self.previous.menu.as_ref()
+            && only_region_changed(&frame, &self.previous.rows, &menu.list)
         {
-            paint_region(&mut output, &frame, &menu.list, self.color);
-            restore_cursor(&mut output, frame.cursor);
-        } else if (self.previous_menu.is_some() && frame.menu_geometry.is_none())
-            || (self.previous_prompt_input.is_some() && frame.prompt_input.is_none())
+            batch.region_at(&frame, &menu.list, frame.cursor);
+        } else if (self.previous.menu.is_some() && frame.menu_geometry.is_none())
+            || (self.previous.prompt_input.is_some() && frame.prompt_input.is_none())
         {
             if frame.cursor.is_none() {
                 frame.cursor = self.last_input_cursor;
             }
-            repaint_frame(&mut output, &frame, self.color);
-            if self.previous_menu.is_some()
+            batch.repaint_frame(&frame);
+            if self.previous.menu.is_some()
                 && frame.background_setup.is_none()
                 && !frame.notices.is_empty()
             {
-                paint_dashboard_resume(&mut output, &frame, self.color);
-                restore_cursor(&mut output, frame.cursor);
+                batch.dashboard_resume(&frame);
+                batch.restore_cursor(frame.cursor);
             }
-            repaint_frame(&mut output, &frame, self.color);
-        } else if paint_picker_update(
-            &mut output,
-            &mut writes,
-            &mut picker_damage,
-            &frame,
-            self.previous_picker.as_ref(),
-            self.color,
-        ) {
+            batch.repaint_frame(&frame);
+        } else if batch.picker_update(&frame, self.previous.picker.as_ref()) {
         } else if validation_update && let Some(setup) = &frame.setup_geometry {
             if !self.caret_drawn
                 && let Some((_, row)) = frame.cursor
             {
-                paint_widgets(
-                    &mut output,
+                batch.widgets(
                     &frame,
                     row,
                     setup.sheet.start + 2..setup.sheet.end.saturating_sub(2),
-                    self.color,
                 );
-                restore_cursor(&mut output, frame.cursor);
+                batch.restore_cursor(frame.cursor);
             }
-            let area = DamageRegion {
-                rows: setup.top..(setup.top + setup.occupied_rows).min(frame.height),
-                columns: setup.sheet_columns(frame.width),
-            };
+            let area = DamageRegion::new(
+                setup.sheet_columns(frame.width),
+                setup.visible_rows(frame.height),
+            );
             for _ in 0..2 {
-                paint_region(&mut output, &frame, &area, self.color);
-                restore_cursor(&mut output, frame.cursor);
+                batch.region_at(&frame, &area, frame.cursor);
             }
-        } else if !self.previous.is_empty()
-            && let (Some(before), Some(after)) = (&self.previous_setup, &frame.setup_geometry)
+        } else if !self.previous.rows.is_empty()
+            && let (Some(before), Some(after)) = (&self.previous.setup, &frame.setup_geometry)
             && changed_draft
         {
-            paint_setup_edit(&mut output, &frame, before, after, self.color, false);
-        } else if !self.previous.is_empty()
+            batch.setup_edit(&frame, before, after, false);
+        } else if !self.previous.rows.is_empty()
             && caret_visible != self.caret_drawn
-            && frame.cursor == self.previous_cursor
+            && frame.cursor == self.previous.cursor
             && let (Some((x, y)), Some(geometry)) = (
                 self.resumed_setup_cursor.or(frame.cursor),
                 &frame.setup_geometry,
@@ -1058,48 +1065,53 @@ impl Terminal {
         {
             let inner = geometry.sheet.start + 2..geometry.sheet.end.saturating_sub(2);
             if let Some((_, caret_y)) = frame.cursor {
-                paint_widgets(&mut output, &frame, caret_y, inner, self.color);
+                batch.widgets(&frame, caret_y, inner);
             }
-            move_to(&mut output, x.min(frame.width - 1), y.min(frame.height - 1));
+            batch.move_to(x.min(frame.width - 1), y.min(frame.height - 1));
         } else if dashboard_redraw {
             if frame.menu_geometry.is_some()
                 || frame.prompt_bounds.is_some()
-                || frame.guide_geometry.is_some()
+                || frame
+                    .reading_geometry
+                    .as_ref()
+                    .is_some_and(|pane| pane.footer == ReadingFooter::Guide)
             {
-                paint_full(&mut output, &frame, self.color);
+                batch.full(&frame);
             } else {
-                paint_dashboard_resume(&mut output, &frame, self.color);
+                batch.dashboard_resume(&frame);
             }
-            restore_cursor(&mut output, frame.cursor);
+            batch.restore_cursor(frame.cursor);
         } else {
             for (row_index, row) in frame.rows.iter().enumerate() {
-                if Some(row) == self.previous.get(row_index) {
+                if Some(row) == self.previous.rows.get(row_index) {
                     continue;
                 }
-                move_to(&mut output, 0, row_index);
-                paint_chunk(&mut output, &frame, row_index, 0..frame.width, self.color);
+                batch.move_to(0, row_index);
+                batch.chunk(&frame, row_index, 0..frame.width);
                 if row_index + 1 < frame.height {
-                    output.push_str("\r\n");
+                    batch.output.push_str("\r\n");
                 }
             }
-            if (!output.is_empty() || frame.cursor != self.previous_cursor)
+            if (!batch.output.is_empty() || frame.cursor != self.previous.cursor)
                 && let Some((x, y)) = frame.cursor
             {
-                move_to(&mut output, x, y);
+                batch.move_to(x, y);
             }
         }
+        let PaintBatch {
+            output,
+            writes,
+            picker_damage,
+            ..
+        } = batch;
         let write_result = (|| -> io::Result<()> {
             if output.is_empty() {
                 return Ok(());
             }
-            #[cfg(unix)]
             let translate_newlines = self.output_crlf && self.raw_output_flags.is_none();
-            #[cfg(not(unix))]
-            let translate_newlines = self.output_crlf;
             let mut start = 0;
             for end in writes.into_iter().chain([output.len()]) {
                 let chunk = &output[start..end];
-                #[cfg(unix)]
                 if picker_damage
                     .as_ref()
                     .is_some_and(|range| *range == (start..end))
@@ -1109,17 +1121,18 @@ impl Terminal {
                     continue;
                 }
                 if translate_newlines {
-                    self.out.write_all(chunk.as_bytes())?;
+                    self.screen.output.write_all(chunk.as_bytes())?;
                 } else {
-                    self.out.write_all(chunk.replace("\r\n", "\n").as_bytes())?;
+                    self.screen
+                        .output
+                        .write_all(chunk.replace("\r\n", "\n").as_bytes())?;
                 }
                 start = end;
             }
-            self.out.flush()
+            self.screen.output.flush()
         })();
         // Layout changes use the driver's original output settings and separate
         // compositor writes. Ordinary row updates already combine the rows.
-        #[cfg(unix)]
         if let Some(flags) = self.raw_output_flags.take() {
             set_tty_output_flags(flags)?;
         }
@@ -1148,14 +1161,15 @@ impl Terminal {
         } else {
             self.previous_picker_frame = None;
         }
-        self.previous = frame.rows;
-        self.previous_cursor = frame.cursor;
-        self.previous_setup = frame.setup_geometry;
-        self.previous_guide = frame.guide_geometry.is_some();
-        self.previous_reading = frame.reading_geometry.is_some();
-        self.previous_menu = frame.menu_geometry.map(|menu| menu.list);
-        self.previous_picker = frame.picker_geometry;
-        self.previous_prompt_input = frame.prompt_input;
+        self.previous = PreviousFrame {
+            rows: frame.rows,
+            cursor: frame.cursor,
+            setup: frame.setup_geometry,
+            reading: frame.reading_geometry.map(|pane| pane.footer),
+            menu: frame.menu_geometry.map(|menu| menu.list),
+            picker: frame.picker_geometry,
+            prompt_input: frame.prompt_input,
+        };
         self.prompt_blink_at = frame.prompt_blink_at;
         self.started = true;
         self.caret_drawn = caret_visible;
@@ -1163,14 +1177,14 @@ impl Terminal {
         Ok(())
     }
 
-    #[cfg(unix)]
     fn write_picker_damage(&mut self, sequence: &str) -> io::Result<()> {
         // Send the multi-region update as a separate LF-delimited write.
         // Let the tty apply the shell's output processing.
         let raw_flags = tty_attributes(libc::STDIN_FILENO)?.c_oflag;
         set_tty_output_flags(self.original_output_flags)?;
         let result = self
-            .out
+            .screen
+            .output
             .write_all(sequence.replace("\r\n", "\n").as_bytes());
         set_tty_output_flags(raw_flags)?;
         result
@@ -1197,338 +1211,668 @@ fn only_region_changed(frame: &Frame, previous: &[Vec<Cell>], area: &DamageRegio
     modified
 }
 
-fn paint_menu_mount(output: &mut String, frame: &Frame, menu: &MenuGeometry, colors: Palette) {
-    let mut initial = frame.clone();
-    if let Some(footer) = &menu.footer {
-        let x = footer.columns.start;
-        let y = footer.rows.start;
-        initial.fill(
-            x,
-            y,
-            footer.columns.len(),
-            1,
-            Style::new(Color::Reset, menu.footer_ink.bg),
-        );
-        initial.segment(x, y);
-        initial.empty_segment(x + footer.columns.len() / 2, y, menu.footer_ink);
+struct PaintBatch {
+    output: String,
+    writes: Vec<usize>,
+    picker_damage: Option<Range<usize>>,
+    colors: Palette,
+}
+
+impl PaintBatch {
+    fn finish_write(&mut self) {
+        self.writes.push(self.output.len());
     }
-    for notice in &frame.notices {
-        initial.dim_region(notice);
-    }
-    output.push_str("\x1b]22;default\x07");
-    paint_full(output, &initial, colors);
-    restore_cursor(output, frame.cursor);
-    for attempt in 0..2 {
-        paint_region(output, frame, &menu.list, colors);
+
+    fn menu_mount(&mut self, frame: &Frame, menu: &MenuGeometry) {
+        let mut initial = frame.clone();
         if let Some(footer) = &menu.footer {
-            output.push_str("\r\n");
-            paint_region(output, frame, footer, colors);
-        }
-        if attempt == 1 {
-            for notice in &frame.notices {
-                output.push_str("\r\n");
-                paint_region(output, frame, notice, colors);
-            }
-        }
-        restore_cursor(output, frame.cursor);
-    }
-    repaint_frame(output, frame, colors);
-    if !frame.notices.is_empty() {
-        for (index, notice) in frame.notices.iter().enumerate() {
-            if index > 0 {
-                output.push_str("\r\n");
-            }
-            paint_region(output, frame, notice, colors);
-        }
-        restore_cursor(output, frame.cursor);
-        if !frame.dashboard {
-            repaint_frame(output, frame, colors);
-        }
-    }
-}
-
-fn paint_notices(output: &mut String, frame: &Frame, colors: Palette) {
-    for (index, notice) in frame.notices.iter().rev().enumerate() {
-        if index > 0 {
-            output.push_str("\r\n");
-        }
-        paint_region(output, frame, notice, colors);
-    }
-}
-
-fn paint_dashboard_resume(output: &mut String, frame: &Frame, colors: Palette) {
-    let start = usize::from(frame.height >= 8);
-    let end = frame.height.saturating_sub(1);
-    for row in start..end {
-        move_to(output, 0, row);
-        if let Some(notice) = frame
-            .notices
-            .iter()
-            .find(|notice| notice.rows.contains(&row))
-        {
-            let columns = &notice.columns;
-            paint_chunk(output, frame, row, 0..columns.start, colors);
-            move_to(output, columns.start, row);
-            paint_chunk(output, frame, row, columns.clone(), colors);
-            move_to(output, columns.end, row);
-            paint_chunk(output, frame, row, columns.end..frame.width, colors);
-        } else {
-            paint_chunk(output, frame, row, 0..frame.width, colors);
-        }
-        if row + 1 < end {
-            output.push_str("\r\n");
-        }
-    }
-}
-
-fn paint_dashboard_mount(output: &mut String, frame: &Frame, colors: Palette) {
-    output.push_str("\x1b]22;default\x07");
-    let header = usize::from(frame.height >= 8);
-    if header > 0 {
-        paint_widgets(output, frame, 0, 8.min(frame.width)..frame.width, colors);
-        output.push_str("\r\n");
-    }
-    for row in header..frame.height {
-        move_to(output, 0, row);
-        paint_chunk(output, frame, row, 0..frame.width, colors);
-        if row + 1 < frame.height {
-            output.push_str("\r\n");
-        }
-    }
-    restore_cursor(output, frame.cursor);
-    for _ in 0..2 {
-        repaint_frame(output, frame, colors);
-    }
-}
-
-fn paint_reused_result(
-    output: &mut String,
-    frame: &Frame,
-    before: &Frame,
-    setup: &SetupGeometry,
-    colors: Palette,
-) {
-    paint_full(output, before, colors);
-    restore_cursor(output, frame.cursor);
-    let editor = DamageRegion {
-        rows: setup.editor.clone(),
-        columns: setup.sheet.clone(),
-    };
-    paint_region(output, frame, &editor, colors);
-    for row in [setup.count]
-        .into_iter()
-        .chain(setup.readiness.clone())
-        .filter(|&row| row < frame.height)
-    {
-        output.push_str("\r\n");
-        paint_widgets(output, frame, row, setup.sheet.clone(), colors);
-    }
-    if !frame.notices.is_empty() {
-        output.push_str("\r\n");
-        paint_notices(output, frame, colors);
-    }
-    restore_cursor(output, frame.cursor);
-    repaint_frame(output, frame, colors);
-    if !frame.notices.is_empty() {
-        paint_notices(output, frame, colors);
-        restore_cursor(output, frame.cursor);
-    }
-}
-
-fn paint_setup_resize(
-    output: &mut String,
-    frame: &Frame,
-    initial: &Frame,
-    setup: &SetupGeometry,
-    cursor: (usize, usize),
-    had_scrollbar: bool,
-    colors: Palette,
-) -> Vec<usize> {
-    let x = cursor.0.min(frame.width - 1);
-    let y = cursor.1.min(frame.height - 1);
-    let position = |output: &mut String| move_to(output, x, y);
-    let mut writes = Vec::with_capacity(5);
-    let mut initial = initial.clone();
-    hide_setup_caret(&mut initial, setup.caret_underlay, setup.caret_at_line_end);
-    let mut with_header = frame.clone();
-    let content = frame.height - setup.top;
-    with_header.rows[setup.top..].clone_from_slice(&initial.rows[..content]);
-    with_header.empty_segments[setup.top..].clone_from_slice(&initial.empty_segments[..content]);
-    if let Some(old) = &initial.setup_geometry
-        && let Some(start_border) = frame.rows.get(setup.readiness.end)
-        && let Some(row) = with_header.rows.get_mut(old.readiness.end + setup.top)
-    {
-        row.clone_from(start_border);
-    }
-    if had_scrollbar
-        && !initial
-            .setup_geometry
-            .as_ref()
-            .is_some_and(|setup| setup.outer_scrollbar)
-    {
-        let track = Style::new(LIGHT, rgb(0, 0, 0));
-        initial.fill(frame.width - 1, 0, 1, frame.height, track);
-    }
-    paint_full(output, &initial, colors);
-    position(output);
-    writes.push(output.len());
-    paint_full(output, &with_header, colors);
-    position(output);
-    writes.push(output.len());
-    let mut resized = frame.clone();
-    hide_setup_caret(&mut resized, setup.caret_underlay, setup.caret_at_line_end);
-    paint_region(
-        output,
-        &resized,
-        &DamageRegion {
-            rows: setup.top..(setup.top + setup.occupied_rows).min(frame.height),
-            columns: setup.sheet_columns(frame.width),
-        },
-        colors,
-    );
-    position(output);
-    writes.push(output.len());
-    paint_full(output, &resized, colors);
-    position(output);
-    writes.push(output.len());
-    paint_region(
-        output,
-        frame,
-        &DamageRegion {
-            rows: 0..frame.height,
-            columns: 0..frame.width,
-        },
-        colors,
-    );
-    position(output);
-    writes.push(output.len());
-    paint_full(output, frame, colors);
-    position(output);
-    writes
-}
-
-fn restore_cursor(output: &mut String, cursor: Option<(usize, usize)>) {
-    if let Some((x, y)) = cursor {
-        move_to(output, x, y);
-    }
-}
-
-fn paint_picker_transition(
-    output: &mut String,
-    writes: &mut Vec<usize>,
-    damage_write: &mut Option<Range<usize>>,
-    frame: &Frame,
-    before: Option<&super::picker::Paint>,
-    setup_cursor: Option<(usize, usize)>,
-    colors: Palette,
-) -> bool {
-    let Some(after) = &frame.picker_geometry else {
-        return false;
-    };
-    if let Some(mount) = &after.mount {
-        if let Some(pressed) = &frame.picker_setup_press {
-            paint_full(output, pressed, colors);
-            restore_cursor(output, setup_cursor.or(frame.background_cursor));
-            writes.push(output.len());
-        }
-        output.push_str("\x1b]22;default\x07");
-        writes.push(output.len());
-        for stage in [&mount.unfetched, &mount.loading] {
-            paint_full(output, stage, colors);
-            // Focus the input before computing its final screen region.
-            move_to(
-                output,
-                4.min(frame.width.saturating_sub(1)),
-                1.min(frame.height.saturating_sub(1)),
+            let x = footer.columns.start;
+            let y = footer.rows.start;
+            initial.fill(
+                x,
+                y,
+                footer.columns.len(),
+                1,
+                Style::new(Color::Reset, menu.footer_ink.bg),
             );
-            writes.push(output.len());
+            initial.segment(x, y);
+            initial.empty_segment(x + footer.columns.len() / 2, y, menu.footer_ink);
         }
-        if !after.loading {
-            *damage_write = Some(paint_picker_catalog(output, writes, frame, after, colors));
+        for notice in &frame.notices {
+            initial.dim_region(notice);
         }
-        return true;
-    }
-    let Some(before) = before else {
-        return false;
-    };
-    if before.input != after.input || after.menu.is_some() {
-        return false;
-    }
-    if before.provider != after.provider && before.menu.is_some() && after.loading {
-        repaint_frame(output, frame, colors);
-        true
-    } else if before.provider == after.provider && before.loading && !after.loading {
-        *damage_write = Some(paint_picker_catalog(output, writes, frame, after, colors));
-        true
-    } else {
-        false
-    }
-}
-
-fn paint_picker_catalog(
-    output: &mut String,
-    writes: &mut Vec<usize>,
-    frame: &Frame,
-    picker: &super::picker::Paint,
-    colors: Palette,
-) -> Range<usize> {
-    let start = output.len();
-    let regions = [
-        picker.first_catalog.then_some(&picker.title),
-        Some(&picker.providers),
-        Some(&picker.status),
-        picker.first_catalog.then_some(&picker.input),
-        Some(&picker.table),
-        Some(&picker.shortcuts),
-    ];
-    let mut first = true;
-    for y in 0..frame.height {
-        for region in regions.iter().flatten() {
-            if region.rows.contains(&y) && !region.columns.is_empty() {
-                if !std::mem::replace(&mut first, false) {
-                    output.push_str("\r\n");
+        self.output.push_str("\x1b]22;default\x07");
+        self.full_at(&initial, frame.cursor);
+        for attempt in 0..2 {
+            self.region(frame, &menu.list);
+            if let Some(footer) = &menu.footer {
+                self.output.push_str("\r\n");
+                self.region(frame, footer);
+            }
+            if attempt == 1 {
+                for notice in &frame.notices {
+                    self.output.push_str("\r\n");
+                    self.region(frame, notice);
                 }
-                paint_widgets(output, frame, y, region.columns.clone(), colors);
+            }
+            self.restore_cursor(frame.cursor);
+        }
+        self.repaint_frame(frame);
+        if !frame.notices.is_empty() {
+            self.regions(frame, &frame.notices);
+            self.restore_cursor(frame.cursor);
+            if !frame.dashboard {
+                self.repaint_frame(frame);
             }
         }
     }
-    restore_cursor(output, frame.cursor);
-    let damage = start..output.len();
-    writes.push(damage.end);
-    repaint_frame(output, frame, colors);
-    if picker.pointer_mount && picker.first_catalog {
-        writes.push(output.len());
-        repaint_frame(output, frame, colors);
-    }
-    damage
-}
 
-fn paint_picker_price_acceptance(
-    output: &mut String,
-    frame: &Frame,
-    setup: &SetupGeometry,
-    cursor: Option<(usize, usize)>,
-    colors: Palette,
-) {
-    let position = |output: &mut String| {
-        restore_cursor(output, cursor.or(frame.cursor));
-    };
-    paint_full(output, frame, colors);
-    position(output);
-    let mut regions = setup
-        .price_refresh
-        .iter()
-        .filter(|area| !area.rows.is_empty());
-    if let Some(area) = regions.next() {
-        paint_region(output, frame, area, colors);
-        for area in regions {
-            output.push_str("\r\n");
-            paint_region(output, frame, area, colors);
-        }
-        position(output);
+    fn notices(&mut self, frame: &Frame) {
+        self.regions(frame, frame.notices.iter().rev());
     }
-    paint_full(output, frame, colors);
-    position(output);
+
+    fn regions<'a>(&mut self, frame: &Frame, regions: impl IntoIterator<Item = &'a DamageRegion>) {
+        for (index, region) in regions.into_iter().enumerate() {
+            if index > 0 {
+                self.output.push_str("\r\n");
+            }
+            self.region(frame, region);
+        }
+    }
+
+    fn dashboard_resume(&mut self, frame: &Frame) {
+        let start = usize::from(frame.height >= 8);
+        let end = frame.height.saturating_sub(1);
+        for row in start..end {
+            self.move_to(0, row);
+            if let Some(notice) = frame
+                .notices
+                .iter()
+                .find(|notice| notice.rows.contains(&row))
+            {
+                let columns = &notice.columns;
+                self.chunk(frame, row, 0..columns.start);
+                self.move_to(columns.start, row);
+                self.chunk(frame, row, columns.clone());
+                self.move_to(columns.end, row);
+                self.chunk(frame, row, columns.end..frame.width);
+            } else {
+                self.chunk(frame, row, 0..frame.width);
+            }
+            if row + 1 < end {
+                self.output.push_str("\r\n");
+            }
+        }
+    }
+
+    fn dashboard_mount(&mut self, frame: &Frame) {
+        self.output.push_str("\x1b]22;default\x07");
+        let header = usize::from(frame.height >= 8);
+        if header > 0 {
+            self.widgets(frame, 0, 8.min(frame.width)..frame.width);
+            self.output.push_str("\r\n");
+        }
+        self.raw_rows(frame, header..frame.height, 0..frame.width);
+        self.restore_cursor(frame.cursor);
+        for _ in 0..2 {
+            self.repaint_frame(frame);
+        }
+    }
+
+    fn reused_result(&mut self, frame: &Frame, before: &Frame, setup: &SetupGeometry) {
+        self.full_at(before, frame.cursor);
+        let editor = DamageRegion::new(setup.sheet.clone(), setup.editor.clone());
+        self.region(frame, &editor);
+        for row in setup.status_rows(frame.height) {
+            self.output.push_str("\r\n");
+            self.widgets(frame, row, setup.sheet.clone());
+        }
+        if !frame.notices.is_empty() {
+            self.output.push_str("\r\n");
+            self.notices(frame);
+        }
+        self.restore_cursor(frame.cursor);
+        self.repaint_frame(frame);
+        if !frame.notices.is_empty() {
+            self.notices(frame);
+            self.restore_cursor(frame.cursor);
+        }
+    }
+
+    fn setup_resize(
+        &mut self,
+        frame: &Frame,
+        initial: &Frame,
+        setup: &SetupGeometry,
+        cursor: (usize, usize),
+        had_scrollbar: bool,
+    ) {
+        let x = cursor.0.min(frame.width - 1);
+        let y = cursor.1.min(frame.height - 1);
+        let mut initial = initial.clone();
+        hide_setup_caret(&mut initial, setup.caret_underlay, setup.caret_at_line_end);
+        let mut with_header = frame.clone();
+        let content = frame.height - setup.top;
+        with_header.rows[setup.top..].clone_from_slice(&initial.rows[..content]);
+        with_header.empty_segments[setup.top..]
+            .clone_from_slice(&initial.empty_segments[..content]);
+        if let Some(old) = &initial.setup_geometry
+            && let Some(start_border) = frame.rows.get(setup.readiness.end)
+            && let Some(row) = with_header.rows.get_mut(old.readiness.end + setup.top)
+        {
+            row.clone_from(start_border);
+        }
+        if had_scrollbar
+            && !initial
+                .setup_geometry
+                .as_ref()
+                .is_some_and(|setup| setup.outer_scrollbar)
+        {
+            let track = Style::new(LIGHT, rgb(0, 0, 0));
+            initial.fill(frame.width - 1, 0, 1, frame.height, track);
+        }
+        for stage in [&initial, &with_header] {
+            self.full(stage);
+            self.move_to(x, y);
+            self.finish_write();
+        }
+        let mut resized = frame.clone();
+        hide_setup_caret(&mut resized, setup.caret_underlay, setup.caret_at_line_end);
+        self.region(
+            &resized,
+            &DamageRegion::new(
+                setup.sheet_columns(frame.width),
+                setup.visible_rows(frame.height),
+            ),
+        );
+        self.move_to(x, y);
+        self.finish_write();
+        self.full(&resized);
+        self.move_to(x, y);
+        self.finish_write();
+        self.region(frame, &DamageRegion::new(0..frame.width, 0..frame.height));
+        self.move_to(x, y);
+        self.finish_write();
+        self.full(frame);
+        self.move_to(x, y);
+    }
+
+    fn restore_cursor(&mut self, cursor: Option<(usize, usize)>) {
+        if let Some((x, y)) = cursor {
+            self.move_to(x, y);
+        }
+    }
+
+    fn picker_transition(
+        &mut self,
+        frame: &Frame,
+        before: Option<&super::picker::Paint>,
+        setup_cursor: Option<(usize, usize)>,
+    ) -> bool {
+        let Some(after) = &frame.picker_geometry else {
+            return false;
+        };
+        if let Some(mount) = &after.mount {
+            if let Some(pressed) = &frame.picker_setup_press {
+                self.full_at(pressed, setup_cursor.or(frame.background_cursor));
+                self.finish_write();
+            }
+            self.output.push_str("\x1b]22;default\x07");
+            self.finish_write();
+            for stage in [&mount.unfetched, &mount.loading] {
+                self.full(stage);
+                // Focus the input before computing its final screen region.
+                self.move_to(
+                    4.min(frame.width.saturating_sub(1)),
+                    1.min(frame.height.saturating_sub(1)),
+                );
+                self.finish_write();
+            }
+            if !after.loading {
+                self.picker_catalog(frame, after);
+            }
+            return true;
+        }
+        let Some(before) = before else {
+            return false;
+        };
+        if before.input != after.input || after.menu.is_some() {
+            return false;
+        }
+        if before.provider != after.provider && before.menu.is_some() && after.loading {
+            self.repaint_frame(frame);
+            true
+        } else if before.provider == after.provider && before.loading && !after.loading {
+            self.picker_catalog(frame, after);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn picker_catalog(&mut self, frame: &Frame, picker: &super::picker::Paint) {
+        let start = self.output.len();
+        let regions = [
+            picker.first_catalog.then_some(&picker.title),
+            Some(&picker.providers),
+            Some(&picker.status),
+            picker.first_catalog.then_some(&picker.input),
+            Some(&picker.table),
+            Some(&picker.shortcuts),
+        ];
+        let mut first = true;
+        for y in 0..frame.height {
+            for region in regions.iter().flatten() {
+                if region.rows.contains(&y) && !region.columns.is_empty() {
+                    if !std::mem::replace(&mut first, false) {
+                        self.output.push_str("\r\n");
+                    }
+                    self.widgets(frame, y, region.columns.clone());
+                }
+            }
+        }
+        self.restore_cursor(frame.cursor);
+        self.picker_damage = Some(start..self.output.len());
+        self.finish_write();
+        self.repaint_frame(frame);
+        if picker.pointer_mount && picker.first_catalog {
+            self.finish_write();
+            self.repaint_frame(frame);
+        }
+    }
+
+    fn picker_price_acceptance(
+        &mut self,
+        frame: &Frame,
+        setup: &SetupGeometry,
+        cursor: Option<(usize, usize)>,
+    ) {
+        self.full_at(frame, cursor.or(frame.cursor));
+        let mut regions = setup
+            .price_refresh
+            .iter()
+            .filter(|area| !area.rows.is_empty())
+            .peekable();
+        if regions.peek().is_some() {
+            self.regions(frame, regions);
+            self.restore_cursor(cursor.or(frame.cursor));
+        }
+        self.full_at(frame, cursor.or(frame.cursor));
+    }
+
+    fn picker_update(&mut self, frame: &Frame, before: Option<&super::picker::Paint>) -> bool {
+        let (Some(before), Some(after)) = (before, frame.picker_geometry.as_ref()) else {
+            return false;
+        };
+        if before.input != after.input
+            || before.provider != after.provider
+            || before.menu.is_some()
+            || after.menu.is_some()
+            || before.loading != after.loading
+        {
+            return false;
+        }
+        if before.filter != after.filter {
+            self.region_at(frame, &after.input, frame.cursor);
+            let start = self.output.len();
+            self.finish_write();
+            self.regions(
+                frame,
+                [&after.status, &after.table, &after.shortcuts]
+                    .into_iter()
+                    .filter(|area| !area.rows.is_empty()),
+            );
+            self.restore_cursor(frame.cursor);
+            self.picker_damage = Some(start..self.output.len());
+            true
+        } else if before.results_focus != after.results_focus {
+            self.repaint_frame(frame);
+            let area = DamageRegion::new(
+                after.input.columns.clone(),
+                after.input.rows.start..after.table.rows.end,
+            );
+            self.region_at(frame, &area, frame.cursor);
+            true
+        } else if before.cursor_visible != after.cursor_visible && after.blink_at.is_some() {
+            self.region_at(frame, &after.input, frame.cursor);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn modal_mount(&mut self, frame: &Frame, geometry: &ReadingGeometry) {
+        self.output.push_str("\x1b]22;default\x07");
+        if let ReadingFooter::Close(ink) = geometry.footer {
+            let mut initial = frame.clone();
+            let footer = &geometry.footer_region;
+            initial.fill(
+                footer.columns.start,
+                footer.rows.start,
+                footer.columns.len(),
+                1,
+                Style::new(Color::Reset, ink.bg),
+            );
+            initial.empty_segment(footer.columns.start, footer.rows.start, ink);
+            self.full_at(&initial, frame.cursor);
+        } else {
+            self.full_at(frame, frame.cursor);
+        }
+        self.region_at(frame, &geometry.box_region, frame.cursor);
+        if !geometry.content_region.rows.is_empty() {
+            self.region(frame, &geometry.content_region);
+            self.output.push_str("\r\n");
+        }
+        self.region_at(frame, &geometry.footer_region, frame.cursor);
+        self.repaint_frame(frame);
+    }
+
+    fn region(&mut self, frame: &Frame, region: &DamageRegion) {
+        self.widget_rows(
+            frame,
+            region.rows.start..region.rows.end.min(frame.height),
+            region.columns.clone(),
+        );
+    }
+
+    fn widget_rows(
+        &mut self,
+        frame: &Frame,
+        rows: impl IntoIterator<Item = usize>,
+        columns: Range<usize>,
+    ) {
+        for (index, row) in rows.into_iter().enumerate() {
+            if index > 0 {
+                self.output.push_str("\r\n");
+            }
+            self.widgets(frame, row, columns.clone());
+        }
+    }
+
+    fn move_to(&mut self, x: usize, y: usize) {
+        let _ = write!(self.output, "\x1b[{};{}H", y + 1, x + 1);
+    }
+
+    fn chunk(&mut self, frame: &Frame, row: usize, range: Range<usize>) {
+        let mut style = None;
+        let mut run = String::new();
+        for (offset, cell) in frame.rows[row][range.clone()].iter().enumerate() {
+            if cell.wide {
+                continue;
+            }
+            let column = range.start + offset;
+            if style != Some(cell.style) || cell.split {
+                if let Some(style) = style {
+                    self.styled_text(&run, style);
+                    run.clear();
+                }
+                for &(_, style) in frame.empty_segments[row]
+                    .iter()
+                    .filter(|(x, _)| *x == column)
+                {
+                    self.styled_text("", style);
+                }
+                style = Some(cell.style);
+            }
+            run.push_str(&cell.text);
+        }
+        if let Some(style) = style {
+            self.styled_text(&run, style);
+        }
+    }
+
+    fn full_at(&mut self, frame: &Frame, cursor: Option<(usize, usize)>) {
+        self.full(frame);
+        self.restore_cursor(cursor);
+    }
+
+    fn region_at(&mut self, frame: &Frame, region: &DamageRegion, cursor: Option<(usize, usize)>) {
+        self.region(frame, region);
+        self.restore_cursor(cursor);
+    }
+
+    fn repaint_frame(&mut self, frame: &Frame) {
+        self.full_at(frame, frame.cursor);
+    }
+
+    fn full(&mut self, frame: &Frame) {
+        self.raw_rows(frame, 0..frame.height, 0..frame.width);
+    }
+
+    fn raw_rows(&mut self, frame: &Frame, rows: Range<usize>, columns: Range<usize>) {
+        for (index, row) in rows.enumerate() {
+            if index > 0 {
+                self.output.push_str("\r\n");
+            }
+            self.move_to(columns.start, row);
+            self.chunk(frame, row, columns.clone());
+        }
+    }
+
+    fn widgets(&mut self, frame: &Frame, y: usize, dirty: Range<usize>) {
+        let mut start = 0;
+        for end in frame.widget_boundaries[y]
+            .iter()
+            .copied()
+            .chain([frame.width])
+        {
+            if start <= dirty.end && end > dirty.start {
+                self.move_to(start, y);
+                self.chunk(frame, y, start..end.min(dirty.end));
+            }
+            start = end;
+        }
+    }
+
+    // The setup sheet mounts before the editor acquires focus. With the Header
+    // docked, those initial updates affect widget regions, then the focused sheet
+    // expands its dirty area to the entire scroll view. Two layout invalidations
+    // complete the mount and make the Header icon and editor visible together.
+    fn setup_mount(&mut self, frame: &Frame, geometry: &SetupGeometry) {
+        let mut mounting = frame.clone();
+        let (active, inactive) = geometry.editor_border;
+        for y in geometry.editor.clone().filter(|y| *y < mounting.height) {
+            for cell in &mut mounting.rows[y][geometry.sheet.clone()] {
+                if cell.style.fg == active {
+                    cell.style.fg = inactive;
+                }
+            }
+        }
+        hide_setup_caret(
+            &mut mounting,
+            geometry.caret_underlay,
+            geometry.caret_at_line_end,
+        );
+        if geometry.top > 0 {
+            self.unfocused_setup(&mounting, geometry);
+            self.move_to(4, 1);
+            self.finish_write();
+            self.widget_rows(frame, geometry.top..frame.height, 0..frame.width);
+        } else {
+            self.full(&mounting);
+            self.move_to(4, 1);
+            self.finish_write();
+            self.full(frame);
+        }
+        self.restore_cursor(frame.cursor);
+        self.finish_write();
+        for _ in 0..2 {
+            self.repaint_frame(frame);
+            self.finish_write();
+        }
+    }
+
+    // Paint the provisional layout before the driver measures and refreshes
+    // the viewport.
+    fn provisional_setup_mount(
+        &mut self,
+        frame: &Frame,
+        mount: &SetupMount,
+        geometry: &SetupGeometry,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            // Refresh at fallback dimensions while Linux queues its measured terminal size.
+            let fallback = &mount.fallback;
+            for y in 0..fallback.height {
+                let start = if y == 0 { 8 } else { 0 };
+                self.widgets(fallback, y, start..fallback.width);
+                if y + 1 < fallback.height {
+                    self.output.push_str("\r\n");
+                }
+            }
+            self.restore_cursor(fallback.cursor);
+            self.finish_write();
+            self.repaint_frame(fallback);
+            self.finish_write();
+        }
+        let initial = &mount.initial;
+        let cursor = (
+            3.min(frame.width.saturating_sub(1)),
+            3.min(frame.height.saturating_sub(1)),
+        );
+        let finish_update = |batch: &mut Self| {
+            batch.move_to(cursor.0, cursor.1);
+            batch.finish_write();
+        };
+        let initial_geometry = initial.setup_geometry.as_ref().unwrap();
+        let resized_editor = initial_geometry.editor.len() != geometry.editor.len();
+        let scroll_damage =
+            geometry.outer_scrollbar && initial_geometry.outer_scrollbar && resized_editor;
+        let column = frame.width.saturating_sub(1);
+        if scroll_damage || mount.without_header.is_some() && initial_geometry.outer_scrollbar {
+            let mut before_scroll = initial.clone();
+            for y in initial_geometry.top..frame.height {
+                before_scroll.rows[y][column] = Cell::blank(Style::on_canvas(Color::Reset));
+                if initial_geometry.sheet.end + 1 == column {
+                    before_scroll.segment(column, y);
+                }
+            }
+            self.full(&before_scroll);
+        } else {
+            self.full(initial);
+        }
+        finish_update(self);
+        if let Some(without_header) = &mount.without_header {
+            self.full(without_header);
+            finish_update(self);
+            for _ in 0..4 {
+                self.full(frame);
+                finish_update(self);
+            }
+            return;
+        }
+        if scroll_damage {
+            self.raw_rows(initial, geometry.top..frame.height, column..frame.width);
+            finish_update(self);
+        }
+        // Start with 80 columns in dumb terminals. If the driver confirms that
+        // width, the header title's geometry is already correct.
+        let refresh_top = if frame.width == 80 { geometry.top } else { 0 };
+        self.widget_rows(frame, refresh_top..frame.height, 0..frame.width);
+        finish_update(self);
+        self.full(frame);
+        finish_update(self);
+        if resized_editor {
+            self.widget_rows(
+                frame,
+                geometry.visible_rows(frame.height),
+                geometry.paint_columns(frame.width),
+            );
+            finish_update(self);
+        }
+        self.full(frame);
+        finish_update(self);
+    }
+
+    fn unfocused_setup(&mut self, frame: &Frame, geometry: &SetupGeometry) {
+        if let Some((last_row, _)) = geometry.relabeled_regions.last() {
+            for (y, region) in &geometry.relabeled_regions {
+                self.widgets(frame, *y, region.clone());
+                if y != last_row {
+                    self.output.push_str("\r\n");
+                }
+            }
+            return;
+        }
+        let dirty_bottom = (geometry.top
+            + geometry.occupied_rows.max(geometry.default_editor_rows))
+        .min(frame.height);
+        for y in 0..dirty_bottom {
+            let dirty = if y == 0 {
+                8.min(frame.width)..frame.width
+            } else {
+                geometry.paint_columns(frame.width)
+            };
+            self.widgets(frame, y, dirty);
+            if y + 1 < dirty_bottom {
+                self.output.push_str("\r\n");
+            }
+        }
+    }
+
+    fn setup_edit(
+        &mut self,
+        frame: &Frame,
+        before: &SetupGeometry,
+        after: &SetupGeometry,
+        coalesced: bool,
+    ) {
+        let editor_end = after.editor.end.min(frame.height);
+        self.widget_rows(frame, after.editor.start..editor_end, after.sheet.clone());
+        if !coalesced || before.occupied_rows != after.occupied_rows {
+            self.restore_cursor(frame.cursor);
+        } else if after.count < frame.height {
+            self.output.push_str("\r\n");
+        }
+
+        // A draft change refreshes the editor first, then the screen handles the
+        // TextArea.Changed message. A taller readiness label reflows the sheet.
+        if before.occupied_rows != after.occupied_rows {
+            for _ in 0..2 {
+                if after.top == 0 {
+                    self.full(frame);
+                } else {
+                    self.widget_rows(frame, after.top..frame.height, 0..frame.width);
+                }
+                self.restore_cursor(frame.cursor);
+            }
+        } else {
+            let mut updates = after.status_rows(frame.height).peekable();
+            if updates.peek().is_some() {
+                self.widget_rows(frame, updates, after.sheet.clone());
+                self.restore_cursor(frame.cursor);
+            }
+        }
+    }
+
+    fn styled_text(&mut self, text: &str, style: Style) {
+        let mut parameters = Vec::new();
+        for (enabled, code) in [
+            (style.bold, "1"),
+            (style.italic, "3"),
+            (style.underline, "4"),
+            (style.reverse, "7"),
+            (style.strike, "9"),
+        ] {
+            if enabled {
+                parameters.push(code.to_owned());
+            }
+        }
+        parameters.extend(
+            [
+                color_parameter(style.fg, true, self.colors),
+                color_parameter(style.bg, false, self.colors),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        if parameters.is_empty() {
+            self.output.push_str(text);
+        } else {
+            let _ = write!(self.output, "\x1b[{}m{text}\x1b[0m", parameters.join(";"));
+        }
+    }
 }
 
 fn picker_changed_menu(
@@ -1537,345 +1881,6 @@ fn picker_changed_menu(
 ) -> bool {
     matches!((before, after), (Some(before), Some(after)) if after.menu.is_some()
         && before.menu != after.menu)
-}
-
-fn paint_picker_update(
-    output: &mut String,
-    writes: &mut Vec<usize>,
-    damage_write: &mut Option<Range<usize>>,
-    frame: &Frame,
-    before: Option<&super::picker::Paint>,
-    colors: Palette,
-) -> bool {
-    let (Some(before), Some(after)) = (before, frame.picker_geometry.as_ref()) else {
-        return false;
-    };
-    if before.input != after.input
-        || before.provider != after.provider
-        || before.menu.is_some()
-        || after.menu.is_some()
-        || before.loading != after.loading
-    {
-        return false;
-    }
-    if before.filter != after.filter {
-        paint_region(output, frame, &after.input, colors);
-        restore_cursor(output, frame.cursor);
-        let start = output.len();
-        writes.push(start);
-        for (index, region) in [&after.status, &after.table, &after.shortcuts]
-            .into_iter()
-            .filter(|area| !area.rows.is_empty())
-            .enumerate()
-        {
-            if index > 0 {
-                output.push_str("\r\n");
-            }
-            paint_region(output, frame, region, colors);
-        }
-        restore_cursor(output, frame.cursor);
-        *damage_write = Some(start..output.len());
-        true
-    } else if before.results_focus != after.results_focus {
-        repaint_frame(output, frame, colors);
-        let area = DamageRegion {
-            rows: after.input.rows.start..after.table.rows.end,
-            columns: after.input.columns.clone(),
-        };
-        paint_region(output, frame, &area, colors);
-        restore_cursor(output, frame.cursor);
-        true
-    } else if before.cursor_visible != after.cursor_visible && after.blink_at.is_some() {
-        paint_region(output, frame, &after.input, colors);
-        restore_cursor(output, frame.cursor);
-        true
-    } else {
-        false
-    }
-}
-
-fn paint_modal_mount(
-    output: &mut String,
-    frame: &Frame,
-    initial: &Frame,
-    geometry: &GuideGeometry,
-    colors: Palette,
-) {
-    output.push_str("\x1b]22;default\x07");
-    paint_full(output, initial, colors);
-    restore_cursor(output, frame.cursor);
-    paint_region(output, frame, &geometry.box_region, colors);
-    restore_cursor(output, frame.cursor);
-    if !geometry.content_region.rows.is_empty() {
-        paint_region(output, frame, &geometry.content_region, colors);
-        output.push_str("\r\n");
-    }
-    paint_region(output, frame, &geometry.footer_region, colors);
-    restore_cursor(output, frame.cursor);
-    repaint_frame(output, frame, colors);
-}
-
-fn paint_region(output: &mut String, frame: &Frame, region: &DamageRegion, colors: Palette) {
-    let end = region.rows.end.min(frame.height);
-    for y in region.rows.start..end {
-        paint_widgets(output, frame, y, region.columns.clone(), colors);
-        if y + 1 < end {
-            output.push_str("\r\n");
-        }
-    }
-}
-
-fn move_to(output: &mut String, x: usize, y: usize) {
-    let _ = write!(output, "\x1b[{};{}H", y + 1, x + 1);
-}
-
-fn paint_chunk(
-    output: &mut String,
-    frame: &Frame,
-    row: usize,
-    range: Range<usize>,
-    colors: Palette,
-) {
-    let mut style = None;
-    let mut run = String::new();
-    for (offset, cell) in frame.rows[row][range.clone()].iter().enumerate() {
-        if cell.wide {
-            continue;
-        }
-        let column = range.start + offset;
-        if style != Some(cell.style) || cell.split {
-            if let Some(style) = style {
-                paint(output, &run, style, colors);
-                run.clear();
-            }
-            for &(_, style) in frame.empty_segments[row]
-                .iter()
-                .filter(|(x, _)| *x == column)
-            {
-                paint(output, "", style, colors);
-            }
-            style = Some(cell.style);
-        }
-        run.push_str(&cell.text);
-    }
-    if let Some(style) = style {
-        paint(output, &run, style, colors);
-    }
-}
-
-fn repaint_frame(output: &mut String, frame: &Frame, colors: Palette) {
-    paint_full(output, frame, colors);
-    restore_cursor(output, frame.cursor);
-}
-
-fn paint_full(output: &mut String, frame: &Frame, colors: Palette) {
-    for y in 0..frame.height {
-        move_to(output, 0, y);
-        paint_chunk(output, frame, y, 0..frame.width, colors);
-        if y + 1 < frame.height {
-            output.push_str("\r\n");
-        }
-    }
-}
-
-fn paint_widgets(
-    output: &mut String,
-    frame: &Frame,
-    y: usize,
-    dirty: Range<usize>,
-    colors: Palette,
-) {
-    let mut start = 0;
-    for end in frame.widget_boundaries[y]
-        .iter()
-        .copied()
-        .chain([frame.width])
-    {
-        if start <= dirty.end && end > dirty.start {
-            move_to(output, start, y);
-            paint_chunk(output, frame, y, start..end.min(dirty.end), colors);
-        }
-        start = end;
-    }
-}
-
-// The setup sheet mounts before the editor acquires focus. With the Header
-// docked, those initial updates affect widget regions, then the focused sheet
-// expands its dirty area to the entire scroll view. Two layout invalidations
-// complete the mount and make the Header icon and editor visible together.
-fn paint_setup_mount(
-    output: &mut String,
-    writes: &mut Vec<usize>,
-    frame: &Frame,
-    geometry: &SetupGeometry,
-    colors: Palette,
-) {
-    let mut mounting = frame.clone();
-    let (active, inactive) = geometry.editor_border;
-    for y in geometry.editor.clone().filter(|y| *y < mounting.height) {
-        for cell in &mut mounting.rows[y][geometry.sheet.clone()] {
-            if cell.style.fg == active {
-                cell.style.fg = inactive;
-            }
-        }
-    }
-    hide_setup_caret(
-        &mut mounting,
-        geometry.caret_underlay,
-        geometry.caret_at_line_end,
-    );
-    if geometry.top > 0 {
-        paint_unfocused_setup(output, &mounting, geometry, colors);
-        move_to(output, 4, 1);
-        writes.push(output.len());
-        for y in geometry.top..frame.height {
-            paint_widgets(output, frame, y, 0..frame.width, colors);
-            if y + 1 < frame.height {
-                output.push_str("\r\n");
-            }
-        }
-    } else {
-        paint_full(output, &mounting, colors);
-        move_to(output, 4, 1);
-        writes.push(output.len());
-        paint_full(output, frame, colors);
-    }
-    restore_cursor(output, frame.cursor);
-    writes.push(output.len());
-    for _ in 0..2 {
-        repaint_frame(output, frame, colors);
-        writes.push(output.len());
-    }
-}
-
-// Paint the provisional layout before the driver measures and refreshes
-// the viewport.
-fn paint_provisional_setup_mount(
-    output: &mut String,
-    writes: &mut Vec<usize>,
-    frame: &Frame,
-    mount: &SetupMount,
-    geometry: &SetupGeometry,
-    colors: Palette,
-) {
-    #[cfg(target_os = "linux")]
-    {
-        // Refresh at fallback dimensions while Linux queues its measured terminal size.
-        let fallback = &mount.fallback;
-        for y in 0..fallback.height {
-            let start = if y == 0 { 8 } else { 0 };
-            paint_widgets(output, fallback, y, start..fallback.width, colors);
-            if y + 1 < fallback.height {
-                output.push_str("\r\n");
-            }
-        }
-        restore_cursor(output, fallback.cursor);
-        writes.push(output.len());
-        repaint_frame(output, fallback, colors);
-        writes.push(output.len());
-    }
-    let initial = &mount.initial;
-    let cursor = (
-        3.min(frame.width.saturating_sub(1)),
-        3.min(frame.height.saturating_sub(1)),
-    );
-    let mut finish_update = |output: &mut String| {
-        move_to(output, cursor.0, cursor.1);
-        writes.push(output.len());
-    };
-    let initial_geometry = initial.setup_geometry.as_ref().unwrap();
-    let resized_editor = initial_geometry.editor.len() != geometry.editor.len();
-    let scroll_damage =
-        geometry.outer_scrollbar && initial_geometry.outer_scrollbar && resized_editor;
-    let column = frame.width.saturating_sub(1);
-    if scroll_damage || mount.without_header.is_some() && initial_geometry.outer_scrollbar {
-        let mut before_scroll = initial.clone();
-        for y in initial_geometry.top..frame.height {
-            before_scroll.rows[y][column] = Cell::blank(Style::new(Color::Reset, BACKGROUND));
-            if initial_geometry.sheet.end + 1 == column {
-                before_scroll.segment(column, y);
-            }
-        }
-        paint_full(output, &before_scroll, colors);
-        finish_update(output);
-    } else {
-        paint_full(output, initial, colors);
-        finish_update(output);
-    }
-    if let Some(without_header) = &mount.without_header {
-        paint_full(output, without_header, colors);
-        finish_update(output);
-        for _ in 0..4 {
-            paint_full(output, frame, colors);
-            finish_update(output);
-        }
-        return;
-    }
-    if scroll_damage {
-        for y in geometry.top..frame.height {
-            move_to(output, column, y);
-            paint_chunk(output, initial, y, column..frame.width, colors);
-            if y + 1 < frame.height {
-                output.push_str("\r\n");
-            }
-        }
-        finish_update(output);
-    }
-    // Start with 80 columns in dumb terminals. If the driver confirms that
-    // width, the header title's geometry is already correct.
-    let refresh_top = if frame.width == 80 { geometry.top } else { 0 };
-    for y in refresh_top..frame.height {
-        paint_widgets(output, frame, y, 0..frame.width, colors);
-        if y + 1 < frame.height {
-            output.push_str("\r\n");
-        }
-    }
-    finish_update(output);
-    paint_full(output, frame, colors);
-    finish_update(output);
-    if resized_editor {
-        let bottom = (geometry.top + geometry.occupied_rows).min(frame.height);
-        for y in geometry.top..bottom {
-            let dirty = geometry.paint_columns(frame.width);
-            paint_widgets(output, frame, y, dirty, colors);
-            if y + 1 < bottom {
-                output.push_str("\r\n");
-            }
-        }
-        finish_update(output);
-    }
-    paint_full(output, frame, colors);
-    finish_update(output);
-}
-
-fn paint_unfocused_setup(
-    output: &mut String,
-    frame: &Frame,
-    geometry: &SetupGeometry,
-    colors: Palette,
-) {
-    if let Some((last_row, _)) = geometry.relabeled_regions.last() {
-        for (y, region) in &geometry.relabeled_regions {
-            paint_widgets(output, frame, *y, region.clone(), colors);
-            if y != last_row {
-                output.push_str("\r\n");
-            }
-        }
-        return;
-    }
-    let dirty_bottom =
-        (geometry.top + geometry.occupied_rows.max(geometry.default_editor_rows)).min(frame.height);
-    for y in 0..dirty_bottom {
-        let dirty = if y == 0 {
-            8.min(frame.width)..frame.width
-        } else {
-            geometry.paint_columns(frame.width)
-        };
-        paint_widgets(output, frame, y, dirty, colors);
-        if y + 1 < dirty_bottom {
-            output.push_str("\r\n");
-        }
-    }
 }
 
 fn hide_setup_caret(frame: &mut Frame, underlay: Style, at_line_end: bool) {
@@ -1895,63 +1900,6 @@ fn hide_setup_caret(frame: &mut Frame, underlay: Style, at_line_end: bool) {
         && !at_line_end
     {
         next.split = false;
-    }
-}
-
-fn paint_setup_edit(
-    output: &mut String,
-    frame: &Frame,
-    before: &SetupGeometry,
-    after: &SetupGeometry,
-    colors: Palette,
-    coalesced: bool,
-) {
-    let editor_end = after.editor.end.min(frame.height);
-    for y in after.editor.start..editor_end {
-        paint_widgets(output, frame, y, after.sheet.clone(), colors);
-        if y + 1 < editor_end {
-            output.push_str("\r\n");
-        }
-    }
-    if !coalesced || before.occupied_rows != after.occupied_rows {
-        restore_cursor(output, frame.cursor);
-    } else if after.count < frame.height {
-        output.push_str("\r\n");
-    }
-
-    // A draft change refreshes the editor first, then the screen handles the
-    // TextArea.Changed message. A taller readiness label reflows the sheet.
-    if before.occupied_rows != after.occupied_rows {
-        for _ in 0..2 {
-            if after.top == 0 {
-                paint_full(output, frame, colors);
-            } else {
-                for y in after.top..frame.height {
-                    paint_widgets(output, frame, y, 0..frame.width, colors);
-                    if y + 1 < frame.height {
-                        output.push_str("\r\n");
-                    }
-                }
-            }
-            restore_cursor(output, frame.cursor);
-        }
-    } else {
-        let updates: Vec<_> = [after.count]
-            .into_iter()
-            .chain(after.readiness.clone())
-            .filter(|&y| y < frame.height)
-            .collect();
-        for (index, y) in updates.iter().copied().enumerate() {
-            paint_widgets(output, frame, y, after.sheet.clone(), colors);
-            if index + 1 < updates.len() {
-                output.push_str("\r\n");
-            }
-        }
-        if !updates.is_empty()
-            && let Some((x, y)) = frame.cursor
-        {
-            move_to(output, x, y);
-        }
     }
 }
 
@@ -1977,7 +1925,8 @@ impl Palette {
         let colorterm = std::env::var("COLORTERM")
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let depth = match std::env::var("TEXTUAL_COLOR_SYSTEM").as_deref() {
+        let color_system = std::env::var("TEXTUAL_COLOR_SYSTEM");
+        let depth = match color_system.as_deref() {
             Ok("truecolor") => ColorDepth::True,
             Ok("256") => ColorDepth::Indexed,
             Ok("standard") => ColorDepth::Standard,
@@ -1998,8 +1947,7 @@ impl Palette {
         };
         Self {
             depth,
-            monochrome: std::env::var_os("NO_COLOR").is_some()
-                && std::env::var("TERM_PROGRAM").as_deref() != Ok("ghostty"),
+            monochrome: color_system.as_deref() == Ok("monochrome"),
         }
     }
 }
@@ -2132,85 +2080,27 @@ fn color_parameter(color: Color, foreground: bool, palette: Palette) -> Option<S
         .map(str::to_owned)
 }
 
-fn paint(output: &mut String, text: &str, style: Style, colors: Palette) {
-    let mut parameters = Vec::new();
-    for (enabled, code) in [
-        (style.bold, "1"),
-        (style.italic, "3"),
-        (style.underline, "4"),
-        (style.reverse, "7"),
-        (style.strike, "9"),
-    ] {
-        if enabled {
-            parameters.push(code.to_owned());
-        }
-    }
-    parameters.extend(
-        [
-            color_parameter(style.fg, true, colors),
-            color_parameter(style.bg, false, colors),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    if parameters.is_empty() {
-        output.push_str(text);
-    } else {
-        let _ = write!(output, "\x1b[{}m{text}\x1b[0m", parameters.join(";"));
+/// Owns the alternate screen and restores the terminal on every exit path.
+pub(crate) struct Screen {
+    pub(crate) output: io::Stderr,
+}
+
+impl Screen {
+    pub(crate) fn enter(prepare: impl FnOnce() -> io::Result<()>) -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        let mut screen = Self {
+            output: io::stderr(),
+        };
+        prepare()?;
+        screen.output.write_all(ENTER_SCREEN.as_bytes())?;
+        Ok(screen)
     }
 }
 
-pub(crate) fn leave_screen(output: &mut io::Stderr) {
-    let _ = output.write_all(EXIT_SCREEN.as_bytes());
-    let _ = output.flush();
-    let _ = terminal::disable_raw_mode();
-}
-
-impl Drop for Terminal {
+impl Drop for Screen {
     fn drop(&mut self) {
-        leave_screen(&mut self.out);
+        let _ = self.output.write_all(EXIT_SCREEN.as_bytes());
+        let _ = self.output.flush();
+        let _ = terminal::disable_raw_mode();
     }
-}
-
-pub fn width(text: &str) -> usize {
-    UnicodeWidthStr::width(text)
-}
-
-pub(crate) fn cell_prefix(s: &str, cells: usize) -> &str {
-    let mut used = 0;
-    for (at, g) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(s, true) {
-        used += width(g);
-        if used > cells {
-            return &s[..at];
-        }
-    }
-    s
-}
-
-/// Break paragraphs on words and split a single long word by its display cells.
-pub fn wrap(text: &str, columns: usize) -> Vec<String> {
-    if columns == 0 {
-        return Vec::new();
-    }
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            if !line.is_empty() && width(&line) + 1 + width(word) > columns {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            for character in word.chars() {
-                let cells = UnicodeWidthChar::width(character).unwrap_or(0);
-                if width(&line) + cells > columns && !line.is_empty() {
-                    lines.push(std::mem::take(&mut line));
-                }
-                line.push(character);
-            }
-        }
-        lines.push(line);
-    }
-    lines
 }

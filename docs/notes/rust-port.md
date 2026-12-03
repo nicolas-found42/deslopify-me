@@ -12,6 +12,8 @@ cargo run --locked --manifest-path docs/site/Cargo.toml -- check
 
 The command tests cover exit status, standard streams, and written files. Engine tests use controlled clocks and injected model adapters. The native receipt tests also capture outgoing requests using loopback providers. [Command tests](../../tests/native_cli.rs) · [Offline scenarios](../../tests/offline_commands.rs) · [Receipt tests](../../rust/native_receipt_integration.rs)
 
+The byte-for-byte reference files are stored in one compressed JSON object keyed by run and filename. To inspect one from the repository root, run `gzip -dc rust/engine/fixtures/run-artifacts.json.gz | jq -jr '."winning-edit"."evaluation.json"'`.
+
 ## Historical comparison results
 
 - The installed commands matched 120 offline cases on macOS ARM64 and 122 on Linux x86-64. Argument parsing matched 4,706 cases across nine modes. The tested cases covered at least help and diagnostics, offline preservation, saved-run reports, calibration planning, policy generation, and corpus floors. The Linux comparison included two cases that created non-UTF-8 filenames. [Command parser](../../rust/cli.rs)

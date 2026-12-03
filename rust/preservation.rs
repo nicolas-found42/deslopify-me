@@ -43,8 +43,11 @@ pub(crate) fn compile(pattern: &str) -> Regex {
 }
 
 macro_rules! patterns {
-    ($($name:ident = $pattern:literal;)*) => {$(
-        static $name: LazyLock<Regex> = LazyLock::new(|| compile($pattern));
+    ($($name:ident = $pattern:literal;)*) => {
+        patterns! { @compiled $($name = compile($pattern);)* }
+    };
+    (@compiled $($name:ident = $regex:expr;)*) => {$(
+        static $name: LazyLock<Regex> = LazyLock::new(|| $regex);
     )*};
 }
 
@@ -460,30 +463,17 @@ fn names_in_view(view: &str) -> BTreeSet<String> {
     names
 }
 
-#[derive(Clone, Debug)]
-pub struct Source {
-    pub text: String,
-    pub numbers: Vec<String>,
-    pub spans: Vec<String>,
-    pub names: BTreeSet<String>,
-    pub structure: serde_json::Map<String, Value>,
-    pub words: usize,
-    pub profile: String,
-    pub elsewhere: BTreeSet<String>,
-}
-
-impl Default for Source {
-    fn default() -> Self {
-        Self {
-            text: String::new(),
-            numbers: Vec::new(),
-            spans: Vec::new(),
-            names: BTreeSet::new(),
-            structure: serde_json::Map::new(),
-            words: 0,
-            profile: "general".into(),
-            elsewhere: BTreeSet::new(),
-        }
+crate::struct_defaults! {
+    #[derive(Clone, Debug)]
+    pub struct Source {
+        text: String = String::new();
+        numbers: Vec<String> = Vec::new();
+        spans: Vec<String> = Vec::new();
+        names: BTreeSet<String> = BTreeSet::new();
+        structure: serde_json::Map<String, Value> = serde_json::Map::new();
+        words: usize = 0;
+        profile: String = "general".into();
+        elsewhere: BTreeSet<String> = BTreeSet::new();
     }
 }
 
@@ -824,21 +814,11 @@ const DOCUMENT_SCOPE: Question = Question {
     content, or adds a new purpose/action.",
 };
 
-static MODALITY_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?i)\b(?:may|m[iİı]ght|can|could|must|shall|should|would|w[iİı]ll|l[iİı]kely|unl[iİı]kely|poss[iİı]bly|probably|approx[iİı]mately|about|suggests?|est[iİı]mated?|expected?|proposed?|plans?|[iİı]ntends?|not|never|none|only|all|every|some|most|at least|at most|no more than|no less than)\b|n['’]t\b",
-    )
-});
-static CONDITION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?i)\b(?:[iİı]f|unless|except|prov[iİı]ded|subject to|when|unt[iİı]l|before|after|depends? on|cond[iİı]t[iİı]onal|cont[iİı]ngent|assum[iİı]ng|only [iİı]f|w[iİı]thout)\b",
-    )
-});
-static ATTRIBUTION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?i)\b(?:accord[iİı]ng to|reported?|sa[iİı]d|says?|states?|cla[iİı]ms?|found|observed|concluded?|study|researchers?|authors?|suggests?)\b",
-    )
-});
+patterns! {
+    MODALITY_PATTERN = r"(?i)\b(?:may|m[iİı]ght|can|could|must|shall|should|would|w[iİı]ll|l[iİı]kely|unl[iİı]kely|poss[iİı]bly|probably|approx[iİı]mately|about|suggests?|est[iİı]mated?|expected?|proposed?|plans?|[iİı]ntends?|not|never|none|only|all|every|some|most|at least|at most|no more than|no less than)\b|n['’]t\b";
+    CONDITION_PATTERN = r"(?i)\b(?:[iİı]f|unless|except|prov[iİı]ded|subject to|when|unt[iİı]l|before|after|depends? on|cond[iİı]t[iİı]onal|cont[iİı]ngent|assum[iİı]ng|only [iİı]f|w[iİı]thout)\b";
+    ATTRIBUTION_PATTERN = r"(?i)\b(?:accord[iİı]ng to|reported?|sa[iİı]d|says?|states?|cla[iİı]ms?|found|observed|concluded?|study|researchers?|authors?|suggests?)\b";
+}
 
 pub const AUTO_ACCEPT: f64 = 0.55;
 pub const REJECT_BELOW: f64 = 0.30;
@@ -1147,7 +1127,7 @@ pub struct Audit {
 }
 
 impl Audit {
-    pub fn checked(&self) -> QuestionMap {
+    pub(crate) fn checked_entries(&self) -> impl Iterator<Item = (&String, &Value)> {
         let waived: BTreeSet<_> = self
             .probabilities
             .iter()
@@ -1162,20 +1142,22 @@ impl Audit {
                 both.then_some(suffix)
             })
             .collect();
-        self.probabilities
-            .iter()
-            .filter(|(key, _)| {
-                !prefixed(key, WAIVERS)
-                    && !(prefixed(key, PASSAGE_CHECKS) && waived.contains(suffix(key)))
-            })
+        self.probabilities.iter().filter(move |(key, _)| {
+            !prefixed(key, WAIVERS)
+                && !(prefixed(key, PASSAGE_CHECKS) && waived.contains(suffix(key)))
+        })
+    }
+
+    pub fn checked(&self) -> QuestionMap {
+        self.checked_entries()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect()
     }
 
     pub fn waived(&self) -> Vec<usize> {
         let checked: BTreeSet<usize> = self
-            .checked()
-            .keys()
+            .checked_entries()
+            .map(|(key, _)| key)
             .filter(|key| prefixed(key, PASSAGE_CHECKS))
             .filter_map(|key| suffix(key).parse().ok())
             .collect();
@@ -1209,7 +1191,7 @@ impl Audit {
                 extras.into_iter().collect::<Vec<_>>().join(", ")
             ));
         }
-        let checked = self.checked();
+        let checked: BTreeSet<_> = self.checked_entries().map(|(key, _)| key).collect();
         for key in &self.expected {
             let probability = self
                 .probabilities
@@ -1220,7 +1202,7 @@ impl Audit {
                 None => problems.push(format!(
                     "{key}: missing or invalid semantic answer; review required"
                 )),
-                Some(p) if p < AUTO_ACCEPT && checked.contains_key(key) => {
+                Some(p) if p < AUTO_ACCEPT && checked.contains(key) => {
                     let status = if p < REJECT_BELOW {
                         "not preserved"
                     } else {
@@ -1234,8 +1216,13 @@ impl Audit {
         problems
     }
 
+    pub(crate) fn verdict(&self) -> (bool, Vec<String>) {
+        let problems = self.problems();
+        (!self.expected.is_empty() && problems.is_empty(), problems)
+    }
+
     pub fn accepted(&self) -> bool {
-        !self.expected.is_empty() && self.problems().is_empty()
+        self.verdict().0
     }
 }
 

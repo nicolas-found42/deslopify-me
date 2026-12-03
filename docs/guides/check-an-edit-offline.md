@@ -10,7 +10,7 @@ This guide assumes [protected material](../learn/units.md#protected-material) an
 deslop edited.md --check-against original.md
 ```
 
-[`--check-against`](../reference/cli.md#--check-against) runs the content gates on `edited.md` against `original.md`. Add [`--profile`](../reference/cli.md#--profile) `academic` for a paper.
+[`--check-against`](../reference/cli.md#--check-against) runs the content gates on `edited.md` against `original.md`.
 
 ## Read the result
 

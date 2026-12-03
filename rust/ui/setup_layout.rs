@@ -3,11 +3,10 @@
 use super::{Control, Fragment, Rows};
 use crate::ui::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, SURFACE, Style, rgb, width};
 use crossterm::style::Color;
-use fancy_regex::Regex;
-use std::{ops::Range, sync::LazyLock};
+use std::ops::Range;
 
 pub(super) const DEFAULT_FG: Color = Color::Reset;
-pub(super) const CANVAS: Style = Style::new(DEFAULT_FG, BACKGROUND);
+pub(super) const CANVAS: Style = Style::on_canvas(DEFAULT_FG);
 pub(super) const EDITOR_MARGIN: Style = Style::new(DEFAULT_FG, SURFACE);
 pub(super) const EDITOR_TEXT: Style = Style::new(LIGHT, SURFACE);
 pub(super) const EDITOR_PLACEHOLDER: Style = Style::new(rgb(225, 225, 225), SURFACE);
@@ -59,45 +58,14 @@ pub(super) fn mount_focus_scroll(sheet: usize, viewport: usize, rows: usize) -> 
 }
 
 pub(super) fn text_lines(text: &str, columns: usize) -> Vec<&str> {
-    static WORD: LazyLock<Regex> = LazyLock::new(|| crate::preservation::compile(r"\s*\S+\s*"));
-    let columns = columns.max(1);
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
-        let mut begin = 0;
-        let mut filled = 0;
-        for word in WORD.find_iter(paragraph).map(Result::unwrap) {
-            let word_width = width(
-                word.as_str()
-                    .trim_end_matches(crate::preservation::is_space),
-            );
-            if word_width <= columns.saturating_sub(filled) {
-                filled += width(word.as_str());
-                continue;
-            }
-            if word.start() > begin {
-                lines.push(
-                    paragraph[begin..word.start()].trim_end_matches(crate::preservation::is_space),
-                );
-                begin = word.start();
-            }
-            if word_width <= columns {
-                filled = width(word.as_str());
-                continue;
-            }
-            filled = 0;
-            for (offset, character) in word.as_str().char_indices() {
-                let cells = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0);
-                let at = word.start() + offset;
-                if filled + cells > columns && at > begin {
-                    lines
-                        .push(paragraph[begin..at].trim_end_matches(crate::preservation::is_space));
-                    begin = at;
-                    filled = 0;
-                }
-                filled += cells;
-            }
+        for cut in crate::ui::text::LineBreaks::Characters
+            .cuts(paragraph, columns)
+            .windows(2)
+        {
+            lines.push(paragraph[cut[0]..cut[1]].trim_end_matches(crate::preservation::is_space));
         }
-        lines.push(paragraph[begin..].trim_end_matches(crate::preservation::is_space));
     }
     lines
 }
@@ -118,16 +86,12 @@ pub(in crate::ui) fn header(frame: &mut Frame, subtitle: &str) {
     frame.segment(2, 0);
 
     if title_region == 0 {
-        frame.widget_boundary(7, 0);
-        frame.widget_boundary(8, 0);
-        frame.segment(7, 0);
-        frame.segment(8, 0);
-        frame.segment(frame.width.saturating_sub(1), 0);
+        frame.widget_edges(0, 7, 8);
+        frame.segments(0, [7, 8, frame.width.saturating_sub(1)]);
         return;
     }
     let clock = frame.width - 10;
-    frame.widget_boundary(8, 0);
-    frame.widget_boundary(clock, 0);
+    frame.widget_edges(0, 8, clock);
     frame.empty_segment(clock + 1, 0, Style::new(LIGHT, PANEL));
     frame.segment(clock + 9, 0);
     frame.fill(8, 0, title_region, 1, Style::new(LIGHT, PANEL));
@@ -142,8 +106,7 @@ pub(in crate::ui) fn header(frame: &mut Frame, subtitle: &str) {
             width(&subtitle),
             Style::new(SUBTITLE, PANEL),
         );
-        frame.segment(start, 0);
-        frame.segment(start + width(title) + 3, 0);
+        frame.segments(0, [start, start + width(title) + 3]);
     } else if title_region <= width(title) {
         let shortened: String = title.chars().take(title_region.saturating_sub(1)).collect();
         frame.text(
@@ -186,67 +149,34 @@ pub(super) fn body_heading(
         }
     };
     let label = label_for_width(screen_width);
-    if provisional && screen_width < 32 {
-        let button_width = (width(label) + 2).min(sheet);
-        let label_start = sheet - button_width;
-        for (index, text) in text_lines(&title.text, label_start).into_iter().enumerate() {
-            let mut row = vec![Fragment::new(text, 0, label_start, NORMAL.bold(), None)];
-            if index == 0 {
-                row.push(small_button(
-                    label,
-                    label_start,
-                    button_width,
-                    Control::Help,
-                ));
+    let narrow = screen_width < 32;
+    let measured = label_for_width(measured_width);
+    let retained = !narrow && label != measured;
+    let button_width = (width(if retained { measured } else { label }) + 2).min(sheet);
+    let start = sheet - button_width;
+    let button = |x| small_button(label, x, button_width, Control::Help);
+    if narrow && !provisional {
+        rows.push(vec![title]);
+        rows.push(vec![button(0)]);
+    } else if retained || narrow {
+        for (i, text) in text_lines(&title.text, start).into_iter().enumerate() {
+            let mut row = vec![Fragment::new(text, 0, start, NORMAL.bold(), None)];
+            if i == 0 {
+                if retained {
+                    retained_button(&mut row, label, start, button_width, sheet, Control::Help);
+                } else {
+                    row.push(button(start));
+                }
             }
             rows.push(row);
         }
-        return;
-    }
-    if screen_width >= 32 && label != label_for_width(measured_width) {
-        let measured = (width(label_for_width(measured_width)) + 2).min(sheet);
-        let button_start = sheet - measured;
-        for (row, text) in text_lines(&title.text, button_start)
-            .into_iter()
-            .enumerate()
-        {
-            let mut fragments = vec![Fragment::new(text, 0, button_start, NORMAL.bold(), None)];
-            if row == 0 {
-                retained_button(
-                    &mut fragments,
-                    label,
-                    button_start,
-                    measured,
-                    sheet,
-                    Control::Help,
-                );
-            }
-            rows.push(fragments);
-        }
-        return;
-    }
-    let button_width = (width(label) + 2).min(sheet);
-    let button = small_button(
-        label,
-        if screen_width < 32 {
-            0
-        } else {
-            sheet - button_width
-        },
-        button_width,
-        Control::Help,
-    );
-    if screen_width < 32 {
-        rows.push(vec![title]);
-        rows.push(vec![button]);
     } else {
-        // The title may share a row with help at small sizes, but its clip ends at the button.
         rows.push(vec![
             Fragment {
-                max: sheet - button_width,
+                max: start,
                 ..title
             },
-            button,
+            button(start),
         ]);
     }
 }
@@ -366,14 +296,17 @@ pub(super) fn start_button(
     } else {
         "Start run (Ctrl+R)"
     };
-    if screen_height >= 14 {
-        rows.push(vec![Fragment::new(
-            "▔".repeat(sheet),
+    let border = |bar: &str, color| {
+        vec![Fragment::new(
+            bar.repeat(sheet),
             0,
             sheet,
-            Style::new(TOP_BORDER, BUTTON_BG),
+            Style::new(color, BUTTON_BG),
             control,
-        )]);
+        )]
+    };
+    if screen_height >= 14 {
+        rows.push(border("▔", TOP_BORDER));
     }
     let padded = format!(" {label} ");
     let label_width = width(&padded);
@@ -389,13 +322,7 @@ pub(super) fn start_button(
         ),
     ]);
     if screen_height >= 14 {
-        rows.push(vec![Fragment::new(
-            "▁".repeat(sheet),
-            0,
-            sheet,
-            Style::new(BOTTOM_BORDER, BUTTON_BG),
-            control,
-        )]);
+        rows.push(border("▁", BOTTOM_BORDER));
     }
 }
 
@@ -502,7 +429,7 @@ pub(super) fn startup_relabels(
         }
         if row
             .first()
-            .is_some_and(|c| matches!(c.control, Some(Control::Writers | Control::Settings)))
+            .is_some_and(|c| matches!(c.control, Some(Control::Writers)))
             && let Some(label) = row.iter().find(|c| c.x == 2 && !c.text.is_empty())
         {
             dirty.push((y, left + 1..left + 3 + label.max));

@@ -14,14 +14,14 @@ The **writer team** is the list of writers. A model listed twice is two writers,
 
 Every writer needs a known price, because the run must count what it spends. A provider reports the cost of each call, bills tokens at a listed price, or charges a flat plan, shown as "plan". [Reference: providers](../reference/providers.md) says which.
 
-A model with no known price is refused until you give one with [`--price`](../reference/cli.md#--price). `=free` counts it as free. `=skip` leaves its spend out of the budget on purpose, and the report marks it "not counted".
+A model with no known price is refused until you give one with [`--price`](../reference/cli.md#--price). `=free` counts it as free. `=skip` leaves its spend out of the cost estimate on purpose, and the report marks it "not counted".
 
 ## When a writer fails
 
 - An account error (HTTP 401, 402, 403 or 404, or a balance or plan error) skips the writer at once. The run continues on the others.
 - Three errors in a row, for each copy of a writer on the team, skip it too.
 - A rate limit delays the round. deslopify-me waits as long as the provider's `Retry-After` asks, up to two minutes. Such a round does not use up [patience](search.md#patience).
-- Three rounds in a row with no writer call through end the run.
+- If all writers are skipped, the editor waits and retries them.
 
 Each skip is recorded with the provider's own message.
 

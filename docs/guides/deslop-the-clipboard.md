@@ -8,7 +8,7 @@ Edit text from the clipboard, then copy the result back. Follow the [app setup](
 deslop
 ```
 
-Choose **Paste clipboard** in Setup, then **Start run**. When the run ends, press [**c**](../reference/keys.md#run-copy) to copy the best text. The run folder also keeps a copy of the input and result.
+Create your writer team and choose **Paste clipboard** in Setup to start. When the run ends, press [**c**](../reference/keys.md#run-copy) to copy the best text. The run folder also keeps a copy of the input and result.
 
 ## Run it on a file
 

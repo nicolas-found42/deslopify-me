@@ -26,7 +26,7 @@ pub use jev::{
 };
 pub use scorer::{JevScorer, ScoreRequest};
 pub(crate) use scorer::{
-    TypedAudit, production_answer_options, production_occurrence_questions, production_questions,
+    StyleAnswers, StyleQuestions, TypedAudit, production_answer_options, production_questions,
     score_passages,
 };
 
@@ -406,6 +406,28 @@ pub fn short(spec: &str) -> String {
     } else {
         format!("{name}@{provider}")
     }
+}
+
+pub(crate) fn writer_names<K: AsRef<str> + Eq + std::hash::Hash>(
+    models: impl IntoIterator<Item = K>,
+) -> indexmap::IndexMap<K, String> {
+    let mut names: indexmap::IndexMap<_, _> = models
+        .into_iter()
+        .map(|model| {
+            let name = short(model.as_ref());
+            (model, name)
+        })
+        .collect();
+    let mut counts = HashMap::new();
+    for name in names.values() {
+        *counts.entry(name.clone()).or_insert(0usize) += 1;
+    }
+    for (model, name) in &mut names {
+        if counts[name] > 1 {
+            *name = model.as_ref().to_owned();
+        }
+    }
+    names
 }
 
 pub type PriceOverride = (Option<f64>, Option<f64>, bool);

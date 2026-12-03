@@ -46,5 +46,5 @@ In the app, press [`ctrl+t`](../reference/keys.md#setup-ctrl+t). Each writer get
 ## The complete command
 
 ```sh
-deslop draft.md --writers groq:openai/gpt-oss-20b,groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash --budget 0.25 -o edited.md
+deslop draft.md --writers groq:openai/gpt-oss-20b,groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash -o edited.md
 ```

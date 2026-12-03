@@ -3,34 +3,28 @@ mod terminal;
 
 use std::io;
 use std::path::Path;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::report::{
-    Lines, StageView, Style, add_stage_times, add_time_and_cost, add_try_outcomes,
-    add_verdict_reasons, bold, fmt_seconds, heading, parameter_label, recorded_outcome, text,
-    verdict_text,
+    Lines, StageView, Style, WriteLines, add_stage_times, add_time_and_cost, add_try_outcomes,
+    add_verdict_reasons, fmt_seconds, parameter_label, recorded_outcome, verdict_text,
 };
 use super::{
     array, display, folder_name, folders, items, num, read_events, string, summarize, truth,
 };
 use terminal::Terminal;
 
-static ROUND: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^round (\d+): .*; (\d+) tries over").unwrap());
-static WAIT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^waiting (\d+)s before the next round").unwrap());
-static STALL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:(part \d+): )?nothing beat the best.*\((\d+)/(\d+)\)").unwrap()
-});
-static BEST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*(?:(part \d+): )?new best").unwrap());
+crate::regexes! {
+    ROUND = r"^round (\d+): .*; (\d+) tries over";
+    WAIT = r"^waiting (\d+)s before the next round";
+    STALL = r"^\s*(?:(part \d+): )?nothing beat the best.*\((\d+)/(\d+)\)";
+    BEST = r"^\s*(?:(part \d+): )?new best";
+}
 
 const KEYS: &str = "↑/↓ Select text · f Follow active text · j/k Scroll details · q Close watcher";
 
@@ -61,11 +55,7 @@ struct Live {
 
 impl Live {
     fn read(events: &[Value], now: f64, finished: bool) -> Self {
-        let start = events
-            .iter()
-            .find(|event| event["kind"] == "run_start")
-            .unwrap_or(&Value::Null);
-        let end = events.iter().rfind(|event| event["kind"] == "run_end");
+        let (start, end) = super::run_bounds(events);
         let mut live = Self {
             phase: if events.is_empty() {
                 Phase::Queued
@@ -191,10 +181,7 @@ impl TextRun {
         let (status, style) = self.status();
         let mut rows = vec![(Style::Bold, self.name.clone()), (style, status.to_owned())];
         if live.phase == Phase::Queued {
-            text(
-                &mut rows,
-                "This text has no run events yet. The watcher checks for new events.",
-            );
+            rows.text("This text has no run events yet. The watcher checks for new events.");
             return rows;
         }
 
@@ -203,128 +190,98 @@ impl TextRun {
                 rows.push((style, format!("Outcome {code}")));
             }
             if truth(&s["outcome"]) {
-                text(&mut rows, display(&s["outcome"]));
+                rows.text(display(&s["outcome"]));
             }
         } else {
-            text(&mut rows, live.phase_text());
+            rows.text(live.phase_text());
             if live.phase == Phase::Waiting {
-                text(
-                    &mut rows,
-                    format!("Wait time {:.0} seconds", live.wait_total),
-                );
+                rows.text(format!("Wait time {:.0} seconds", live.wait_total));
             }
         }
         add_time_and_cost(&mut rows, &live.elapsed, s);
 
-        heading(&mut rows, "Latest parameter check");
+        rows.heading("Latest parameter check");
         let failing = array(&s["best_failing"]);
         if s["best_n_fail"].is_null() {
-            text(
-                &mut rows,
-                if live.phase == Phase::Done {
-                    "This run has no parameter scores."
-                } else {
-                    "Scores will appear when the judge checks the text."
-                },
-            );
+            rows.text(if live.phase == Phase::Done {
+                "This run has no parameter scores."
+            } else {
+                "Scores will appear when the judge checks the text."
+            });
         } else {
             if let Some(total) = live
                 .parameters
                 .filter(|_| !failing.is_empty() || s["best_n_fail"] == 0)
             {
-                text(
-                    &mut rows,
-                    format!(
-                        "{} of {total} meet their floor.",
-                        total.saturating_sub(failing.len() as u64)
-                    ),
-                );
+                rows.text(format!(
+                    "{} of {total} meet their floor.",
+                    total.saturating_sub(failing.len() as u64)
+                ));
             } else if failing.is_empty() {
-                text(
-                    &mut rows,
-                    format!(
-                        "{} parameter failures recorded.",
-                        display(&s["best_n_fail"])
-                    ),
-                );
+                rows.text(format!(
+                    "{} parameter failures recorded.",
+                    display(&s["best_n_fail"])
+                ));
             }
             if !failing.is_empty() {
-                text(
-                    &mut rows,
-                    "Below their floor (the lowest score each parameter accepts)",
-                );
+                rows.text("Below their floor (the lowest score each parameter accepts)");
                 for pid in failing {
-                    text(&mut rows, parameter_label(string(pid)));
+                    rows.text(parameter_label(string(pid)));
                 }
             }
         }
 
         if !live.stalls.is_empty() && live.phase != Phase::Done {
-            heading(&mut rows, "Rounds without a new best text");
+            rows.heading("Rounds without a new best text");
             for (unit, values) in &live.stalls {
                 let mut chars = unit.chars();
                 let leading = chars
                     .next()
                     .map(|ch| ch.to_uppercase().collect::<String>())
                     .unwrap_or_default();
-                text(
-                    &mut rows,
-                    format!(
-                        "{leading}{} · {} of {}",
-                        chars.as_str().to_lowercase(),
-                        display(&values[0]),
-                        display(&values[1])
-                    ),
-                );
+                rows.text(format!(
+                    "{leading}{} · {} of {}",
+                    chars.as_str().to_lowercase(),
+                    display(&values[0]),
+                    display(&values[1])
+                ));
             }
         }
 
         add_try_outcomes(&mut rows, &s["outcomes"]);
         if truth(&s["writer_calls"]) {
-            heading(&mut rows, "Writer calls");
-            text(
-                &mut rows,
-                format!(
-                    "{} of {} succeeded",
-                    display(&s["writer_ok"]),
-                    display(&s["writer_calls"])
-                ),
-            );
+            rows.heading("Writer calls");
+            rows.text(format!(
+                "{} of {} succeeded",
+                display(&s["writer_ok"]),
+                display(&s["writer_calls"])
+            ));
             for (name, writer) in items(&s["writers"]) {
-                bold(&mut rows, name);
+                rows.bold(name);
                 if !writer["latency_p50"].is_null() {
-                    text(
-                        &mut rows,
-                        format!(
-                            "Median time to finish {}",
-                            fmt_seconds(&writer["latency_p50"])
-                        ),
-                    );
+                    rows.text(format!(
+                        "Median time to finish {}",
+                        fmt_seconds(&writer["latency_p50"])
+                    ));
                 }
                 for (error, count) in items(&writer["errors"]) {
-                    text(&mut rows, format!("{error} · {}", display(count)));
+                    rows.text(format!("{error} · {}", display(count)));
                 }
                 if truth(&writer["rate_headers_last"]["retry-after"]) {
-                    text(
-                        &mut rows,
-                        format!(
-                            "Provider retry-after header {}",
-                            display(&writer["rate_headers_last"]["retry-after"])
-                        ),
-                    );
+                    rows.text(format!(
+                        "Provider retry-after header {}",
+                        display(&writer["rate_headers_last"]["retry-after"])
+                    ));
                 }
             }
         }
 
-        heading(&mut rows, "Run verdict");
-        text(
-            &mut rows,
-            if live.phase == Phase::Done {
-                verdict_text(s)
-            } else {
-                "The run verdict is pending."
-            },
-        );
+        rows.heading("Run verdict");
+        rows.text(if live.phase == Phase::Done {
+            verdict_text(s)
+        } else {
+            "The run verdict is pending."
+        });
         add_verdict_reasons(&mut rows, s);
 
         let rounds: Vec<_> = array(&s["round_table"])
@@ -332,7 +289,7 @@ impl TextRun {
             .filter(|entry| truth(&entry["iteration"]))
             .collect();
         if !rounds.is_empty() {
-            heading(&mut rows, "Parameter results by round");
+            rows.heading("Parameter results by round");
             for entry in &rounds[rounds.len().saturating_sub(14)..] {
                 let counts = if entry["n_fail"].is_null() {
                     "scores unavailable".to_owned()
@@ -349,22 +306,19 @@ impl TextRun {
                 } else {
                     ""
                 };
-                text(
-                    &mut rows,
-                    format!(
-                        "Round {} · {counts}{note}{stopped}",
-                        display(&entry["iteration"])
-                    ),
-                );
+                rows.text(format!(
+                    "Round {} · {counts}{note}{stopped}",
+                    display(&entry["iteration"])
+                ));
             }
         }
 
         add_stage_times(&mut rows, &s["stage_seconds"], StageView::Watch);
 
         if !live.recent.is_empty() {
-            heading(&mut rows, "Recent log messages");
+            rows.heading("Recent log messages");
             for (when, message) in &live.recent {
-                text(&mut rows, format!("{} · {message}", fmt_seconds(when)));
+                rows.text(format!("{} · {message}", fmt_seconds(when)));
             }
         }
         rows

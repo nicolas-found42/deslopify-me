@@ -81,14 +81,7 @@ impl Archive {
         let source: Vec<_> = self.source.chars().collect();
         let candidate: Vec<_> = text.chars().collect();
         let total = source.len() + candidate.len();
-        let matched = if self.source == text {
-            source.len()
-        } else {
-            matching_blocks(&source, &candidate)
-                .iter()
-                .map(|(_, _, n)| n)
-                .sum()
-        };
+        let matched = matched_len(&source, &candidate);
         let distance = if total == 0 {
             0.0
         } else {
@@ -144,7 +137,7 @@ impl Archive {
 // Reproduce SequenceMatcher's longest contiguous match, preferring the first match
 // in the source and then the first in the target. Apply the same search to each
 // region on either side, with automatic junk detection disabled.
-pub(crate) fn matching_blocks<T: Eq + Hash>(a: &[T], b: &[T]) -> Vec<(usize, usize, usize)> {
+fn matching_blocks<T: Eq + Hash>(a: &[T], b: &[T]) -> Vec<(usize, usize, usize)> {
     let mut positions: HashMap<&T, Vec<usize>> = HashMap::new();
     for (j, item) in b.iter().enumerate() {
         positions.entry(item).or_default().push(j);
@@ -224,17 +217,16 @@ pub fn root_diff(root: &str, text: &str, max_items: usize) -> RootDiff {
             })
             .collect::<Vec<_>>()
     };
-    let matching = matching_blocks(&normalized(&source), &normalized(&candidate));
-    let (mut last_i, mut last_j, mut kept) = (0, 0, 0);
+    let mut kept = source.len();
     let (mut added, mut dropped) = (Vec::new(), Vec::new());
-    for (i, j, count) in matching {
-        if i > last_i && dropped.len() < max_items {
-            dropped.push(source[last_i..i].join(" "));
+    for (removed, inserted) in changed_ranges(&normalized(&source), &normalized(&candidate)) {
+        kept -= removed.len();
+        if !removed.is_empty() && dropped.len() < max_items {
+            dropped.push(source[removed].join(" "));
         }
-        if j > last_j && added.len() < max_items {
-            added.push(candidate[last_j..j].join(" "));
+        if !inserted.is_empty() && added.len() < max_items {
+            added.push(candidate[inserted].join(" "));
         }
-        (last_i, last_j, kept) = (i + count, j + count, kept + count);
     }
     RootDiff {
         kept: kept as f64 / source.len().max(1) as f64,
@@ -335,40 +327,34 @@ impl Mt19937 {
 pub(crate) fn word_changes(base: &str, draft: &str) -> (usize, usize, usize) {
     let source: Vec<_> = base.split_whitespace().collect();
     let target: Vec<_> = draft.split_whitespace().collect();
-    let kept: usize = matching_blocks(&source, &target)
-        .iter()
-        .map(|(_, _, size)| size)
-        .sum();
+    let kept = matched_len(&source, &target);
     (target.len() - kept, source.len() - kept, source.len())
 }
 
-pub(crate) fn opcodes<T: Eq + Hash>(
+fn matched_len<T: Eq + Hash>(a: &[T], b: &[T]) -> usize {
+    if a == b {
+        return a.len();
+    }
+    matching_blocks(a, b).iter().map(|(_, _, len)| len).sum()
+}
+
+/// Gaps between matching blocks. Either range may be empty for an insertion or deletion.
+pub(crate) fn changed_ranges<T: Eq + Hash>(
     a: &[T],
     b: &[T],
-) -> Vec<(&'static str, usize, usize, usize, usize)> {
-    let (mut i, mut j) = (0, 0);
-    let mut codes = Vec::new();
-    for (next_i, next_j, size) in matching_blocks(a, b) {
-        let tag = match (i < next_i, j < next_j) {
-            (true, true) => Some("replace"),
-            (true, false) => Some("delete"),
-            (false, true) => Some("insert"),
-            (false, false) => None,
-        };
-        if let Some(tag) = tag {
-            codes.push((tag, i, next_i, j, next_j));
-        }
-        (i, j) = (next_i + size, next_j + size);
-        if size > 0 {
-            codes.push(("equal", next_i, i, next_j, j));
-        }
-    }
-    codes
+) -> impl Iterator<Item = (std::ops::Range<usize>, std::ops::Range<usize>)> + use<T> {
+    let (mut left, mut right) = (0, 0);
+    matching_blocks(a, b)
+        .into_iter()
+        .filter_map(move |(i, j, len)| {
+            let ranges = (left..i, right..j);
+            (left, right) = (i + len, j + len);
+            (!ranges.0.is_empty() || !ranges.1.is_empty()).then_some(ranges)
+        })
 }
 
 pub fn closeness_lex(root: &str, text: &str) -> f64 {
-    static WORDS: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new("[a-z0-9$']+").unwrap());
+    crate::regexes! { WORDS = "[a-z0-9$']+"; }
     let source = root.to_lowercase();
     let candidate = text.to_lowercase();
     let expected: Vec<_> = WORDS.find_iter(&source).map(|word| word.as_str()).collect();

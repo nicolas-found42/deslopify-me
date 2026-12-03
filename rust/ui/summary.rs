@@ -6,7 +6,6 @@ use crate::{engine::Snapshot, observe::wrap_terminal, preservation::word_count};
 use std::{
     env,
     io::{self, IsTerminal, Write},
-    sync::LazyLock,
 };
 
 struct Console {
@@ -101,10 +100,7 @@ impl Console {
     }
 
     fn highlight(&self, out: &mut String, text: &str) {
-        static HIGHLIGHTS: LazyLock<regex::Regex> = LazyLock::new(|| {
-            regex::Regex::new(r"(?<time>[0-9]{2}:[0-9]{2})|(?<number>[+-]?[0-9]+(?:\.[0-9]+)?)")
-                .expect("valid console highlights")
-        });
+        crate::regexes! { HIGHLIGHTS = r"(?<time>[0-9]{2}:[0-9]{2})|(?<number>[+-]?[0-9]+(?:\.[0-9]+)?)"; }
         for line in wrap_terminal(text, self.width) {
             let mut last = 0;
             for found in HIGHLIGHTS.captures_iter(&line) {

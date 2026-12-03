@@ -1,3 +1,33 @@
+/// Compile each fixed pattern once, on first use.
+macro_rules! regexes {
+    ($($name:ident = $pattern:literal;)*) => { $(
+        static $name: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($pattern).expect("valid static regex"));
+    )* };
+}
+pub(crate) use regexes;
+
+/// Declare option fields alongside their defaults.
+macro_rules! struct_defaults {
+    (
+        $(#[$attr:meta])* pub struct $name:ident $(<$lt:lifetime>)? {
+            $($(#[$doc:meta])* $field:ident: $ty:ty = $value:expr;)*
+        }
+    ) => {
+        $(#[$attr])*
+        pub struct $name $(<$lt>)? {
+            $($(#[$doc])* pub $field: $ty,)*
+        }
+
+        impl $(<$lt>)? Default for $name $(<$lt>)? {
+            fn default() -> Self {
+                Self { $($field: $value,)* }
+            }
+        }
+    };
+}
+pub(crate) use struct_defaults;
+
 pub mod arguments;
 pub mod battery;
 pub mod bench;
@@ -16,7 +46,6 @@ pub mod preservation;
 pub mod providers;
 pub mod runner;
 pub mod spec;
-mod stdio;
 pub mod ui;
 pub mod units;
 
@@ -179,24 +208,6 @@ pub fn os_reason(error: &std::io::Error) -> String {
     let text = error.to_string();
     text.rsplit_once(" (os error ")
         .map_or_else(|| text.clone(), |(s, _)| s.into())
-}
-
-/// Describe the location and category of malformed UTF-8 in a text file.
-pub(crate) fn decode_error(bytes: &[u8], error: std::str::Utf8Error) -> String {
-    let start = error.valid_up_to();
-    let first = bytes[start];
-    let length = error.error_len().unwrap_or(bytes.len() - start);
-    let reason = match (error.error_len(), first) {
-        (None, _) => "unexpected end of data",
-        (Some(_), 0xc2..=0xf4) => "invalid continuation byte",
-        _ => "invalid start byte",
-    };
-    let where_ = if length == 1 {
-        format!("byte 0x{first:02x} in position {start}")
-    } else {
-        format!("bytes in position {start}-{}", start + length - 1)
-    };
-    format!("'utf-8' codec can't decode {where_}: {reason}")
 }
 
 pub fn file_error(error: &std::io::Error, path: &str) -> String {

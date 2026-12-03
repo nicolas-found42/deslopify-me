@@ -1,6 +1,7 @@
 use super::*;
 use crate::chains;
-use prompts::{ALL_SMALL, CONTRAST, CROSS, Slot, local_prompt, prompt, repair, string};
+use crate::json::str_field;
+use prompts::{ALL_SMALL, CONTRAST, CROSS, Slot, local_prompt, prompt, repair};
 
 pub(super) struct Attempt<'a> {
     pub island: usize,
@@ -433,7 +434,7 @@ impl<A: EngineApi> Context<'_, A> {
             set_fields(
                 &mut task.record,
                 json!({
-                    "target_parameter": found["parameter_id"], "target_sentence": prefix(string(found,"text"), 200),
+                    "target_parameter": found["parameter_id"], "target_sentence": prefix(str_field(found,"text"), 200),
                 }),
             );
         }
@@ -443,7 +444,7 @@ impl<A: EngineApi> Context<'_, A> {
             Some(found) => local_prompt(
                 &parent.text,
                 found,
-                self.parameter(string(found, "parameter_id")),
+                self.parameter(str_field(found, "parameter_id")),
                 &allow,
             ),
             None => prompt(
@@ -593,9 +594,9 @@ impl<A: EngineApi> Context<'_, A> {
         }
         if let Some((target, sentence)) = target.as_ref().zip(sentence.as_deref()) {
             let (state, questions) = chains::screen_questions(
-                string(target, "text"),
+                str_field(target, "text"),
                 sentence,
-                &chains::defect_of(self.parameter(string(target, "parameter_id"))),
+                &chains::defect_of(self.parameter(str_field(target, "parameter_id"))),
             );
             if let Some(answers) = self.chain("screen", island, &state, &questions).await? {
                 task.lap("screen");
@@ -652,19 +653,22 @@ impl<A: EngineApi> Context<'_, A> {
             .audit(&island.source.text, &new, "candidate", &island.key, "full")
             .await?;
         task.lap("audit");
-        let checked = audit.checked();
+        let checked: Vec<_> = audit
+            .checked_entries()
+            .filter_map(|(id, value)| Some((id, value.as_f64()?)))
+            .collect();
         let faith = checked
-            .values()
-            .filter_map(Value::as_f64)
-            .min_by(f64::total_cmp);
-        let failed: Scores = checked
             .iter()
-            .filter_map(|(id, value)| {
-                value
-                    .as_f64()
-                    .filter(|score| *score < preservation::AUTO_ACCEPT)
-                    .map(|score| (id.clone(), round(score, 3)))
-            })
+            .map(|&(_, score)| score)
+            .min_by(f64::total_cmp);
+        let failures = || {
+            checked
+                .iter()
+                .copied()
+                .filter(|&(_, score)| score < preservation::AUTO_ACCEPT)
+        };
+        let failed: Scores = failures()
+            .map(|(id, score)| (id.clone(), round(score, 3)))
             .collect();
         set_fields(
             &mut task.record,
@@ -673,8 +677,7 @@ impl<A: EngineApi> Context<'_, A> {
                 "audit_min": faith.map(|score| round(score, 3))
             }),
         );
-        if !audit.accepted() {
-            let problems = audit.problems();
+        if let (false, problems) = audit.verdict() {
             let reason = if problems.is_empty() {
                 "semantic audit has no checks".into()
             } else {
@@ -690,24 +693,14 @@ impl<A: EngineApi> Context<'_, A> {
             let mut note = format!(
                 "Meaning preservation failed: {reason}; restore the affected source passage before changing style."
             );
-            let mut worst: Vec<_> = checked
-                .iter()
-                .filter_map(|(id, value)| {
-                    if preservation::PASSAGE_CHECKS
+            let worst = failures()
+                .filter(|(id, _)| {
+                    preservation::PASSAGE_CHECKS
                         .iter()
                         .any(|prefix| id.starts_with(prefix))
-                    {
-                        value
-                            .as_f64()
-                            .filter(|value| *value < preservation::AUTO_ACCEPT)
-                            .map(|value| (value, id))
-                    } else {
-                        None
-                    }
                 })
-                .collect();
-            worst.sort_by(|(a, id_a), (b, id_b)| a.total_cmp(b).then_with(|| id_a.cmp(id_b)));
-            if let Some((_, id)) = worst.first()
+                .min_by(|(id_a, a), (id_b, b)| a.total_cmp(b).then_with(|| id_a.cmp(id_b)));
+            if let Some((id, _)) = worst
                 && current_round.allow_loss_check(task.attempt.island)
                 && let Some((_, index)) = id.rsplit_once('_')
                 && let Ok(index) = index.parse::<usize>()
@@ -961,11 +954,10 @@ impl<A: EngineApi> Context<'_, A> {
     }
 
     async fn flagged(&self, island: &Island, entry: &Entry) -> Result<Vec<Value>> {
+        let belief = |value: &Value| value["violation_probability"].as_f64().unwrap_or_default();
         let mut spans = IndexMap::new();
         for evidence in self.diagnostics(island, entry).await? {
             let key = span_bounds(&evidence).expect("bound diagnostic span");
-            let belief =
-                |value: &Value| value["violation_probability"].as_f64().unwrap_or_default();
             if spans
                 .get(&key)
                 .is_none_or(|prior| belief(&evidence) > belief(prior))
@@ -974,12 +966,7 @@ impl<A: EngineApi> Context<'_, A> {
             }
         }
         let mut ordered: Vec<_> = spans.into_values().collect();
-        ordered.sort_by(|a, b| {
-            b["violation_probability"]
-                .as_f64()
-                .unwrap_or_default()
-                .total_cmp(&a["violation_probability"].as_f64().unwrap_or_default())
-        });
+        ordered.sort_by(|a, b| belief(b).total_cmp(&belief(a)));
         Ok(ordered)
     }
 
@@ -1016,7 +1003,7 @@ impl<A: EngineApi> Context<'_, A> {
             .cloned()
             .collect();
         for target in targets {
-            let sentence = string(target, "text");
+            let sentence = str_field(target, "text");
             let options = chains::variants(sentence, &allow);
             if options.is_empty() {
                 continue;
@@ -1048,7 +1035,7 @@ impl<A: EngineApi> Context<'_, A> {
                 format!(
                     "Picked the {} version of a sentence flagged for {}.",
                     name.replace('_', " "),
-                    self.parameter(string(target, "parameter_id")).label
+                    self.parameter(str_field(target, "parameter_id")).label
                 ),
                 target.clone(),
                 rewritten.clone(),

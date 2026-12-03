@@ -10,11 +10,11 @@ The returned document passed final validation. The CLI exits 0. See [final valid
 
 ### `FAIL`
 
-Final validation measured a failure on the assembled document. The CLI exits 1. See [outcomes](../learn/acceptance.md#outcomes) and [what a run returns](../learn/acceptance.md#what-a-run-returns).
+Final validation found a problem in the assembled document. The editor resumes the search. Bounded benchmark and historical runs can end here. See [outcomes](../learn/acceptance.md#outcomes) and [what a run returns](../learn/acceptance.md#what-a-run-returns).
 
 ### `INCOMPLETE`
 
-The run ended before final validation could decide. The CLI exits 1. See [outcomes](../learn/acceptance.md#outcomes) and [limits](../learn/limits.md#the-limits).
+The run ended before final validation could decide. The CLI exits 1. See [outcomes](../learn/acceptance.md#outcomes) and [limits](../learn/limits.md#stopping-by-hand).
 
 ### `NO_EDITABLE_CONTENT`
 
@@ -32,4 +32,4 @@ The document held only protected material and is returned unchanged; no paramete
 
 ## Run status
 
-The run screen and [`run_end`](events.md#run_end) also carry a status: `done` after final validation, `stopped` when a limit, patience or a stop ended the run, and `error` when an exception ended it. The outcome code, not the status, says whether the result passed.
+The run screen and [`run_end`](events.md#run_end) also carry a status: `done` after final validation, `stopped` after a user stop or a benchmark limit, and `error` when an exception ended it. The outcome code, not the status, says whether the result passed.

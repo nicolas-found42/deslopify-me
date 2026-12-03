@@ -14,6 +14,10 @@ use sha2::{Digest, Sha256};
 pub mod evaluation;
 
 pub const DEFAULT_JUDGE: &str = "typesafe/jev-1.14-20261014";
+pub(crate) fn judge_name(model: &str) -> &str {
+    model.strip_prefix("typesafe/").unwrap_or(model)
+}
+
 pub const LEGACY_SCORER_ORIGIN: &str = "typesafe_sdk";
 pub const NATIVE_SCORER_ORIGIN: &str = "typesafe_rust";
 pub const NATIVE_SCORER_VERSION: &str = concat!("native-rust/", env!("CARGO_PKG_VERSION"));

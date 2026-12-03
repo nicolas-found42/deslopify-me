@@ -50,7 +50,7 @@ Runs the [content gates](../learn/tries.md#the-content-gates) on the input again
 
 ## The app
 
-When you open Setup without an input file, explicit command-line options override saved settings, even when you pass a built-in default such as `--profile general`. Settings you omit keep their saved values.
+The app and command line use your saved team. Explicit writer choices apply to the current invocation.
 
 ### `--tui`
 
@@ -76,48 +76,6 @@ deslop draft.md --tui --no-hold
 
 Closes the app when the run ends, instead of waiting for a key. See [limits](../learn/limits.md#stopping-by-hand).
 
-## What is measured
-
-### `--profile`
-
-```sh
-deslop paper.md --profile academic
-```
-
-`general` (default) or `academic`. The profile gives the judge and writers the text's context. Both profiles require every parameter. See [profiles](../learn/profiles.md#profiles).
-
-### `--audience`
-
-```sh
-deslop notes.md --audience "statistics researchers"
-```
-
-The intended reader. Default: `source`, which keeps the audience the text implies. See [audience](../learn/profiles.md#audience).
-
-### `--allow`
-
-```sh
-deslop draft.md --allow robust,landscape
-```
-
-Comma-separated terms that may stay although a pattern flags them. See [allowed terms](../learn/profiles.md#allowed-terms).
-
-### `--battery`
-
-```sh
-deslop draft.md --battery battery_deslop.json
-```
-
-The battery file. Default: `battery_deslop.json`. A battery that lacks a parameter or a floor is refused. See [the battery](../learn/parameters.md#the-battery).
-
-### `--jev-model`
-
-```sh
-deslop draft.md --jev-model typesafe/jev-1.14-20261014
-```
-
-The judge model on OpenRouter. Default: `typesafe/jev-1.14-20261014`. A different judge does not inherit the floors' calibration. See [the judge](../learn/writers-and-judge.md#the-judge).
-
 ## Writers
 
 ### `--writers`
@@ -126,7 +84,7 @@ The judge model on OpenRouter. Default: `typesafe/jev-1.14-20261014`. A differen
 deslop draft.md --writers groq:openai/gpt-oss-20b,deepseek/deepseek-v4-flash
 ```
 
-Comma-separated writers, each `provider:model`. Repeat a writer to give it more of the tries. Default: `deepseek/deepseek-v4-flash,mistralai/mistral-nemo`. See [the writer team](../learn/writer-team.md#writers-and-providers).
+Comma-separated writers, each `provider:model`. Repeat a writer to give it more of the tries. On first use, create your team in the app or supply this option. See [the writer team](../learn/writer-team.md#writers-and-providers).
 
 ### `--price`
 
@@ -134,7 +92,7 @@ Comma-separated writers, each `provider:model`. Repeat a writer to give it more 
 deslop draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
 ```
 
-Sets the dollars per million input and output tokens for a matching writer or fallback writer. A price override keeps the selected team unless you also pass `--writers`. `SPEC=free` counts the writer as free, and `SPEC=skip` leaves its spend out of the budget. Repeatable. See [prices](../learn/writer-team.md#prices).
+Sets the dollars per million input and output tokens for a matching writer or fallback writer. A price override keeps the selected team unless you also pass `--writers`. `SPEC=free` counts the writer as free, and `SPEC=skip` leaves its spend out of the cost estimate. Repeatable. See [prices](../learn/writer-team.md#prices).
 
 ### `--escalate`
 
@@ -144,100 +102,6 @@ deslop draft.md --escalate openrouter:deepseek/deepseek-v4-pro
 
 Sets an optional fallback writer using `provider:model`. Pass `--escalate ''` to clear a saved fallback when opening Setup. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, open **Writer team** and use **Choose writer** under **Fallback writer**. See [how the app uses a fallback writer](../learn/search.md#escalation).
 
-### `--temp`
+## Editing policy
 
-```sh
-deslop draft.md --temp 0.2,0.5
-```
-
-The writer temperature range, `low,high`. Each try draws its temperature from it. Default: `0.2,0.5`. See [a try](../learn/tries.md#a-try).
-
-### `--system-file`
-
-```sh
-deslop draft.md --system-file prompts/plain.txt
-```
-
-A writer system prompt to use instead of the built-in one. The preservation instructions are still added. See [writers](../learn/writers-and-judge.md#writers).
-
-## The search
-
-### `--k`
-
-```sh
-deslop draft.md --k 12
-```
-
-Tries per round for each unit still searching, spread over the writers. Default: 12. See [rounds](../learn/search.md#rounds).
-
-### `--patience`
-
-```sh
-deslop draft.md --patience 6
-```
-
-A unit stops after this many rounds without a new best text. Default: 6. See [patience](../learn/search.md#patience).
-
-### `--polish`
-
-```sh
-deslop draft.md --polish 2
-```
-
-Rounds a passing unit keeps searching without a new best. Default: 0. See [polish](../learn/search.md#polish).
-
-### `--unit-words`
-
-```sh
-deslop draft.md --unit-words 220
-```
-
-The size of a unit, in words. Default: 220. See [units](../learn/units.md#units).
-
-### `--target-grade`
-
-```sh
-deslop draft.md --polish 2 --target-grade 0.9
-```
-
-A mean score that polishing aims for, after every floor passes. Default: none. See [acceptance](../learn/acceptance.md#outcomes).
-
-## Limits
-
-### `--budget`
-
-```sh
-deslop draft.md --budget 0.50
-```
-
-Stops before the next round once judge and writer spend reaches this many dollars. 0 means no budget. Default: 1.00. See [budget](../learn/limits.md#budget).
-
-### `--max-rounds`
-
-```sh
-deslop draft.md --max-rounds 5
-```
-
-Stops after this many rounds. 0 means no limit, the default. Alias: `--max-iters`. See [limits](../learn/limits.md#the-limits).
-
-### `--time-limit`
-
-```sh
-deslop draft.md --time-limit 5m
-```
-
-Stops after this long, cutting the round in progress. Takes `90s`, `5m` or `1h`. Default: none. See [time limit](../learn/limits.md#time-limit).
-
-## Removed overrides
-
-### `--tolerance`
-
-```sh
-deslop draft.md --tolerance 0
-```
-
-Accepted for compatibility. Only 0 is valid, because every parameter is mandatory. See [floors](../learn/parameters.md#floors).
-
-### `--threshold`
-
-Removed. Supplying it is an error: each parameter's floor lives in the battery. See [the battery](../learn/parameters.md#the-battery).
+Every run uses the general profile and the audience implied by the source. The judge and the 31 mandatory floors come from the bundled policy. Sections target 220 words. Each round schedules one try per writer slot per active section with temperatures from 0.2 to 0.5. The run finishes when the document passes final verification or you stop it. Press Ctrl+C once to finish the round or twice to stop immediately. See [the search](../learn/search.md) and [stopping a run](../learn/limits.md).

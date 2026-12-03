@@ -2,16 +2,14 @@
 //! invalidate independently so changing the selected run does not clear the screen.
 
 use crate::ui::terminal::{
-    ENTER_SCREEN, ScrollRow, ScrollThumb, cell_prefix, leave_screen, set_tty_output_flags,
-    tty_attributes,
+    Screen, ScrollRow, ScrollThumb, cell_prefix, set_tty_output_flags, tty_attributes,
 };
 use std::io::{self, Write as _};
 use std::time::{Duration, Instant};
 
-use crossterm::terminal;
 use unicode_width::UnicodeWidthStr;
 
-use super::super::report::{Style, wrap};
+use super::super::report::{Lines, Style, wrap};
 use super::{KEYS, TextRun, Watcher};
 
 const HOME: &str = "\x1b[1;1H";
@@ -151,19 +149,9 @@ impl Draw {
 
         let detail_height = height.saturating_sub(list.len() + top.len() + footer.len() + 1);
         let content = watcher.detail()?;
-        let lines = |width| {
-            content
-                .iter()
-                .flat_map(|(style, row)| {
-                    wrap(row, width)
-                        .into_iter()
-                        .map(|line| (*style, screen_text(&line)))
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut initial_details = lines(inner);
+        let mut initial_details = detail_lines(&content, inner);
         let details = if initial_details.len() > detail_height && width > 4 {
-            lines(inner - BAR_WIDTH)
+            detail_lines(&content, inner - BAR_WIDTH)
         } else {
             initial_details.clone()
         };
@@ -375,6 +363,17 @@ impl Draw {
     }
 }
 
+fn detail_lines(content: &[(Style, String)], width: usize) -> Lines {
+    content
+        .iter()
+        .flat_map(|(style, row)| {
+            wrap(row, width)
+                .into_iter()
+                .map(|line| (*style, screen_text(&line)))
+        })
+        .collect()
+}
+
 fn option(run: &TextRun, width: usize, selected: bool) -> String {
     let (status, style) = run.status();
     let original = screen_text(&run.name);
@@ -406,7 +405,7 @@ fn option(run: &TextRun, width: usize, selected: bool) -> String {
 }
 
 pub(super) struct Terminal {
-    out: io::Stderr,
+    screen: Screen,
     pub(super) top_height: usize,
     pub(super) list_height: usize,
     previous: Option<Draw>,
@@ -417,22 +416,21 @@ pub(super) struct Terminal {
 impl Terminal {
     pub(super) fn open() -> io::Result<Self> {
         let attributes = tty_attributes(libc::STDIN_FILENO);
-        terminal::enable_raw_mode()?;
-        let mut terminal = Self {
-            out: io::stderr(),
+        let screen = Screen::enter(|| {
+            // The watcher keeps the shell's output translation when available.
+            if let Ok(attributes) = attributes {
+                let _ = set_tty_output_flags(attributes.c_oflag);
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            screen,
             top_height: 0,
             list_height: 0,
             previous: None,
             has_scrolled: false,
             quit_notice: None,
-        };
-        // Keep the terminal's existing output translation (usually LF to
-        // CRLF). The watcher changes input and cursor handling only.
-        if let Ok(attributes) = attributes {
-            let _ = set_tty_output_flags(attributes.c_oflag);
-        }
-        terminal.out.write_all(ENTER_SCREEN.as_bytes())?;
-        Ok(terminal)
+        })
     }
 
     fn layout(&self, watcher: &mut Watcher<'_>) -> io::Result<Draw> {
@@ -452,8 +450,8 @@ impl Terminal {
 
     fn emit(&mut self, output: Vec<String>) -> io::Result<()> {
         if !output.is_empty() {
-            self.out.write_all(output.join("\n").as_bytes())?;
-            self.out.write_all(HOME.as_bytes())?;
+            self.screen.output.write_all(output.join("\n").as_bytes())?;
+            self.screen.output.write_all(HOME.as_bytes())?;
         }
         Ok(())
     }
@@ -462,7 +460,7 @@ impl Terminal {
         self.top_height = draw.top.len();
         self.list_height = draw.list.len();
         self.previous = Some(draw);
-        self.out.flush()
+        self.screen.output.flush()
     }
 
     pub(super) fn mount(&mut self, watcher: &mut Watcher<'_>) -> io::Result<()> {
@@ -537,15 +535,7 @@ impl Terminal {
             rows.extend(draw.border());
             let updated_content = if previous.detail_bar.is_some() {
                 let width = draw.width.saturating_sub(2 + BAR_WIDTH);
-                watcher
-                    .detail()?
-                    .into_iter()
-                    .flat_map(move |(style, row)| {
-                        wrap(&row, width)
-                            .into_iter()
-                            .map(move |line| (style, screen_text(&line)))
-                    })
-                    .collect::<Vec<_>>()
+                detail_lines(&watcher.detail()?, width)
             } else {
                 draw.initial_details.clone()
             };
@@ -642,7 +632,7 @@ impl Terminal {
         self.emit(rows.clone())?;
         self.emit(rows)?;
         self.quit_notice = Some(Instant::now());
-        self.out.flush()
+        self.screen.output.flush()
     }
 
     pub(super) fn expire_notice(&mut self) -> io::Result<()> {
@@ -653,15 +643,9 @@ impl Terminal {
             self.quit_notice = None;
             if let Some(draw) = &self.previous {
                 self.emit(draw.full(Render::Full))?;
-                self.out.flush()?;
+                self.screen.output.flush()?;
             }
         }
         Ok(())
-    }
-}
-
-impl Drop for Terminal {
-    fn drop(&mut self) {
-        leave_screen(&mut self.out);
     }
 }

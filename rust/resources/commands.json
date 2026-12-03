@@ -1,29 +1,18 @@
 {
   "deslop": {
     "prog": "deslop",
-    "description": "Edit formulaic writing while keeping its meaning. To paste a draft and choose settings, open the app from a terminal with: deslop",
+    "description": "Edit formulaic writing while keeping its meaning. To choose a writer team and paste a draft, open the app from a terminal with: deslop",
     "epilog": "Edit a UTF-8 plain-text file: deslop draft.txt -o edited.txt\nCheck protected details offline: deslop edited.txt --check-against draft.txt\nOnline editing sends the text to your writers and the Jev checker. The checker requires OPENROUTER_API_KEY. Open F1 help in the app for connection instructions.",
     "groups": {
       "Open the app or supply text": ["input", "tui", "no_hold", "here"],
       "Save or copy the result": ["output", "out_dir", "copy"],
-      "Choose writers and checks": ["profile", "audience", "check_against", "threshold", "allow", "writers", "price", "escalate", "system_file", "jev_model", "battery"],
-      "Adjust the search and spending limits": ["budget", "k", "patience", "tolerance", "polish", "max_iters", "time_limit", "target_grade", "unit_words", "temp"]
+      "Writer team": ["writers", "price", "escalate"],
+      "Offline checks": ["check_against"]
     },
     "actions": [
       {
         "dest": "input",
         "help": ["text file to deslopify, or - for stdin; with no input on a terminal the app opens"]
-      },
-      {
-        "options": ["--profile"],
-        "choices": ["general", "academic"],
-        "default": "general",
-        "help": ["choose the writing context; both profiles require all parameters and bidirectional semantic review"]
-      },
-      {
-        "options": ["--audience"],
-        "default": "source",
-        "help": ["intended reader, such as \"statistics researchers\"; default preserves the source audience"]
       },
       {
         "options": ["--check-against"],
@@ -36,76 +25,7 @@
         "help": ["write the result here instead of stdout"]
       },
       {
-        "options": ["--budget"],
-        "type": "float",
-        "default": 1.0,
-        "help": ["spending target in US dollars for the checker and writers, checked between rounds; 0 = no limit (default 1.00)"]
-      },
-      {
-        "options": ["--k"],
-        "type": "int",
-        "default": 12,
-        "help": ["number of edits proposed per text section in each round (default 12)"]
-      },
-      {
-        "options": ["--patience"],
-        "type": "int",
-        "default": 6,
-        "help": ["a unit stops after this many rounds without a new best (default 6)"]
-      },
-      {
-        "options": ["--tolerance"],
-        "type": "int",
-        "default": 0,
-        "help": ["compatibility option; only 0 is valid because every parameter is mandatory"]
-      },
-      {
-        "options": ["--polish"],
-        "type": "int",
-        "default": 0,
-        "help": ["optional extra search after all floors pass; stop after this many rounds without improvement (default 0)"]
-      },
-      {
-        "options": ["--max-iters", "--max-rounds"],
-        "type": "int",
-        "default": 0,
-        "help": ["stop after this many rounds; 0 = none (default)"]
-      },
-      {
-        "options": ["--time-limit"],
-        "metavar": "DURATION",
-        "help": ["stop after this long, cutting a round in progress: 90s, 5m, 1h (default: none)"]
-      },
-      {
-        "options": ["--target-grade"],
-        "type": "float",
-        "metavar": "MEAN",
-        "help": ["optional diagnostic mean target for polishing; cannot bypass any floor or final validation (default: none)"]
-      },
-      {
-        "options": ["--threshold"],
-        "type": "float",
-        "help": ["removed override: supplying it is an error; edit versioned per-", "parameter floors in the battery"]
-      },
-      {
-        "options": ["--unit-words"],
-        "type": "int",
-        "default": 220,
-        "help": ["a long text is split into units of about this many words (default 220)"]
-      },
-      {
-        "options": ["--temp"],
-        "default": "0.2,0.5",
-        "help": ["how much writer responses can vary; enter low,high from 0 to 2 (equal numbers use a fixed value) (default 0.2,0.5)"]
-      },
-      {
-        "options": ["--allow"],
-        "default": "",
-        "help": ["comma-", "separated terms allowed in context; shared by localization, judging and writer feedback (for example 'robust,landscape')"]
-      },
-      {
         "options": ["--writers"],
-        "default": "deepseek/deepseek-v4-flash,mistralai/mistral-nemo",
         "help": ["comma-", "separated writer models, each `provider:model` (providers: openrouter, groq, zai, zai-", "coding, ollama, meta, opencode-", "go); a bare id is an OpenRouter model"]
       },
       {
@@ -113,29 +33,13 @@
         "kind": "Append",
         "default": [],
         "metavar": "SPEC=IN,OUT",
-        "help": ["$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the budget; repeatable"]
+        "help": ["$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the cost estimate; repeatable"]
       },
       {
         "options": ["--escalate"],
         "default": "",
         "metavar": "SPEC",
         "help": ["a stronger writer, `provider:model`, for the one-", "sentence edits of a unit that has stalled for two rounds; priced like --writers (default: none)"]
-      },
-      {
-        "options": ["--system-file"],
-        "type": "Path",
-        "help": ["a writer system prompt to use instead of engine.SYSTEM_PROMPT (compare prompts with deslop-bench --system-", "file)"]
-      },
-      {
-        "options": ["--jev-model"],
-        "default": "typesafe/jev-1.14-20261014",
-        "help": ["model ID for the Jev checker (default typesafe/jev-1.14-20261014)"]
-      },
-      {
-        "options": ["--battery"],
-        "type": "Path",
-        "default": "@battery",
-        "help": ["battery json (default battery_deslop.json)"]
       },
       {
         "options": ["--out-dir"],

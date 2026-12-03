@@ -153,6 +153,12 @@ pub struct Snapshot {
     pub abort_requested: bool,
 }
 
+impl Snapshot {
+    pub(crate) fn is_finished(&self) -> bool {
+        matches!(self.status.as_str(), "done" | "stopped" | "error")
+    }
+}
+
 enum EventLog {
     Starting(Vec<String>),
     Active,

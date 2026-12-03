@@ -51,34 +51,16 @@ pub(crate) fn append_text(output: &mut String, text: &str) {
     }
 }
 
-fn append_byte(output: &mut String, byte: u8) {
-    debug_assert!(byte >= 0x80);
-    output.push(ESCAPE);
-    output.push(char::from_u32(TAG_BASE + u32::from(byte)).expect("byte escape tag"));
-}
-
-pub fn decode(mut bytes: &[u8]) -> String {
-    let mut output = String::new();
-    loop {
-        match std::str::from_utf8(bytes) {
-            Ok(text) => {
-                append_text(&mut output, text);
-                return output;
-            }
-            Err(error) => {
-                let (valid, invalid) = bytes.split_at(error.valid_up_to());
-                append_text(
-                    &mut output,
-                    std::str::from_utf8(valid).expect("validated UTF-8 prefix"),
-                );
-                let (escaped, rest) = invalid.split_at(error.error_len().unwrap_or(invalid.len()));
-                for byte in escaped {
-                    append_byte(&mut output, *byte);
-                }
-                bytes = rest;
-            }
+pub fn decode(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        append_text(&mut output, chunk.valid());
+        for &byte in chunk.invalid() {
+            output.push(ESCAPE);
+            output.push(char::from_u32(TAG_BASE + u32::from(byte)).expect("byte escape tag"));
         }
     }
+    output
 }
 
 /// Restore bytes in strings created by the POSIX argument and path adapters.
@@ -129,15 +111,6 @@ pub fn backslash_replace(input: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(result)
-}
-
-pub(crate) struct InputText {
-    pub(crate) value: String,
-    pub(crate) invalid_utf8_at: Option<usize>,
-}
-
-pub(crate) fn decode_stdin(bytes: &[u8], offline: bool) -> Result<InputText, ()> {
-    crate::stdio::STREAM_STYLE.decode(bytes, offline)
 }
 
 pub(crate) fn color_enabled(stream: &impl IsTerminal) -> bool {

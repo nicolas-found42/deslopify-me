@@ -20,7 +20,7 @@ deslop draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash,mis
 
 ### `openrouter`
 
-OpenRouter. It also serves the judge, so its key is always required. Each call reports its own cost. Default writers run here with a price cap per request. See [prices](../learn/writer-team.md#prices).
+OpenRouter. It also serves the judge, so its key is always required. Each call reports its own cost. OpenRouter writer requests include a price cap. See [prices](../learn/writer-team.md#prices).
 
 ### `groq`
 

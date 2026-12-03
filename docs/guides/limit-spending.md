@@ -1,33 +1,11 @@
-# Limit what a run spends
+# Manage editing costs
 
-The end result: a run that stops near a dollar amount or a time, and still returns its safest text.
+Set a spending limit in your provider account before starting. Editing continues until the document passes or you stop it.
 
-This guide assumes [limits](../learn/limits.md) and [prices](../learn/writer-team.md#prices).
+## Choose the team
 
-## Set a budget
-
-```sh
-deslop draft.md --budget 0.10 -o edited.md
-```
-
-[`--budget`](../reference/cli.md#--budget) stops the run before the next round once the judge and writers have spent ten cents. [Budget](../learn/limits.md#budget) explains why a run can spend a little past it.
-
-## Bound the rounds or the time as well
-
-```sh
-deslop draft.md --budget 0.10 --max-rounds 5 --time-limit 10m -o edited.md
-```
-
-[`--max-rounds`](../reference/cli.md#--max-rounds) and [`--time-limit`](../reference/cli.md#--time-limit) end the run, whichever comes first.
-
-## Make each round cheaper
-
-```sh
-deslop draft.md --k 6 --writers deepseek/deepseek-v4-flash -o edited.md
-```
-
-[`--k`](../reference/cli.md#--k) sets the tries per round for each unit. Fewer tries cost less per round and find a passing edit more slowly.
+Each writer slot adds one scheduled try per active section. Start with one writer for a smaller first round. Use **Test team** to check the connection before pasting a long draft.
 
 ## Read what it spent
 
-The CLI prints the cost after the run. The [report](../reference/run-folder.md#report.md) splits it between the judge and each writer. [Prices](../learn/writer-team.md#prices) explains "not counted" and "plan".
+The dashboard shows estimated spend. Press **s** to finish the current round or **x** to stop immediately. For a file or pipe run, press Ctrl+C once or twice. The [report](../reference/run-folder.md#report.md) splits recorded costs between the judge and writers.

@@ -18,22 +18,13 @@ const PRESERVATION_CONTRACT: &str = concat!(
     "Use the smallest edits needed for the contextual criteria; leave acceptable wording unchanged.",
 );
 
-#[derive(Clone, Debug)]
-pub struct WriterSpec {
-    pub extra_body: Option<Value>,
-    pub max_tokens: u64,
-    pub json_mode: bool,
-    pub concurrency: Option<usize>,
-}
-
-impl Default for WriterSpec {
-    fn default() -> Self {
-        Self {
-            extra_body: None,
-            max_tokens: 1500,
-            json_mode: true,
-            concurrency: None,
-        }
+crate::struct_defaults! {
+    #[derive(Clone, Debug)]
+    pub struct WriterSpec {
+        extra_body: Option<Value> = None;
+        max_tokens: u64 = 1500;
+        json_mode: bool = true;
+        concurrency: Option<usize> = None;
     }
 }
 

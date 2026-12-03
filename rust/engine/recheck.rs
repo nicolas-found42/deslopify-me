@@ -27,12 +27,12 @@ impl AuditRechecks {
     /// A passing audit produces an empty set of readings.
     pub(crate) fn start(audit: &Audit) -> Option<Self> {
         let mut rows = Rechecks::default();
-        for (id, value) in audit.checked() {
+        for (id, value) in audit.checked_entries() {
             if let Some(score) = value.as_f64().filter(|score| *score < AUTO_ACCEPT) {
                 if score < AUTO_ACCEPT - RECHECK_BAND {
                     return None;
                 }
-                rows.include(id, score, AUTO_ACCEPT);
+                rows.include(id.clone(), score, AUTO_ACCEPT);
             }
         }
         Some(Self { rows })

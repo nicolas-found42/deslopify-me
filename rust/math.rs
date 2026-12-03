@@ -37,12 +37,7 @@ pub(crate) fn binomial_upper(errors: usize, count: usize, confidence: f64) -> f6
     // log C(n, k) from its product formula, taking the shorter side by symmetry.
     let log_combinations =
         compensated_sum((1..=short).map(|k| ((count - short) as f64 / k as f64).ln_1p()));
-    let (mut low, mut high) = (errors as f64 / count as f64, 1.0);
-    for _ in 0..70 {
-        let p = low.midpoint(high);
-        if p == low || p == high {
-            break;
-        }
+    let result = bisect(errors as f64 / count as f64, 1.0, |p| {
         // At p >= k/n the largest term in P(X <= k) is the mass at k.
         // Scale by that mass before summing the tail to avoid underflow.
         let log_mass = log_combinations + errors as f64 * p.ln() + complement as f64 * (-p).ln_1p();
@@ -54,13 +49,8 @@ pub(crate) fn binomial_upper(errors: usize, count: usize, confidence: f64) -> f6
                 (relative_mass > 0.0).then_some(relative_mass)
             })),
         );
-        if log_mass + tail.ln() > log_alpha {
-            low = p;
-        } else {
-            high = p;
-        }
-    }
-    let result = low.midpoint(high);
+        log_mass + tail.ln() > log_alpha
+    });
     BINOMIAL_CACHE.with_borrow_mut(|cache| {
         if cache.len() >= 32768 {
             cache.clear();
@@ -136,6 +126,21 @@ pub(crate) fn round(value: f64, digits: usize) -> f64 {
     format!("{value:.digits$}").parse().unwrap_or(value)
 }
 
+fn bisect(mut low: f64, mut high: f64, below: impl Fn(f64) -> bool) -> f64 {
+    for _ in 0..70 {
+        let middle = low.midpoint(high);
+        if middle == low || middle == high {
+            break;
+        }
+        if below(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low.midpoint(high)
+}
+
 fn normal_critical_value(confidence: f64) -> f64 {
     // Invert the two-sided tail erfc(z / sqrt(2)) at the upper quantile
     // used by the Wilson interval.
@@ -147,19 +152,9 @@ fn normal_critical_value(confidence: f64) -> f64 {
     if tail == 1.0 {
         return 0.0;
     }
-    let (mut low, mut high) = (0.0_f64, 10.0_f64);
-    for _ in 0..70 {
-        let middle = low.midpoint(high);
-        if middle == low || middle == high {
-            break;
-        }
-        if libm::erfc(middle / std::f64::consts::SQRT_2) > tail {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    let z = low.midpoint(high);
+    let z = bisect(0.0, 10.0, |middle| {
+        libm::erfc(middle / std::f64::consts::SQRT_2) > tail
+    });
     NORMAL_CACHE.set(Some((key, z)));
     z
 }

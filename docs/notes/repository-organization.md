@@ -6,7 +6,7 @@ The app ships as one Cargo package with six command entry points. The CLI and te
 
 | Area | Responsibility |
 | --- | --- |
-| [Cargo manifest](../../Cargo.toml) and [entry points](../../rust/bin/) | Define and dispatch the six commands listed in the [reference](../reference/tools.md). |
+| [Cargo manifest](../../Cargo.toml) and [entry points](../../src/bin/) | Define and dispatch the six commands listed in the [reference](../reference/tools.md). |
 | [Runner](../../rust/runner.rs), [engine](../../rust/engine.rs), and [providers](../../rust/providers.rs) | Resolve settings and output paths, run the search, and call model providers. |
 | [Terminal app](../../rust/ui.rs) and [observer](../../rust/observe.rs) | Render the setup and run screens, inspect saved events, and follow active runs. |
 | [Battery](../../rust/battery.rs), [preservation](../../rust/preservation.rs), and [units](../../rust/units.rs) | Load and validate the mandatory policy, bind protected content to the source, and split text into passages. |

@@ -3,12 +3,12 @@
 mod dashboard;
 mod dialog;
 mod edit;
-mod guide;
 mod picker;
 mod policy;
 mod setup;
 mod summary;
 pub(crate) mod terminal;
+pub(crate) mod text;
 
 use crate::{
     clipboard,
@@ -20,10 +20,10 @@ use crossterm::event::{
     MouseEventKind,
 };
 use dashboard::{Action, Dashboard};
-use dialog::{Menu, Prompt, PromptAction, PromptKind};
-use guide::Guide;
+use dialog::{Guide, Menu, Prompt, PromptAction, PromptKind};
+
 use picker::{Picker, PickerAction};
-use serde_json::{Value, json};
+use serde_json::Value;
 use setup::{Control, Setup};
 use std::{
     collections::HashSet,
@@ -38,18 +38,38 @@ use terminal::{DamageRegion, Frame, LIGHT, Style, Terminal, rgb};
 
 const TEST_PROMPT: &str = "CURRENT TEXT:\nIt is, truly, a robust and seamless tool.\n\nFOCUS FOR THIS ATTEMPT: Cut filler and stock words. Change nothing else.";
 
+/// Move through a list or reading pane. Rendering clamps unbounded reading offsets.
+fn navigate(row: usize, key: KeyCode, page: usize, last: usize) -> usize {
+    match key {
+        KeyCode::Up => row.saturating_sub(1),
+        KeyCode::Down => row.saturating_add(1).min(last),
+        KeyCode::PageUp => row.saturating_sub(page),
+        KeyCode::PageDown => row.saturating_add(page).min(last),
+        KeyCode::Home => 0,
+        KeyCode::End => last,
+        _ => row,
+    }
+}
+
+/// Scroll just far enough to keep the selected rows in view.
+fn reveal(offset: usize, rows: std::ops::Range<usize>, height: usize) -> usize {
+    offset.min(rows.start).max(rows.end.saturating_sub(height))
+}
+
 enum Layer {
     None,
     Guide(Guide),
     Prompt(Prompt),
     Picker(Picker),
-    Sections(Menu<Action>),
-    Replace(Menu<Replace>),
-    Choices(usize, Menu<String>),
+    Menu {
+        items: Menu<MenuAction>,
+        toggle: Option<KeyCode>,
+    },
 }
 
 #[derive(Clone)]
-enum Replace {
+enum MenuAction {
+    Dashboard(Action),
     Rename(PathBuf),
     Replace(PathBuf),
     Cancel,
@@ -81,7 +101,6 @@ struct App<'a> {
     pending_notices: usize,
     local_clipboard: String,
     writer_checks: Option<Receiver<(Member, String)>>,
-    judges: Option<Receiver<Vec<String>>>,
     running: bool,
     setup_height: Option<usize>,
     reused_result: bool,
@@ -92,23 +111,6 @@ struct App<'a> {
 
 impl<'a> App<'a> {
     fn new(settings: Value, text: &str, options: &'a Value) -> Self {
-        let judges = providers::provider(providers::OPENROUTER)
-            .filter(|p| p.key().is_some())
-            .map(|_| {
-                let (send, receive) = mpsc::channel();
-                thread::spawn(move || {
-                    if let Ok(models) = providers::list_models(providers::OPENROUTER, false) {
-                        let _ = send.send(
-                            models
-                                .into_iter()
-                                .filter(|model| model.id.starts_with("typesafe/"))
-                                .map(|model| model.id)
-                                .collect(),
-                        );
-                    }
-                });
-                receive
-            });
         Self {
             setup: Setup::new(settings, text),
             options,
@@ -123,7 +125,6 @@ impl<'a> App<'a> {
             pending_notices: 0,
             local_clipboard: String::new(),
             writer_checks: None,
-            judges,
             running: true,
             setup_height: None,
             reused_result: false,
@@ -133,34 +134,19 @@ impl<'a> App<'a> {
         }
     }
 
-    fn start(&mut self, save: bool) {
-        let settings = if save {
-            let settings = match self.setup.collect() {
-                Ok(settings) => settings,
-                Err((i, problem)) => {
-                    self.setup.show_field_problem(i, problem);
-                    return;
-                }
-            };
-            let problems = self.setup.problems(&settings);
-            self.setup.problems_open = !problems.is_empty();
-            if !problems.is_empty() {
-                self.setup.refresh_validation = true;
-                if self.setup.draft.text.trim().is_empty() {
-                    self.setup.select(Control::Draft);
-                } else {
-                    self.setup.reveal_problems = true;
-                }
-                return;
+    fn start(&mut self) {
+        let settings = self.setup.settings();
+        let problems = self.setup.problems(&settings);
+        self.setup.problems_open = !problems.is_empty();
+        if !problems.is_empty() {
+            self.setup.refresh_validation = true;
+            if self.setup.draft.text.trim().is_empty() {
+                self.setup.select(Control::Draft);
+            } else {
+                self.setup.reveal_problems = true;
             }
-            runner::save_settings(&settings);
-            self.setup.settings = settings.clone();
-            settings
-        } else {
-            self.setup.settings.clone()
-        };
-        let mut settings = settings;
-        settings["endless"] = json!(true);
+            return;
+        }
         let directory = if self.last_run.is_none() {
             self.options["out_dir"].as_str().map(crate::arguments::path)
         } else {
@@ -179,6 +165,14 @@ impl<'a> App<'a> {
         }
     }
 
+    fn paste_draft(&mut self, text: &str) {
+        self.setup.select(Control::Draft);
+        self.setup.draft.insert(&crate::normalize_newlines(text));
+        if !self.setup.draft.text.trim().is_empty() {
+            self.start();
+        }
+    }
+
     fn tick(&mut self) {
         if let Some(checks) = &self.writer_checks {
             for (member, status) in checks.try_iter() {
@@ -192,14 +186,6 @@ impl<'a> App<'a> {
                     self.setup.writer_status.insert(member.spec(), status);
                 }
             }
-        }
-        if let Some(models) = self.judges.as_ref().and_then(|recv| recv.try_recv().ok()) {
-            for model in models {
-                if !self.setup.judge_options.contains(&model) {
-                    self.setup.judge_options.push(model);
-                }
-            }
-            self.judges = None;
         }
         if let Layer::Picker(picker) = &mut self.layer {
             picker.tick();
@@ -245,7 +231,7 @@ impl<'a> App<'a> {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key, width, height),
             Event::Paste(text) if !text.is_empty() => match &mut self.layer {
-                Layer::None if !self.showing_run => self.setup.paste(&text),
+                Layer::None if !self.showing_run => self.paste_draft(&text),
                 Layer::Prompt(prompt) => {
                     if let Some(editor) = prompt.focused_editor() {
                         editor.insert(edit::first_line(&text));
@@ -294,29 +280,11 @@ impl<'a> App<'a> {
                 self.apply_picker(action, single);
                 return;
             }
-            Layer::Sections(menu) => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('g')) {
+            Layer::Menu { items, toggle } => {
+                if key.code == KeyCode::Esc || Some(key.code) == *toggle {
                     self.layer = Layer::None;
-                } else if let Some(action) = menu.key(key, height) {
-                    self.layer = Layer::None;
-                    self.action(action);
-                }
-                return;
-            }
-            Layer::Replace(menu) => {
-                if key.code == KeyCode::Esc {
-                    self.layer = Layer::None;
-                } else if let Some(action) = menu.key(key, height) {
-                    self.replace_action(action);
-                }
-                return;
-            }
-            Layer::Choices(index, menu) => {
-                if key.code == KeyCode::Esc {
-                    self.layer = Layer::None;
-                } else if let Some(selection) = menu.key(key, height) {
-                    self.setup.choose(*index, selection);
-                    self.layer = Layer::None;
+                } else if let Some(action) = items.key(key, height) {
+                    self.menu_action(action);
                 }
                 return;
             }
@@ -334,17 +302,12 @@ impl<'a> App<'a> {
             KeyCode::Char('o') if ctrl => self.activate(Control::Load),
             KeyCode::Char('n') if ctrl => self.activate(Control::Add),
             KeyCode::Char('t') if ctrl => self.activate(Control::Test),
-            KeyCode::Char('r') if ctrl => self.start(true),
+            KeyCode::Char('r') if ctrl => self.start(),
             KeyCode::Tab => self.setup.tab(false),
             KeyCode::BackTab => self.setup.tab(true),
             KeyCode::PageUp => self.setup.page(-1, height),
             KeyCode::PageDown => self.setup.page(1, height),
-            KeyCode::Enter | KeyCode::Up | KeyCode::Down | KeyCode::Char(' ')
-                if matches!(self.setup.focus, Control::Field(0 | 3)) =>
-            {
-                self.activate(self.setup.focus)
-            }
-            KeyCode::Enter if !matches!(self.setup.focus, Control::Draft | Control::Field(_)) => {
+            KeyCode::Enter if !matches!(self.setup.focus, Control::Draft) => {
                 self.activate(self.setup.focus)
             }
             KeyCode::Char('a') if self.setup.focus == Control::Team && !ctrl => {
@@ -370,6 +333,18 @@ impl<'a> App<'a> {
             || !matches!(key.code, KeyCode::Char('c' | 'x' | 'v'))
         {
             return false;
+        }
+        if key.code == KeyCode::Char('v') && !self.showing_run && matches!(self.layer, Layer::None)
+        {
+            if let Some(text) = clipboard::read()
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    (!self.local_clipboard.is_empty()).then(|| self.local_clipboard.clone())
+                })
+            {
+                self.paste_draft(&text);
+            }
+            return true;
         }
         let focused = match &mut self.layer {
             Layer::None if !self.showing_run => self.setup.focused_editor(),
@@ -428,9 +403,7 @@ impl<'a> App<'a> {
                 Layer::Guide(guide) => guide.scroll_by(distance),
                 Layer::Prompt(prompt) => prompt.scroll_by(distance, x, y, width, height),
                 Layer::Picker(picker) => picker.scroll(distance, x, y),
-                Layer::Sections(menu) => menu.scroll_by(distance),
-                Layer::Replace(menu) => menu.scroll_by(distance),
-                Layer::Choices(_, menu) => menu.scroll_by(distance),
+                Layer::Menu { items, .. } => items.scroll_by(distance),
             }
             return;
         }
@@ -462,27 +435,11 @@ impl<'a> App<'a> {
                 let action = picker.select_click(x, y, width, height);
                 self.apply_picker(action, single);
             }
-            Layer::Sections(menu) => {
-                if menu.cancel_hit(x, y, width, height) {
+            Layer::Menu { items, .. } => {
+                if items.cancel_hit(x, y, width, height) {
                     self.layer = Layer::None;
-                } else if let Some(action) = menu.click(x, y, width, height) {
-                    self.layer = Layer::None;
-                    self.action(action);
-                }
-            }
-            Layer::Replace(menu) => {
-                if menu.cancel_hit(x, y, width, height) {
-                    self.layer = Layer::None;
-                } else if let Some(action) = menu.click(x, y, width, height) {
-                    self.replace_action(action);
-                }
-            }
-            Layer::Choices(index, menu) => {
-                if menu.cancel_hit(x, y, width, height) {
-                    self.layer = Layer::None;
-                } else if let Some(selection) = menu.click(x, y, width, height) {
-                    self.setup.choose(*index, selection);
-                    self.layer = Layer::None;
+                } else if let Some(action) = items.click(x, y, width, height) {
+                    self.menu_action(action);
                 }
             }
             Layer::None if self.showing_run => self.action(self.dashboard.click(x, y)),
@@ -511,6 +468,7 @@ impl<'a> App<'a> {
             PickerAction::Close => self.layer = Layer::None,
             PickerAction::Pick(models) => {
                 self.setup.pick_models(models, single);
+                runner::save_settings(&self.setup.settings());
                 self.layer = Layer::None;
                 if single
                     && self
@@ -533,8 +491,7 @@ impl<'a> App<'a> {
             Control::Load => self.layer = Layer::Prompt(Prompt::open()),
             Control::Paste => match clipboard::read() {
                 Some(text) if !text.is_empty() => {
-                    self.setup.draft.insert(&text);
-                    self.setup.select(Control::Draft);
+                    self.paste_draft(&text);
                 }
                 Some(_) => self.notify("The clipboard is empty.", Severity::Warning),
                 None => self.notify(
@@ -543,8 +500,8 @@ impl<'a> App<'a> {
                 ),
             },
             Control::Clear => self.setup.replace_draft(String::new()),
-            Control::Start => self.start(true),
-            Control::Writers | Control::Providers | Control::Settings | Control::Readiness => {
+            Control::Start => self.start(),
+            Control::Writers | Control::Providers | Control::Readiness => {
                 self.setup.toggle(control)
             }
             Control::Add | Control::PickFallback => {
@@ -574,6 +531,7 @@ impl<'a> App<'a> {
             Control::Remove => {
                 if self.setup.team_row < self.setup.team.len() {
                     let member = self.setup.team.remove(self.setup.team_row);
+                    runner::save_settings(&self.setup.settings());
                     if !self
                         .setup
                         .team
@@ -590,28 +548,11 @@ impl<'a> App<'a> {
                 }
             }
             Control::Test => self.test_team(),
-            Control::ClearFallback => self.setup.set_fallback(None),
-            Control::Field(index @ (0 | 3)) => {
-                let choices = self.setup.choices(index);
-                let selected = self.setup.selected_choice(index);
-                let cursor = choices
-                    .iter()
-                    .position(|(_, value)| value == selected)
-                    .unwrap_or(0);
-                let title = if index == 0 { "Profile" } else { "Judge" };
-                self.layer = Layer::Choices(
-                    index,
-                    Menu::new(
-                        title,
-                        choices
-                            .into_iter()
-                            .map(|(label, value)| (label, Some(value)))
-                            .collect(),
-                        cursor,
-                    ),
-                );
+            Control::ClearFallback => {
+                self.setup.set_fallback(None);
+                runner::save_settings(&self.setup.settings());
             }
-            Control::Field(_) | Control::Draft | Control::Team => {}
+            Control::Draft | Control::Team => {}
         }
     }
 
@@ -679,7 +620,10 @@ impl<'a> App<'a> {
         let alive = run.alive();
         match action {
             Action::Sections => {
-                self.layer = Layer::Sections(self.dashboard.menu(&run.state.snapshot(), alive))
+                self.layer = Layer::Menu {
+                    items: self.dashboard.menu(&run.state.snapshot(), alive),
+                    toggle: Some(KeyCode::Char('g')),
+                }
             }
             Action::Guide => self.layer = Layer::Guide(Guide::default()),
             Action::Copy if !alive => {
@@ -734,6 +678,7 @@ impl<'a> App<'a> {
             PromptKind::Price(spec) => match providers::parse_price(&prompt.value.text) {
                 Ok(price) => {
                     self.setup.price(spec, price);
+                    runner::save_settings(&self.setup.settings());
                     self.accepted_picker_price = self.picker_price;
                     self.picker_price = false;
                     self.layer = Layer::None;
@@ -746,10 +691,11 @@ impl<'a> App<'a> {
         }
     }
 
-    fn replace_action(&mut self, action: Replace) {
+    fn menu_action(&mut self, action: MenuAction) {
         self.layer = Layer::None;
         match action {
-            Replace::Rename(path) => {
+            MenuAction::Dashboard(action) => self.action(action),
+            MenuAction::Rename(path) => {
                 if let Some(run) = &self.last_run {
                     self.layer = Layer::Prompt(Prompt::save(
                         &run.out_dir,
@@ -757,8 +703,8 @@ impl<'a> App<'a> {
                     ));
                 }
             }
-            Replace::Replace(path) => self.save(path, true),
-            Replace::Cancel => {}
+            MenuAction::Replace(path) => self.save(path, true),
+            MenuAction::Cancel => {}
         }
     }
 
@@ -820,24 +766,27 @@ impl<'a> App<'a> {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                self.layer = Layer::Replace(Menu::new(
-                    "File already exists",
-                    vec![
-                        (name, None),
-                        (
-                            "Choose another name".into(),
-                            Some(Replace::Rename(path.clone())),
-                        ),
-                        ("Replace this file".into(), Some(Replace::Replace(path))),
-                        ("Cancel".into(), Some(Replace::Cancel)),
-                    ],
-                    1,
-                ));
+                self.layer = Layer::Menu {
+                    toggle: None,
+                    items: Menu::new(
+                        "File already exists",
+                        vec![
+                            (name, None),
+                            (
+                                "Choose another name".into(),
+                                Some(MenuAction::Rename(path.clone())),
+                            ),
+                            ("Replace this file".into(), Some(MenuAction::Replace(path))),
+                            ("Cancel".into(), Some(MenuAction::Cancel)),
+                        ],
+                        1,
+                    ),
+                };
             } else {
                 let reason = if error.kind() == io::ErrorKind::AlreadyExists {
                     "Choose a file name.".into()
                 } else {
-                    dialog::reason(&error)
+                    crate::os_reason(&error)
                 };
                 let name = path.display().to_string();
                 self.notify(format!("Could not save {name}. {reason}"), Severity::Error);
@@ -891,9 +840,7 @@ impl<'a> App<'a> {
             Layer::Guide(guide) => guide.render(&mut frame),
             Layer::Prompt(prompt) => prompt.render(&mut frame),
             Layer::Picker(picker) => picker.render(&mut frame),
-            Layer::Sections(menu) => menu.render(&mut frame),
-            Layer::Replace(menu) => menu.render(&mut frame),
-            Layer::Choices(_, menu) => menu.render(&mut frame),
+            Layer::Menu { items, .. } => items.render(&mut frame),
         }
         if let Some(before_resize) = resized_setup {
             frame.resize_underlay(before_resize);
@@ -942,10 +889,7 @@ impl<'a> App<'a> {
             let height = lines.len() + 2;
             let top = bottom.saturating_sub(height);
             let clip = height.saturating_sub(bottom);
-            let area = DamageRegion {
-                columns: x..x + width,
-                rows: top..bottom,
-            };
+            let area = DamageRegion::new(x..x + width, top..bottom);
             frame.modal_box(&area);
             frame.fill(x, top, width, bottom - top, fill);
             let color = match notice.severity {
@@ -1024,25 +968,8 @@ fn test_error(error: &providers::ProviderError, key: &str) -> String {
 }
 
 fn terminal_copy(text: &str) -> io::Result<()> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::with_capacity(text.len().div_ceil(3) * 4);
-    for bytes in text.as_bytes().chunks(3) {
-        let a = bytes[0];
-        let b = bytes.get(1).copied().unwrap_or(0);
-        let c = bytes.get(2).copied().unwrap_or(0);
-        encoded.push(ALPHABET[(a >> 2) as usize] as char);
-        encoded.push(ALPHABET[((a & 3) << 4 | (b >> 4)) as usize] as char);
-        encoded.push(if bytes.len() >= 2 {
-            ALPHABET[((b & 15) << 2 | (c >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        encoded.push(if bytes.len() == 3 {
-            ALPHABET[(c & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let encoded = STANDARD.encode(text);
     let mut stderr = io::stderr().lock();
     write!(stderr, "\x1b]52;c;{encoded}\x07")?;
     stderr.flush()
@@ -1051,7 +978,7 @@ fn terminal_copy(text: &str) -> io::Result<()> {
 pub fn run(settings: Value, text: &str, options: &Value) -> i32 {
     let mut app = App::new(settings, text, options);
     if !text.is_empty() {
-        app.start(false);
+        app.start();
     }
     if let Err(error) = event_loop(&mut app) {
         eprintln!("The app could not use the terminal. {error}");

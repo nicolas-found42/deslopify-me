@@ -1,7 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::{array, display, items, num, repr, selected, string, truth};
@@ -42,7 +40,7 @@ pub(super) const STAGES: &[(&str, &str)] = &[
     ("after", "Finish the try"),
 ];
 
-static AUDIT_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"_\d+$").unwrap());
+crate::regexes! { AUDIT_SUFFIX = r"_\d+$"; }
 
 #[derive(Default)]
 struct Counts(Map<String, Value>);
@@ -198,7 +196,7 @@ fn jev_stats(events: &[Value]) -> Map<String, Value> {
 
 fn failing(round: &Value) -> BTreeSet<&str> {
     items(&round["best_failing"])
-        .flat_map(|(_, values)| array(values).iter().filter_map(Value::as_str))
+        .flat_map(|(_, values)| crate::json::strings(values))
         .collect()
 }
 
@@ -219,7 +217,7 @@ fn parameter_stats(
     params.extend(
         scored
             .iter()
-            .flat_map(|attempt| array(&attempt["failing"]).iter().filter_map(Value::as_str)),
+            .flat_map(|attempt| crate::json::strings(&attempt["failing"])),
     );
     params
         .into_iter()
@@ -346,14 +344,8 @@ fn assess(
 }
 
 pub fn summarize(events: &[Value], finished: bool) -> Value {
-    let start = events
-        .iter()
-        .find(|event| event["kind"] == "run_start")
-        .unwrap_or(&Value::Null);
-    let end = events
-        .iter()
-        .rfind(|event| event["kind"] == "run_end")
-        .unwrap_or(&Value::Null);
+    let (start, end) = super::run_bounds(events);
+    let end = end.unwrap_or(&Value::Null);
     let tries: Vec<_> = events
         .iter()
         .filter(|event| event["kind"] == "try")

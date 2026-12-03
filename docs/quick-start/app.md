@@ -29,9 +29,7 @@ Use the same terminal for the next command. If you open another terminal later, 
 deslop
 ```
 
-Setup opens in the terminal where you run the command. Choose **How to use the app** or press [**F1**](../reference/keys.md#app-help) for help.
-
-![Setup with the text box, Start run button, and optional writer team and run settings](../assets/tui-setup.svg)
+Setup opens in color, even when your shell sets `NO_COLOR`. For grayscale, launch with `TEXTUAL_COLOR_SYSTEM=monochrome deslop`. Choose **How to use the app** or press [**F1**](../reference/keys.md#app-help) for help.
 
 ## Paste the text and start
 
@@ -39,9 +37,9 @@ Use a short sample that you can share. The app sends text to OpenRouter for the 
 
 Providers can charge for these requests. The run screen shows the cost that the app records. The app keeps looking for a passing result until it passes or you stop it. See [app run limits](../learn/limits.md#app-runs-have-no-limits).
 
-1. Paste your sample into the text box. For example, try “Our comprehensive plan will help the team deliver the report by Friday.”
-2. Keep the two default OpenRouter writers for your first run. You can find them under **Writer team**.
-3. Choose **Start run** or press [**Ctrl+R**](../reference/keys.md#setup-ctrl+r). If Setup lists a problem, fix it and try again.
+1. Open **Writer team** and choose **Add writer** (Ctrl+N). Pick one or more models from providers you use.
+2. Paste your sample. For example, try “Our comprehensive plan will help the team deliver the report by Friday.” Pasting starts the run with your team.
+3. If you typed or loaded a file, use **Start run** or press [**Ctrl+R**](../reference/keys.md#setup-ctrl+r). If Setup lists a problem, fix it and press Ctrl+R to run the draft already in the editor.
 
 The writers suggest edits to your text. The judge checks whether the edits keep the meaning and scores the ones that pass the meaning check. Each [parameter](../learn/parameters.md) has a **floor**, the lowest score it accepts.
 
@@ -62,7 +60,5 @@ Press [**c**](../reference/keys.md#run-copy) to copy the result or [**w**](../re
 ## Build the writer team
 
 Open **Writer team** in Setup to choose other writers. Use **Add writer** to choose a model from a [provider](../reference/providers.md) where you have a key. If the price is missing, select the writer and use **Set price**. **Test team** sends each writer one short request. See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
-
-Open **Run settings** to change who the text is for, which terms can stay, or how the app searches. The default settings work for the first run.
 
 Read [The stages of a try](../learn/tries.md) to follow what the judge checks.

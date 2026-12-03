@@ -8,15 +8,17 @@ Follow the [install and key setup steps](app.md#install). Run the next command f
 
 ## Edit a file
 
+The command uses the team you created in the app. On first use, [create a team](app.md#build-the-writer-team) or pass [`--writers`](../reference/cli.md#--writers) with your chosen models.
+
 ```sh
-deslop draft.md -o edited.md --budget 0.10
+deslop draft.md -o edited.md
 ```
 
 Use the name of your input file in place of `draft.md`. Start with a short text that you can share with the judge and writer providers. The run folder also stores the input and the result on your computer.
 
 The [`-o` option](../reference/cli.md#--output) writes the result to `edited.md`. Leave it out to print the result in the terminal. The log goes to the standard error stream.
 
-The [`--budget` option](../reference/cli.md#--budget) sets a spending target of ten cents for this command. The run checks the target between rounds. A round in progress or the final checks can take the cost above the target.
+Editing continues until the draft passes or you press Ctrl+C.
 
 ## Read the outcome
 

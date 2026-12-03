@@ -37,7 +37,6 @@ struct Case {
     writer: &'static str,
     final_defect: bool,
     edit: bool,
-    unit_words: Option<String>,
 }
 
 impl Case {
@@ -49,7 +48,6 @@ impl Case {
             writer: CLEAN,
             final_defect: false,
             edit: false,
-            unit_words: None,
         }
     }
 }
@@ -289,7 +287,7 @@ fn judge(case: &Case, request: &Value, ordinal: usize) -> io::Result<Value> {
 
 fn noul(case: &Case, id: &str, state: &Value, instructions: &Value) -> f64 {
     if state.get("rewrite").is_some() || state.get("rewrite_hash").is_some() {
-        if case.name == "writer-edit"
+        if matches!(case.name, "writer-edit" | "fresh-style-rejection")
             && (id.starts_with("content_free_") || id.starts_with("deletable_"))
         {
             return 0.03;
@@ -298,10 +296,14 @@ fn noul(case: &Case, id: &str, state: &Value, instructions: &Value) -> f64 {
     }
     if instructions.get("scope").is_some() && instructions.get("data_boundary").is_some() {
         let baseline_defect = case.edit
+            && !case.final_defect
             && state["text"]
                 .as_str()
                 .is_some_and(|text| text.contains("in total"));
         let fresh_defect = case.final_defect
+            && state["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("in total"))
             && (instructions.get("review").is_some() || state["context"]["scope"] == "document");
         return if id == "voice" && (baseline_defect || fresh_defect) {
             0.80
@@ -420,27 +422,18 @@ fn capture(root: &Path, case: Case) {
             WRITER,
             "--price",
             "parity/writer=0.05,0.08",
-            "--k",
-            "1",
-            "--max-rounds",
-            "1",
-            "--budget",
-            "0",
-            "--patience",
-            "1",
         ]);
-    if let Some(words) = case.unit_words.as_deref() {
-        command.args(["--unit-words", words]);
-    }
     if case.name == "large-integer-counts" {
-        for (flag, power, tail) in [
-            ("--k", 350, "123"),
-            ("--patience", 45, "234"),
-            ("--polish", 33, "345"),
-            ("--max-iters", 40, "456"),
-        ] {
-            command.args([flag, &format!("1{}{tail}", "0".repeat(power - tail.len()))]);
-        }
+        let config = home.join("deslopify-me");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("settings.json"),
+            format!(
+                r#"{{"k":1{},"max_iters":1,"judge":"legacy-judge"}}"#,
+                "0".repeat(350)
+            ),
+        )
+        .unwrap();
     }
     let status = wait(&mut command, &cwd);
     let requests = server
@@ -448,7 +441,7 @@ fn capture(root: &Path, case: Case) {
         .unwrap_or_else(|error| panic!("{}: {error}", case.name));
     assert_eq!(
         status,
-        i32::from(case.final_defect),
+        0,
         "{}: {}",
         case.name,
         fs::read_to_string(cwd.join("stderr")).unwrap()
@@ -469,14 +462,7 @@ fn capture(root: &Path, case: Case) {
     );
     assert!(run.join("report.md").is_file());
     assert_receipts(&run, &server.base, requests.judge);
-    if case.name == "large-integer-counts" {
-        let evaluation = read_json(run.join("evaluation.json"));
-        assert_eq!(
-            evaluation["metadata"]["scoring_context"]["unit_words"].as_str(),
-            case.unit_words.as_deref()
-        );
-    }
-    let outcome = if case.final_defect { "FAIL" } else { "PASS" };
+    let outcome = "PASS";
     let events: Vec<Event> = fs::read_to_string(run.join("events.jsonl"))
         .unwrap()
         .lines()
@@ -493,7 +479,24 @@ fn capture(root: &Path, case: Case) {
         .filter(|event| event.kind == "try")
         .map(|event| event.outcome.as_deref().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(tries, if case.edit { &["scored"][..] } else { &[] });
+    assert_eq!(
+        tries.iter().filter(|&&outcome| outcome == "scored").count(),
+        usize::from(case.edit)
+    );
+    assert!(
+        tries
+            .iter()
+            .all(|&outcome| matches!(outcome, "scored" | "writer_transient"))
+    );
+    if case.final_defect {
+        assert!(
+            events
+                .iter()
+                .filter(|event| event.kind == "final_validation")
+                .count()
+                >= 2
+        );
+    }
 
     let prepare = cwd.join("prepare");
     fs::create_dir(&prepare).unwrap();
@@ -530,7 +533,6 @@ fn capture(root: &Path, case: Case) {
 #[test]
 fn native_cli_loopback() {
     let scratch = Scratch::new("native-cli");
-    let huge = format!("1{}567", "0".repeat(62));
     for case in [
         Case::clean("clean-source"),
         Case {
@@ -540,23 +542,70 @@ fn native_cli_loopback() {
             ..Case::clean("writer-edit")
         },
         Case {
+            source: DIRTY.into(),
+            edit: true,
             final_defect: true,
             ..Case::clean("fresh-style-rejection")
         },
-        Case {
-            unit_words: Some(huge),
-            ..Case::clean("large-integer-counts")
-        },
+        Case::clean("large-integer-counts"),
         Case {
             source: MARKDOWN.replace(WATER, "The cooler held 12 water samples at 4 °C in total."),
             output: MARKDOWN,
-            writer: WATER,
+            writer: "The cooler held 12 water samples at 4 °C. The team recorded each temperature before removing the bottles from the cooler for processing.",
             edit: true,
-            unit_words: Some("20".into()),
             ..Case::clean("mixed-markdown-edit")
         },
     ] {
         capture(&scratch.0, case);
     }
     deslopify_me::native_receipt_integration::verify_native_cli_receipts(&scratch.0);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "support/terminal.rs"]
+mod terminal;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn saved_team_runs_on_paste_and_delivers_the_passing_edit() {
+    let work = Scratch::new("paste-run");
+    let config = work.0.join("deslopify-me");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("settings.json"),
+        json!({
+            "team": [{"provider":"openrouter","model":WRITER,"price_in":0.05,"price_out":0.08}],
+            "judge":"obsolete", "k":500, "profile":"academic"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut server = Server::start(Case {
+        source: DIRTY.into(),
+        edit: true,
+        ..Case::clean("writer-edit")
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
+    isolated(&mut command, &work.0, &server.base);
+    command
+        .current_dir(&work.0)
+        .env("TERM", "xterm-256color")
+        .env("OPENROUTER_API_KEY", KEY)
+        .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
+        .args(["--no-hold", "--out-dir", "run", "-o", "result.txt"]);
+    let (mut terminal, original) = terminal::Terminal::launch(&mut command).unwrap();
+    terminal.read_until("Text to edit", true);
+    terminal.send(format!("\x1b[200~{DIRTY}\x1b[201~").as_bytes());
+    terminal.read_until("\x1b[?1049l", false);
+    terminal.wait_for_exit();
+    assert_eq!(terminal::terminal_flags(&terminal.slave).unwrap(), original);
+    assert_eq!(server.finish().unwrap().writer, 1);
+    assert_eq!(
+        fs::read_to_string(work.0.join("result.txt")).unwrap(),
+        CLEAN
+    );
+    assert_eq!(
+        read_json(work.0.join("run/evaluation.json"))["returned_text"]["status"],
+        "PASS"
+    );
 }

@@ -1,6 +1,6 @@
 use super::{Action, ActionKind, Parser};
 use serde::Deserialize;
-use std::{collections::VecDeque, sync::LazyLock};
+use std::collections::VecDeque;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -113,16 +113,17 @@ fn usage_lines(
     let mut lines = vec![];
     let mut line = String::new();
     let mut line_len = prefix.unwrap_or(indent);
+    let mut flush = |line: &mut String| {
+        if !line.is_empty() {
+            if !lines.is_empty() || prefix.is_none() {
+                line.insert_str(0, &" ".repeat(indent));
+            }
+            lines.push(std::mem::take(line));
+        }
+    };
     for part in parts {
-        let length = part.width;
-        if !line.is_empty() && line_len + 1 + length > width {
-            let pad = if lines.is_empty() && prefix.is_some() {
-                0
-            } else {
-                indent
-            };
-            lines.push(format!("{}{line}", " ".repeat(pad)));
-            line.clear();
+        if !line.is_empty() && line_len + 1 + part.width > width {
+            flush(&mut line);
             line_len = indent;
         }
         if !line.is_empty() {
@@ -130,16 +131,9 @@ fn usage_lines(
             line_len += 1;
         }
         line.push_str(&part.text);
-        line_len += length;
+        line_len += part.width;
     }
-    if !line.is_empty() {
-        let pad = if lines.is_empty() && prefix.is_some() {
-            0
-        } else {
-            indent
-        };
-        lines.push(format!("{}{line}", " ".repeat(pad)));
-    }
+    flush(&mut line);
     lines
 }
 
@@ -306,7 +300,7 @@ impl Parser {
 
 // Spaces and authored fragment boundaries are permitted wrapping points.
 fn wrap(fragments: &[String], width: usize) -> Vec<String> {
-    static CHUNK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+|\S+").unwrap());
+    crate::regexes! { CHUNK = r"\s+|\S+"; }
     let mut chunks: VecDeque<_> = fragments
         .iter()
         .flat_map(|fragment| CHUNK.find_iter(fragment).map(|m| m.as_str()))

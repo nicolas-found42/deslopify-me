@@ -7,8 +7,7 @@ resolver = "3"
 name = "deslopify-me"
 version = "0.1.0"
 edition = "2024"
-autobins = false
-include = ["/rust/**", "/src/policy/resources/*.json", "/tests/**", "/Cargo.toml", "/Cargo.lock", "/README.md"]
+include = ["/rust/**", "/src/bin/*.rs", "/src/policy/resources/*.json", "/tests/**", "/Cargo.toml", "/Cargo.lock", "/README.md"]
 default-run = "deslop"
 description = "Edit formulaic prose while preserving its meaning"
 repository = "https://github.com/nicolas-found42/deslopify-me"
@@ -20,6 +19,7 @@ path = "rust/lib.rs"
 parity-fixtures = []
 
 [dependencies]
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 regex = "1"
@@ -48,30 +48,5 @@ signal-hook = "0.3"
 rand = "0.9"
 parquet = { version = "58", default-features = false, features = ["snap", "brotli", "flate2-zlib-rs", "lz4", "zstd", "simdutf8"] }
 
-
 [profile.dev]
 debug = 1
-
-[[bin]]
-name = "deslop"
-path = "rust/bin/deslop.rs"
-
-[[bin]]
-name = "deslop-observe"
-path = "rust/bin/observe.rs"
-
-[[bin]]
-name = "deslop-bench"
-path = "rust/bin/bench.rs"
-
-[[bin]]
-name = "deslop-calibrate"
-path = "rust/bin/calibration.rs"
-
-[[bin]]
-name = "deslop-make-battery"
-path = "rust/bin/make_battery.rs"
-
-[[bin]]
-name = "deslop-corpus-floors"
-path = "rust/bin/corpus_floors.rs"

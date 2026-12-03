@@ -3,6 +3,26 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::fmt::Write;
 
+pub(crate) fn str_field<'a>(row: &'a Value, field: &str) -> &'a str {
+    row[field].as_str().unwrap_or_default()
+}
+
+pub(crate) fn strings(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+/// Compare an object with the unique keys of another map or set.
+pub(crate) fn matches_keys<K: AsRef<str>>(
+    object: &serde_json::Map<String, Value>,
+    mut keys: impl ExactSizeIterator<Item = K>,
+) -> bool {
+    object.len() == keys.len() && keys.all(|key| object.contains_key(key.as_ref()))
+}
+
 pub(crate) const COUNT_FIELDS: &[&str] = &["k", "patience", "polish", "max_iters", "unit_words"];
 pub(crate) const RUN_EVENT_SCHEMA_VERSION: u64 = 1;
 

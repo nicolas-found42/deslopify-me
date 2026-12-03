@@ -14,7 +14,7 @@ Writers never decide anything. Their text is a proposal. The [writer team](write
 
 The **judge** is TypeSafe Jev, a model that answers typed questions about a text. It does not write. Each question asks one thing, such as "Does the text use generic stock vocabulary where a plain word would do?", and Jev returns a probability.
 
-deslopify-me sends typed questions to Jev through OpenRouter’s System One endpoint. The default judge is pinned to `typesafe/jev-1.14-20261014`. [`--jev-model`](../reference/cli.md#--jev-model) chooses another.
+deslopify-me sends typed questions to Jev through OpenRouter’s System One endpoint. The default judge is pinned to `typesafe/jev-1.14-20261014`.
 
 ## Code decides
 

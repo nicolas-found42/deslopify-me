@@ -1,11 +1,11 @@
-//! Workspace editor, writer team, and persisted run settings.
+//! Workspace editor, draft and writer team.
 
 #[path = "setup_layout.rs"]
 pub(super) mod setup_layout;
 
-use super::edit::{Editor, first_line, layout, locate};
+use super::edit::{Editor, layout, locate};
 use super::terminal::{
-    BACKGROUND, FOCUS, Frame, LIGHT, NORMAL, RED, SURFACE, SetupGeometry, Style, rgb, width, wrap,
+    BACKGROUND, FOCUS, Frame, LIGHT, NORMAL, SURFACE, SetupGeometry, Style, rgb, width, wrap,
 };
 use crate::{
     providers::{self, Member, ModelInfo},
@@ -13,11 +13,14 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
 use crossterm::style::Color;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use std::{collections::HashMap, ops::Range};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Control {
+    #[default]
     Draft,
     Help,
     Load,
@@ -35,73 +38,7 @@ pub enum Control {
     PriceFallback,
     ClearFallback,
     Providers,
-    Settings,
-    Field(usize),
 }
-
-struct Field {
-    key: &'static str,
-    label: &'static str,
-    guidance: &'static str,
-    placeholder: &'static str,
-}
-
-const FIELDS: &[Field] = &[
-    Field {
-        key: "profile",
-        label: "Profile",
-        guidance: "Use General for most writing. Academic protects research details such as citations and numbers.",
-        placeholder: "General",
-    },
-    Field {
-        key: "audience",
-        label: "Audience",
-        guidance: "Who will read the text. Use source to keep the audience the text already implies.",
-        placeholder: "source",
-    },
-    Field {
-        key: "allow",
-        label: "Allowed terms",
-        guidance: "These words can stay if a pattern flags them. Enter terms separated by commas.",
-        placeholder: "robust, landscape",
-    },
-    Field {
-        key: "judge",
-        label: "Judge",
-        guidance: "TypeSafe Jev checks meaning and scores the text. Its model runs on OpenRouter.",
-        placeholder: "",
-    },
-    Field {
-        key: "k",
-        label: "Tries per round",
-        guidance: "A try asks one writer for an edit. Set how many tries each unit can get per round.",
-        placeholder: "12",
-    },
-    Field {
-        key: "unit_words",
-        label: "Words per unit",
-        guidance: "A unit is a part of the text that the app edits on its own. Give an approximate size of 20 words or more.",
-        placeholder: "220",
-    },
-    Field {
-        key: "polish",
-        label: "Polish rounds",
-        guidance: "After a unit passes, keep searching for this many rounds without a better text. Use 0 to turn off extra rounds.",
-        placeholder: "0",
-    },
-    Field {
-        key: "target_grade",
-        label: "Polishing target",
-        guidance: "An average score that can end polishing early. Every parameter must still pass. Use a value above 0 through 1, or leave blank.",
-        placeholder: "Off",
-    },
-    Field {
-        key: "temp",
-        label: "Writer temperature range",
-        guidance: "The app picks a value in this range for each try. Higher values give more varied edits. Use two numbers from 0 to 2, lower first.",
-        placeholder: "0.2, 0.5",
-    },
-];
 
 struct Fragment {
     text: String,
@@ -129,11 +66,6 @@ impl Fragment {
             writer_row: None,
         }
     }
-
-    fn writer_row(mut self, index: usize) -> Self {
-        self.writer_row = Some(index);
-        self
-    }
 }
 
 type Rows = Vec<Vec<Fragment>>;
@@ -141,11 +73,12 @@ type Rows = Vec<Vec<Fragment>>;
 struct WriterRefresh {
     team: Range<usize>,
     fallback: Range<usize>,
+    end: usize,
 }
 
 const FOCUSED_WRITER_SURFACE: crossterm::style::Color = rgb(39, 39, 39);
 
-const PROBLEM_INK: Style = Style::new(rgb(209, 126, 146), BACKGROUND);
+const PROBLEM_INK: Style = Style::on_canvas(rgb(209, 126, 146));
 
 // Provisional rendering starts from the current viewport and restores it afterward.
 #[derive(Clone, Copy, Default)]
@@ -162,20 +95,16 @@ struct Viewport {
     scroll_to: Option<Control>,
 }
 
+#[derive(Default)]
 pub struct Setup {
     pub draft: Editor,
-    pub settings: Value,
     pub team: Vec<Member>,
     pub fallback: Option<Member>,
     pub team_row: usize,
     writer_hits: Vec<(usize, usize)>,
     pub writer_status: HashMap<String, String>,
     pub focus: Control,
-    fields: Vec<Editor>,
-    field_error: Option<(usize, String)>,
-    pub judge_options: Vec<String>,
     pub writers_open: bool,
-    settings_open: bool,
     providers_open: bool,
     pub problems_open: bool,
     pub reveal_problems: bool,
@@ -189,20 +118,6 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(settings: Value, text: &str) -> Self {
-        let fields = FIELDS
-            .iter()
-            .map(|field| {
-                let value = &settings[field.key];
-                let text = if let Some(text) = value.as_str() {
-                    text.to_owned()
-                } else if value.is_number() {
-                    value.to_string()
-                } else {
-                    String::new()
-                };
-                Editor::at_end(text)
-            })
-            .collect();
         let mut team: Vec<Member> =
             serde_json::from_value(settings["team"].clone()).unwrap_or_default();
         let fallback: Option<Member> =
@@ -213,37 +128,16 @@ impl Setup {
                 *copy = member.clone();
             }
         }
-        let judge = settings["judge"].as_str().unwrap_or("typesafe/jev-1.14");
-        let mut judge_options = vec!["typesafe/jev-1.14".into()];
-        if judge != "typesafe/jev-1.14" {
-            judge_options.push(judge.into());
-        }
         Self {
             draft: Editor::new(text.to_owned()),
-            settings,
+            writers_open: team.is_empty(),
             team,
             fallback,
-            team_row: 0,
-            writer_hits: Vec::new(),
-            writer_status: HashMap::new(),
-            focus: Control::Draft,
-            fields,
-            field_error: None,
-            judge_options,
-            writers_open: false,
-            settings_open: false,
-            providers_open: false,
-            problems_open: false,
-            reveal_problems: false,
-            refresh_validation: false,
-            start_problem: None,
-            draft_scrolled: false,
             viewport: Viewport {
                 draft_columns: 1,
                 ..Viewport::default()
             },
-            hits: Vec::new(),
-            controls: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -295,12 +189,6 @@ impl Setup {
     }
 
     pub fn select(&mut self, control: Control) {
-        if control != self.focus
-            && let Control::Field(index) = control
-            && !matches!(index, 0 | 3)
-        {
-            self.fields[index].select_all();
-        }
         self.focus = control;
         self.viewport.scroll_to = Some(control);
     }
@@ -349,17 +237,6 @@ impl Setup {
                 self.draft
                     .visual_target(self.viewport.draft_columns, row, x.saturating_sub(left))
             }
-            Control::Field(i) if !matches!(i, 0 | 3) => {
-                let Some((_, _, span)) = self
-                    .hits
-                    .iter()
-                    .rev()
-                    .find(|(field, _, _)| *field == control)
-                else {
-                    return false;
-                };
-                self.fields[i].input_target(0, x.saturating_sub(span.start))
-            }
             _ => return false,
         };
         if down {
@@ -374,7 +251,6 @@ impl Setup {
                 }
                 handled
             }
-            Control::Field(i) => self.fields[i].pointer(kind, target),
             _ => false,
         }
     }
@@ -396,22 +272,7 @@ impl Setup {
                 self.draft_scrolled = false;
                 Some((&mut self.draft, true))
             }
-            Control::Field(index) if !matches!(index, 0 | 3) => {
-                self.fields.get_mut(index).map(|field| (field, false))
-            }
             _ => None,
-        }
-    }
-
-    pub fn paste(&mut self, text: &str) {
-        if let Some((editor, multiline)) = self.focused_editor() {
-            if multiline {
-                editor.insert(&crate::normalize_newlines(text));
-                self.start_problem = None;
-            } else {
-                editor.insert(first_line(text));
-                self.field_error = None;
-            }
         }
     }
 
@@ -419,7 +280,6 @@ impl Setup {
         match control {
             Control::Writers => self.writers_open = !self.writers_open,
             Control::Providers => self.providers_open = !self.providers_open,
-            Control::Settings => self.settings_open = !self.settings_open,
             Control::Readiness => {
                 let (_, panel) = self.readiness();
                 match panel {
@@ -428,7 +288,6 @@ impl Setup {
                         self.providers_open = true;
                     }
                     Some(Control::Writers) => self.writers_open = true,
-                    Some(Control::Settings) => self.settings_open = true,
                     _ => {}
                 }
                 if let Some(panel) = panel {
@@ -451,20 +310,13 @@ impl Setup {
                     self.draft_scrolled = false;
                 }
             }
-            Control::Team => match event.code {
-                KeyCode::Up => self.team_row = self.team_row.saturating_sub(1),
-                KeyCode::Down => {
-                    self.team_row = (self.team_row + 1).min(self.team.len().saturating_sub(1))
-                }
-                KeyCode::Home => self.team_row = 0,
-                KeyCode::End => self.team_row = self.team.len().saturating_sub(1),
-                _ => {}
-            },
-            Control::Field(0 | 3) => {}
-            Control::Field(i) => {
-                if self.fields[i].handle(event, false, usize::MAX) {
-                    self.field_error = None;
-                }
+            Control::Team if !matches!(event.code, KeyCode::PageDown | KeyCode::PageUp) => {
+                self.team_row = super::navigate(
+                    self.team_row,
+                    event.code,
+                    0,
+                    self.team.len().saturating_sub(1),
+                );
             }
             _ => match event.code {
                 KeyCode::Up => self.scroll(-1),
@@ -474,86 +326,8 @@ impl Setup {
         }
     }
 
-    pub fn choices(&self, index: usize) -> Vec<(String, String)> {
-        match index {
-            0 => vec![
-                ("General".into(), "general".into()),
-                ("Academic".into(), "academic".into()),
-            ],
-            3 => self
-                .judge_options
-                .iter()
-                .map(|judge| (judge.clone(), judge.clone()))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn selected_choice(&self, index: usize) -> &str {
-        &self.fields[index].text
-    }
-
-    pub fn choose(&mut self, index: usize, selection: String) {
-        self.fields[index] = Editor::at_end(selection);
-        self.select(Control::Field(index));
-    }
-
-    pub fn collect(&self) -> Result<Value, (usize, String)> {
-        let mut settings = self.settings.clone();
-        settings["team"] = json!(self.team);
-        settings["escalate"] = json!(self.fallback);
-        settings["profile"] = json!(self.fields[0].text);
-        settings["audience"] = json!(match self.fields[1].text.trim() {
-            "" => "source",
-            audience => audience,
-        });
-        settings["allow"] = json!(self.fields[2].text);
-        settings["judge"] = json!(self.fields[3].text);
-        for (i, minimum, message) in [
-            (
-                4,
-                1,
-                "Enter a whole number of 1 or more for tries per round.",
-            ),
-            (
-                5,
-                20,
-                "Enter a whole number of 20 or more for words per unit.",
-            ),
-            (6, 0, "Enter a whole number of 0 or more for polish rounds."),
-        ] {
-            let entry = self.fields[i]
-                .text
-                .trim_matches(crate::preservation::is_space);
-            let entry = if entry.is_empty() { "0" } else { entry };
-            let value = crate::cli::parse_int(entry)
-                .filter(|value| runner::count(value).is_some_and(|count| count >= minimum))
-                .ok_or_else(|| (i, message.to_owned()))?;
-            settings[FIELDS[i].key] = value;
-        }
-        let target = self.fields[7].text.trim();
-        settings["target_grade"] = if target.is_empty() {
-            Value::Null
-        } else {
-            let n = crate::cli::parse_float(target).filter(|n| (0.0..=1.0).contains(n))
-                .ok_or_else(|| (7, "Enter a polishing target above 0 through 1, such as 0.85. Leave blank or use 0 to turn it off.".into()))?;
-            if n == 0.0 { Value::Null } else { json!(n) }
-        };
-        let temperature = match self.fields[8].text.trim() {
-            "" => "0.2,0.5",
-            range => range,
-        };
-        runner::temperature(temperature).map_err(|message| (8, message))?;
-        settings["temp"] = json!(temperature);
-        settings["tolerance"] = json!(0);
-        settings["threshold"] = Value::Null;
-        Ok(settings)
-    }
-
-    pub fn show_field_problem(&mut self, i: usize, message: String) {
-        self.field_error = Some((i, message));
-        self.settings_open = true;
-        self.select(Control::Field(i));
+    pub fn settings(&self) -> Value {
+        runner::editing_settings(&self.team, self.fallback.as_ref())
     }
 
     pub fn problems(&self, settings: &Value) -> Vec<String> {
@@ -572,9 +346,9 @@ impl Setup {
     fn readiness(&self) -> (&'static str, Option<Control>) {
         if self.draft.text.trim().is_empty() {
             let message = if self.team.is_empty() {
-                "Add text and a writer to start."
+                "Add a writer (Ctrl+N), then paste your text to start."
             } else {
-                "Add text to start."
+                "Paste to start. Your providers receive the text and may charge until it passes or you stop."
             };
             (message, None)
         } else if self.team.is_empty() {
@@ -602,14 +376,6 @@ impl Setup {
             (
                 "Check the fallback writer in Writer team.",
                 Some(Control::Writers),
-            )
-        } else if !self
-            .collect()
-            .is_ok_and(|settings| self.problems(&settings).is_empty())
-        {
-            (
-                "Check Run settings before you start.",
-                Some(Control::Settings),
             )
         } else {
             (
@@ -800,11 +566,7 @@ impl Setup {
                 row.first()
                     .is_some_and(|fragment| fragment.control == Some(Control::Writers))
             })?;
-            let end = rows.iter().position(|row| {
-                row.first()
-                    .is_some_and(|fragment| fragment.control == Some(Control::Settings))
-            })?;
-            Some(first..end)
+            Some(first..writer_refresh.as_ref()?.end)
         })
         .flatten();
         if !self.viewport.mounted {
@@ -838,11 +600,8 @@ impl Setup {
                 .iter()
                 .position(|row| row.iter().any(|item| item.control == Some(control)))
         {
-            self.viewport.offset = self
-                .viewport
-                .offset
-                .min(start)
-                .max((start + 1).saturating_sub(body_height));
+            self.viewport.offset =
+                super::reveal(self.viewport.offset, start..start + 1, body_height);
         }
         if std::mem::take(&mut self.reveal_problems) {
             let problem_row =
@@ -850,11 +609,8 @@ impl Setup {
             if let Some(start) = rows.iter().position(problem_row) {
                 let end = rows.iter().rposition(problem_row).unwrap_or(start) + 1;
                 let visible_end = end.min(start + body_height);
-                self.viewport.offset = self
-                    .viewport
-                    .offset
-                    .min(start)
-                    .max(visible_end.saturating_sub(body_height));
+                self.viewport.offset =
+                    super::reveal(self.viewport.offset, start..visible_end, body_height);
             }
         }
         self.viewport.offset = self
@@ -897,7 +653,6 @@ impl Setup {
                             | Control::Remove
                             | Control::Test
                             | Control::Providers
-                            | Control::Field(_)
                     );
                 let style = if focused {
                     Style {
@@ -932,24 +687,19 @@ impl Setup {
                 }
             }
             if let Some(scope) = writer_focus {
-                frame.segment(left + 1, y);
-                frame.segment(left + sheet.saturating_sub(1), y);
+                frame.segments(y, [left + 1, left + sheet.saturating_sub(1)]);
                 if index + self.viewport.offset > scope.start + 1 {
                     let content = left + 4.min(sheet.saturating_sub(1) / 2);
                     frame.segment(content, y);
-                    frame.widget_boundary(content, y);
-                    frame.widget_boundary(left + sheet.saturating_sub(1), y);
+                    frame.widget_edges(y, content, left + sheet.saturating_sub(1));
                 }
             }
-            frame.segment(left.saturating_sub(1), y);
-            frame.segment(left + sheet + 1, y);
+            frame.segments(y, [left.saturating_sub(1), left + sheet + 1]);
             if self.viewport.offset + index + 1 < rows.len() {
-                frame.segment(left, y);
-                frame.segment(left + sheet, y);
+                frame.segments(y, [left, left + sheet]);
             }
             for item in row.iter().filter(|fragment| fragment.max > 0) {
-                frame.segment(left + item.x, y);
-                frame.segment(left + item.x + item.max, y);
+                frame.segments(y, [left + item.x, left + item.x + item.max]);
                 if writer_focus.is_some() && item.style.bg == BACKGROUND && !item.text.is_empty() {
                     frame.segment(left + item.x + width(&item.text).min(item.max), y);
                 }
@@ -1017,13 +767,14 @@ impl Setup {
             readiness: visible_row(readiness)..visible_row(readiness + readiness_height),
             price_refresh: writer_refresh
                 .map(|rows| {
-                    let region =
-                        |range: Range<usize>, indent: usize| super::terminal::DamageRegion {
-                            rows: visible_row(heading + range.start)
-                                ..visible_row(heading + range.end).min(frame.height),
-                            columns: left + indent
+                    let region = |range: Range<usize>, indent: usize| {
+                        super::terminal::DamageRegion::new(
+                            left + indent
                                 ..(left + sheet - usize::from(indent > 0)).min(frame.width),
-                        };
+                            visible_row(heading + range.start)
+                                ..visible_row(heading + range.end).min(frame.height),
+                        )
+                    };
                     vec![
                         region(
                             readiness.saturating_sub(heading)
@@ -1046,29 +797,27 @@ impl Setup {
         sheet: usize,
         y: usize,
     ) {
-        frame.widget_boundary(left.saturating_sub(1), y);
-        frame.widget_boundary(left + sheet + 1, y);
+        frame.widget_edges(y, left.saturating_sub(1), left + sheet + 1);
         if row.is_empty() {
             return;
         }
-        frame.widget_boundary(left, y);
-        frame.widget_boundary(left + sheet, y);
+        frame.widget_edges(y, left, left + sheet);
         for item in row {
             if matches!(
                 item.control,
                 Some(Control::Help | Control::Load | Control::Paste | Control::Clear)
             ) {
                 if frame.width >= 32 || item.control == Some(Control::Help) {
-                    frame.widget_boundary(left + item.x, y);
-                    frame.widget_boundary(left + item.x + item.max, y);
+                    frame.widget_edges(y, left + item.x, left + item.x + item.max);
                 } else {
                     frame.widget_boundary(left + sheet.saturating_sub(1), y);
                 }
             }
         }
-        if row.first().is_some_and(|fragment| {
-            matches!(fragment.control, Some(Control::Writers | Control::Settings))
-        }) {
+        if row
+            .first()
+            .is_some_and(|fragment| matches!(fragment.control, Some(Control::Writers)))
+        {
             frame.widget_boundary(left + 1, y);
             if let Some(label) = row.iter().find(|item| item.x == 2 && !item.text.is_empty()) {
                 frame.widget_boundary(left + (3 + label.max).min(sheet.saturating_sub(1)), y);
@@ -1126,10 +875,8 @@ impl Setup {
         setup_layout::start_button(&mut rows, sheet, screen_width, button_height);
 
         let mut problems = self.start_problem.iter().cloned().collect::<Vec<_>>();
-        if self.problems_open
-            && let Ok(settings) = self.collect()
-        {
-            problems.extend(self.problems(&settings));
+        if self.problems_open {
+            problems.extend(self.problems(&self.settings()));
         }
         if !problems.is_empty() {
             let warning = PROBLEM_INK.bold();
@@ -1155,17 +902,6 @@ impl Setup {
         let writer_refresh = self
             .writers_open
             .then(|| self.writer_rows(&mut rows, sheet));
-        setup_layout::collapse_row(
-            &mut rows,
-            sheet,
-            self.settings_open,
-            "Run settings",
-            Control::Settings,
-            self.focus == Control::Settings,
-        );
-        if self.settings_open {
-            self.settings_rows(&mut rows, sheet);
-        }
         rows.push(Vec::new());
         for text in setup_layout::text_lines("Tab moves between controls.", sheet) {
             line(&mut rows, text, sheet, NORMAL, None);
@@ -1218,17 +954,16 @@ impl Setup {
                 .draft_offset
                 .min(content_rows.len().saturating_sub(visible))
         } else {
-            self.viewport
-                .draft_offset
-                .min(cursor_row)
-                .max((cursor_row + 1).saturating_sub(visible))
+            super::reveal(
+                self.viewport.draft_offset,
+                cursor_row..cursor_row + 1,
+                visible,
+            )
         };
-        let line_start = self.draft.text[..self.draft.cursor]
-            .rfind('\n')
-            .map_or(0, |start| start + 1);
-        let line_end = self.draft.text[self.draft.cursor..]
-            .find('\n')
-            .map_or(self.draft.text.len(), |end| self.draft.cursor + end);
+        let Range {
+            start: line_start,
+            end: line_end,
+        } = self.draft.logical_line();
         let selection = self.draft.selection();
         let mut scrollbar = has_scrollbar.then(|| {
             setup_layout::scrollbar_cells(
@@ -1337,52 +1072,30 @@ impl Setup {
         let first = rows.len();
         let indent = 4.min(w.saturating_sub(1) / 2);
         let w = w - indent;
-        rows.push(Vec::new());
-        wrapped(
-            rows,
+        let mut sheet = SheetRows { rows, width: w };
+        sheet.rows.push(Vec::new());
+        sheet.wrapped(
             "Writers propose edits. The judge checks the edits.",
-            w,
-            Style::new(rgb(226, 226, 226), BACKGROUND),
-            None,
+            Style::on_canvas(rgb(226, 226, 226)),
         );
-        let team_start = rows.len();
+        let team_start = sheet.rows.len();
         let n = self.team.len();
         if n > 0 {
-            line(
-                rows,
+            sheet.line(
                 format!(
                     "{n} {} on the team.",
                     if n == 1 { "writer" } else { "writers" }
                 ),
-                w,
                 NORMAL,
-                None,
             );
         }
 
         let focused = self.focus == Control::Team;
         let status_width = (w / 2).clamp(6, 12);
         let max_name = w.saturating_sub(status_width + 5).max(6);
-        let mut names = HashMap::new();
-        for member in &self.team {
-            let spec = member.spec();
-            let short = providers::short(&spec);
-            names.insert(spec, short);
-        }
-        let mut collisions = HashMap::new();
-        for short in names.values() {
-            *collisions.entry(short.clone()).or_insert(0) += 1;
-        }
-        let truncate = |name: &str| super::picker::ellipsis(name, max_name);
-        let display_name = |member: &Member| {
-            let spec = member.spec();
-            let short = &names[&spec];
-            if collisions[short] > 1 {
-                truncate(&spec)
-            } else {
-                truncate(short)
-            }
-        };
+        let names = providers::writer_names(self.team.iter().map(Member::spec));
+        let display_name =
+            |member: &Member| super::picker::ellipsis(&names[&member.spec()], max_name);
         let name_width = self
             .team
             .iter()
@@ -1415,13 +1128,8 @@ impl Setup {
             .unwrap_or(0)
             .max(6);
         let table_width = w.saturating_sub(1);
-        let header = if focused {
-            rgb(45, 55, 64)
-        } else {
-            rgb(36, 47, 56)
-        };
-        let style = Style::new(LIGHT, header).bold();
-        rows.push(writer_cells(
+        let style = super::terminal::table_header(focused);
+        sheet.rows.push(writer_cells(
             [
                 ("Writer", name_width, style),
                 ("Status", state_width, style),
@@ -1431,12 +1139,12 @@ impl Setup {
             None,
         ));
         const VISIBLE_ROWS: usize = 11;
-        self.viewport.team_offset = self
-            .viewport
-            .team_offset
-            .min(self.team_row)
-            .max((self.team_row + 1).saturating_sub(VISIBLE_ROWS))
-            .min(n.saturating_sub(VISIBLE_ROWS));
+        self.viewport.team_offset = super::reveal(
+            self.viewport.team_offset,
+            self.team_row..self.team_row + 1,
+            VISIBLE_ROWS,
+        )
+        .min(n.saturating_sub(VISIBLE_ROWS));
         for (i, member) in self
             .team
             .iter()
@@ -1446,22 +1154,7 @@ impl Setup {
         {
             let (status, warn) = state_of(member);
             let selected = i == self.team_row;
-            let style = if selected && focused {
-                Style::new(rgb(221, 237, 249), rgb(1, 120, 212)).bold()
-            } else if selected {
-                Style::new(LIGHT, rgb(21, 56, 84))
-            } else {
-                Style::new(
-                    LIGHT,
-                    if i % 2 == 0 {
-                        rgb(23, 23, 23)
-                    } else if focused {
-                        rgb(39, 39, 39)
-                    } else {
-                        SURFACE
-                    },
-                )
-            };
+            let style = super::terminal::table_row(i, self.team_row, focused);
             let state_style = if warn && !(selected && focused) {
                 Style::new(rgb(255, 215, 95), style.bg)
             } else {
@@ -1469,7 +1162,7 @@ impl Setup {
             };
             let model = display_name(member);
             let state = super::picker::ellipsis(status, status_width);
-            rows.push(writer_cells(
+            sheet.rows.push(writer_cells(
                 [
                     (&model, name_width, style),
                     (&state, state_width, state_style),
@@ -1481,38 +1174,23 @@ impl Setup {
         }
         for _ in n..2 {
             line(
-                rows,
+                sheet.rows,
                 "",
                 table_width,
                 Style::new(LIGHT, SURFACE),
                 Some(Control::Team),
             );
         }
-        rows.push(Vec::new());
+        sheet.rows.push(Vec::new());
         if let Some(member) = self.team.get(self.team_row) {
-            let detail = member_details(member, self.writer_status.get(&member.spec()));
-            let (spec, rest) = detail.split_once('\n').unwrap_or((&detail, ""));
-            wrapped(rows, spec, w, NORMAL.bold(), None);
-            wrapped(
-                rows,
-                rest,
-                w,
-                Style::new(rgb(196, 197, 181), BACKGROUND),
-                None,
-            );
+            self.member_details(&mut sheet, member);
         } else {
-            line(
-                rows,
-                "Choose Add writer to build your team.",
-                w,
-                NORMAL,
-                None,
-            );
+            sheet.line("Choose Add writer to build your team.", NORMAL);
         }
-        rows.push(Vec::new());
-        let team_end = rows.len();
+        sheet.rows.push(Vec::new());
+        let team_end = sheet.rows.len();
         writer_buttons(
-            rows,
+            sheet.rows,
             &[
                 ("Add writer", Control::Add, true),
                 ("Set price", Control::Price, n > 0),
@@ -1528,47 +1206,23 @@ impl Setup {
                 1
             },
         );
-        rows.push(Vec::new());
-        wrapped(
-            rows,
-            "A team test sends sample text to each writer model, including the optional fallback writer. Your provider can charge for each call.",
-            w,
-            Style::new(rgb(226, 226, 226), BACKGROUND),
-            None,
-        );
-        rows.push(Vec::new());
-        line(
-            rows,
+        sheet.rows.push(Vec::new());
+        sheet.wrapped("A team test sends sample text to each writer model, including the optional fallback writer. Your provider can charge for each call.", Style::on_canvas(rgb(226, 226, 226)));
+        sheet.rows.push(Vec::new());
+        sheet.line(
             "Fallback writer (optional)",
-            w,
-            Style::new(rgb(254, 166, 43), BACKGROUND).bold(),
-            None,
+            Style::on_canvas(rgb(254, 166, 43)).bold(),
         );
-        wrapped(
-            rows,
-            "The app can use this writer for one-sentence edits after a unit goes two rounds without a better text.",
-            w,
-            Style::new(rgb(226, 226, 226), BACKGROUND),
-            None,
-        );
-        let fallback_start = rows.len();
+        sheet.wrapped("The app can use this writer for one-sentence edits after a unit goes two rounds without a better text.", Style::on_canvas(rgb(226, 226, 226)));
+        let fallback_start = sheet.rows.len();
         if let Some(member) = &self.fallback {
-            let details = member_details(member, self.writer_status.get(&member.spec()));
-            let (spec, pricing) = details.split_once('\n').unwrap_or((&details, ""));
-            wrapped(rows, spec, w, NORMAL.bold(), None);
-            wrapped(
-                rows,
-                pricing,
-                w,
-                Style::new(rgb(196, 197, 181), BACKGROUND),
-                None,
-            );
+            self.member_details(&mut sheet, member);
         } else {
-            line(rows, "Off", w, NORMAL, None);
+            sheet.line("Off", NORMAL);
         }
-        let fallback_end = rows.len();
+        let fallback_end = sheet.rows.len();
         buttons(
-            rows,
+            sheet.rows,
             &[
                 ("Choose writer", Control::PickFallback),
                 ("Set price", Control::PriceFallback),
@@ -1580,26 +1234,17 @@ impl Setup {
             self.focus,
         );
         let provider_border = Style::new(BACKGROUND, SURFACE);
-        line(rows, "▔".repeat(w), w, provider_border, None);
-        line(
-            rows,
+        sheet.line("▔".repeat(w), provider_border);
+        sheet.control(
             collapse(self.providers_open, "Providers and API keys"),
-            w,
             NORMAL,
-            Some(Control::Providers),
+            Control::Providers,
         );
         if self.providers_open {
-            wrapped(
-                rows,
-                "Set each API key in your terminal. Start the app again from that terminal. Press F1 and choose Connect a provider for the steps.",
-                w,
-                NORMAL,
-                None,
-            );
+            sheet.wrapped("Set each API key in your terminal. Start the app again from that terminal. Press F1 and choose Connect a provider for the steps.", NORMAL);
             for (provider, has_key) in providers::provider_status() {
-                rows.push(Vec::new());
-                wrapped(
-                    rows,
+                sheet.rows.push(Vec::new());
+                sheet.wrapped(
                     &format!(
                         "{} · {}",
                         provider.label,
@@ -1609,18 +1254,10 @@ impl Setup {
                             "API key missing"
                         }
                     ),
-                    w,
                     NORMAL.bold(),
-                    None,
                 );
                 if provider.id == providers::OPENROUTER {
-                    wrapped(
-                        rows,
-                        "The judge needs an OpenRouter API key.",
-                        w,
-                        NORMAL,
-                        None,
-                    );
+                    sheet.wrapped("The judge needs an OpenRouter API key.", NORMAL);
                 }
                 if !has_key {
                     let mut instruction = format!("Set {}.", provider.env_hint());
@@ -1628,76 +1265,42 @@ impl Setup {
                         instruction +=
                             &format!(" You can also set {}.", provider.env[1..].join(" or "));
                     }
-                    wrapped(rows, &instruction, w, NORMAL, None);
+                    sheet.wrapped(&instruction, NORMAL);
                 }
                 let billing = match provider.billing {
                     "reported" => "The provider reports the cost of each call.",
                     "metered" => "The provider charges for input and output tokens.",
                     _ => "The provider uses a subscription plan.",
                 };
-                wrapped(rows, billing, w, NORMAL, None);
+                sheet.wrapped(billing, NORMAL);
             }
         }
-        line(
-            rows,
-            "",
-            w,
-            Style::new(crossterm::style::Color::Reset, SURFACE),
-            None,
-        );
-        for fragment in rows[first..].iter_mut().flatten() {
+        sheet.line("", Style::new(crossterm::style::Color::Reset, SURFACE));
+        for fragment in sheet.rows[first..].iter_mut().flatten() {
             fragment.x += indent;
         }
         WriterRefresh {
             team: team_start..team_end,
             fallback: fallback_start..fallback_end,
+            end: sheet.rows.len(),
         }
     }
 
-    fn settings_rows(&self, rows: &mut Rows, w: usize) {
-        rows.push(Vec::new());
-        line(rows, "Text and judge", w, NORMAL.bold(), None);
-        for (i, field) in FIELDS.iter().enumerate() {
-            if i == 4 {
-                wrapped(
-                    rows,
-                    "All 31 parameters must pass. Each floor is a minimum passing score. Final validation checks the whole text.",
-                    w,
-                    NORMAL,
-                    None,
-                );
-                rows.push(Vec::new());
-                line(rows, "Search options", w, NORMAL.bold(), None);
-            }
-            line(rows, field.label, w, NORMAL.bold(), None);
-            wrapped(rows, field.guidance, w, NORMAL, None);
-            if let Some((_, message)) = self.field_error.as_ref().filter(|(field, _)| *field == i) {
-                wrapped(rows, message, w, Style::new(RED, BACKGROUND), None);
-            }
-            let text = self.fields[i].text.as_str();
-            let shown = match (i, text) {
-                (_, "") => field.placeholder,
-                (0, "general") => "General",
-                (0, "academic") => "Academic",
-                (_, text) => text,
-            };
-            line(
-                rows,
-                shown,
-                w,
-                Style::new(LIGHT, SURFACE),
-                Some(Control::Field(i)),
-            );
-            rows.push(Vec::new());
+    fn member_details(&self, sheet: &mut SheetRows<'_>, member: &Member) {
+        let spec = member.spec();
+        let provider = providers::provider(&member.provider);
+        let label = provider.map_or(member.provider.as_str(), |p| p.label);
+        let mut detail = format!("{spec}\n{label} · {}", price_text(member));
+        if let Some(p) = provider.filter(|p| p.key().is_none()) {
+            detail += &format!("\nSet {} and restart the app.", p.env_hint());
         }
-        line(rows, "When the run stops", w, NORMAL.bold(), None);
-        wrapped(
-            rows,
-            "The app has no budget, time, round or patience limit. Press s to finish the current round or x to stop now. The app also stops when the result passes or it cannot edit or check the text.",
-            w,
-            NORMAL,
-            None,
-        );
+        if let Some(status) = self.writer_status.get(&spec) {
+            detail.push('\n');
+            detail.push_str(status);
+        }
+        let (first, rest) = detail.split_once('\n').unwrap();
+        sheet.wrapped(first, NORMAL.bold());
+        sheet.wrapped(rest, Style::on_canvas(rgb(196, 197, 181)));
     }
 }
 
@@ -1731,19 +1334,6 @@ pub fn price_text(member: &Member) -> String {
     }
 }
 
-fn member_details(member: &Member, status: Option<&String>) -> String {
-    let label = providers::provider(&member.provider).map_or(member.provider.as_str(), |p| p.label);
-    let mut details = format!("{}\n{label} · {}", member.spec(), price_text(member));
-    if let Some(provider) = providers::provider(&member.provider).filter(|p| p.key().is_none()) {
-        details += &format!("\nSet {} and restart the app.", provider.env_hint());
-    }
-    if let Some(status) = status {
-        details.push('\n');
-        details.push_str(status);
-    }
-    details
-}
-
 fn no_key(member: &Member) -> bool {
     providers::provider(&member.provider)
         .and_then(|p| p.key())
@@ -1766,6 +1356,25 @@ fn wrapped(rows: &mut Rows, text: &str, w: usize, style: Style, control: Option<
     }
 }
 
+struct SheetRows<'a> {
+    rows: &'a mut Rows,
+    width: usize,
+}
+
+impl SheetRows<'_> {
+    fn line(&mut self, text: impl Into<String>, style: Style) {
+        line(self.rows, text, self.width, style, None);
+    }
+
+    fn control(&mut self, text: impl Into<String>, style: Style, control: Control) {
+        line(self.rows, text, self.width, style, Some(control));
+    }
+
+    fn wrapped(&mut self, text: &str, style: Style) {
+        wrapped(self.rows, text, self.width, style, None);
+    }
+}
+
 fn collapse(expanded: bool, title: &str) -> String {
     format!("    {} {title}", if expanded { "▼" } else { "▶" })
 }
@@ -1785,16 +1394,12 @@ fn writer_cells(
         let spaces = " ".repeat(cell_width.saturating_sub(width(&text)) + 1);
         let length = (cell_width + 2).min(width_limit.saturating_sub(x));
         let mut fragment = Fragment::new(format!(" {text}{spaces}"), x, length, ink, control);
-        if let Some(index) = index {
-            fragment = fragment.writer_row(index);
-        }
+        fragment.writer_row = index;
         spans.push(fragment);
         x += length;
     }
     let mut padding = Fragment::new("", x, width_limit.saturating_sub(x), style, control);
-    if let Some(index) = index {
-        padding = padding.writer_row(index);
-    }
+    padding.writer_row = index;
     spans.push(padding);
     spans
 }
@@ -1949,23 +1554,5 @@ mod tests {
         assert_eq!(general_price(0.0001), "0.0001");
         assert_eq!(general_price(0.000001), "1e-06");
         assert_eq!(general_price(1_234_567.0), "1.23457e+06");
-    }
-
-    #[test]
-    fn settings_counts_accept_unicode_decimal_input() {
-        let huge = "123456789012345678901234567890";
-        let mut setup = Setup::new(json!({"k": huge, "unit_words": 220, "polish": 0}), "");
-        assert_eq!(setup.fields[4].text, huge);
-        setup.fields[5].text = "\u{1c} +٢_٥ \u{1c}".to_owned();
-        setup.fields[6].text = "-٠".to_owned();
-        let settings = setup.collect().unwrap();
-        assert_eq!(settings["k"], huge);
-        assert_eq!(settings["unit_words"], 25);
-        assert_eq!(settings["polish"], 0);
-
-        setup.fields[6].text = format!("-{huge}");
-        assert_eq!(setup.collect().unwrap_err().0, 6);
-        setup.fields[6].text = "".to_owned();
-        assert_eq!(setup.collect().unwrap()["polish"], 0);
     }
 }

@@ -27,7 +27,7 @@ pub use live::LiveEngineApi;
 pub use state::{Candidate, RunState, Snapshot, WriterStats};
 
 pub use archive::closeness_lex;
-pub(crate) use archive::{Mt19937, opcodes, word_changes};
+pub(crate) use archive::{Mt19937, changed_ranges, word_changes};
 pub use archive::{Objective, RootDiff, objective, root_diff};
 pub use recheck::recheck_merge;
 pub(crate) use recheck::{AuditRechecks, Rechecks, StyleScore, StyleStage};
@@ -38,97 +38,51 @@ pub const RECHECK_BAND: f64 = 0.05;
 pub const LOW_CONFIDENCE: f64 = 0.5;
 pub const DEFAULT_WRITERS: [&str; 2] = ["deepseek/deepseek-v4-flash", "mistralai/mistral-nemo"];
 
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub profile: String,
-    pub audience: String,
-    pub k: usize,
-    pub threshold: Option<f64>,
-    pub budget: Option<f64>,
-    pub max_iters: Option<usize>,
-    pub time_limit: Option<f64>,
-    pub target_grade: Option<f64>,
-    pub tolerance: usize,
-    pub patience: usize,
-    pub polish: usize,
-    pub writers: Vec<String>,
-    pub jev_model: String,
-    pub jev_concurrency: usize,
-    pub writer_concurrency: usize,
-    pub breaker_limit: usize,
-    pub dead_rounds: usize,
-    pub backoff: f64,
-    pub margin_rounds: usize,
-    pub max_rate_wait: f64,
-    pub model_concurrency: IndexMap<String, usize>,
-    pub copies: IndexMap<String, usize>,
-    pub archive_size: usize,
-    pub seed: u64,
-    pub unit_words: usize,
-    pub seed_rounds: usize,
-    pub temp_range: Vec<f64>,
-    pub contrast_share: f64,
-    pub repair: bool,
-    pub faithful_min: Option<f64>,
-    pub recall_min: f64,
-    pub allow: BTreeSet<String>,
-    pub chain_share: f64,
-    pub select_tries: usize,
-    pub recombine_tries: usize,
-    pub escalate: Option<String>,
-    pub escalate_after: usize,
-    pub lost_clause_checks: usize,
-    pub endless: bool,
-    pub battery: Vec<Param>,
-    /// CLI and preference counts too large to fit the search's machine counters.
-    pub requested_counts: IndexMap<&'static str, String>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            profile: "general".into(),
-            audience: "source".into(),
-            k: 12,
-            threshold: None,
-            budget: Some(1.0),
-            max_iters: None,
-            time_limit: None,
-            target_grade: None,
-            tolerance: 0,
-            patience: 6,
-            polish: 0,
-            writers: DEFAULT_WRITERS.map(str::to_owned).to_vec(),
-            jev_model: "typesafe/jev-1.14-20261014".into(),
-            jev_concurrency: 10,
-            writer_concurrency: 12,
-            breaker_limit: 3,
-            dead_rounds: 3,
-            backoff: 2.0,
-            margin_rounds: 2,
-            max_rate_wait: 120.0,
-            model_concurrency: IndexMap::new(),
-            copies: IndexMap::new(),
-            archive_size: 5,
-            seed: 7,
-            unit_words: 220,
-            seed_rounds: 2,
-            temp_range: vec![0.2, 0.5],
-            contrast_share: 0.5,
-            repair: true,
-            faithful_min: None,
-            recall_min: 0.15,
-            allow: BTreeSet::new(),
-            chain_share: 0.34,
-            select_tries: 1,
-            recombine_tries: 1,
-            escalate: None,
-            escalate_after: 2,
-            lost_clause_checks: 2,
-            endless: false,
-            battery: battery::installed().to_vec(),
-            requested_counts: IndexMap::new(),
-        }
+crate::struct_defaults! {
+    #[derive(Debug, Clone)]
+    pub struct Config {
+        profile: String = "general".into();
+        audience: String = "source".into();
+        k: usize = 12;
+        threshold: Option<f64> = None;
+        budget: Option<f64> = Some(1.0);
+        max_iters: Option<usize> = None;
+        time_limit: Option<f64> = None;
+        target_grade: Option<f64> = None;
+        tolerance: usize = 0;
+        patience: usize = 6;
+        polish: usize = 0;
+        writers: Vec<String> = DEFAULT_WRITERS.map(str::to_owned).to_vec();
+        jev_model: String = battery::DEFAULT_JUDGE.into();
+        jev_concurrency: usize = 10;
+        writer_concurrency: usize = 12;
+        breaker_limit: usize = 3;
+        dead_rounds: usize = 3;
+        backoff: f64 = 2.0;
+        margin_rounds: usize = 2;
+        max_rate_wait: f64 = 120.0;
+        model_concurrency: IndexMap<String, usize> = IndexMap::new();
+        copies: IndexMap<String, usize> = IndexMap::new();
+        archive_size: usize = 5;
+        seed: u64 = 7;
+        unit_words: usize = 220;
+        seed_rounds: usize = 2;
+        temp_range: Vec<f64> = vec![0.2, 0.5];
+        contrast_share: f64 = 0.5;
+        repair: bool = true;
+        faithful_min: Option<f64> = None;
+        recall_min: f64 = 0.15;
+        allow: BTreeSet<String> = BTreeSet::new();
+        chain_share: f64 = 0.34;
+        select_tries: usize = 1;
+        recombine_tries: usize = 1;
+        escalate: Option<String> = None;
+        escalate_after: usize = 2;
+        lost_clause_checks: usize = 2;
+        endless: bool = false;
+        battery: Vec<Param> = battery::installed().to_vec();
+        /// CLI and preference counts too large to fit the search's machine counters.
+        requested_counts: IndexMap<&'static str, String> = IndexMap::new();
     }
 }
 

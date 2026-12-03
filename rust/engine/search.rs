@@ -536,36 +536,6 @@ impl<'a, A: EngineApi> Context<'a, A> {
         );
     }
 
-    async fn one_audit(
-        &self,
-        original: &str,
-        candidate: &str,
-        stage: &str,
-        unit: &str,
-        scope: &str,
-        expected: &[String],
-    ) -> Result<Audit> {
-        let audit = self
-            .jev_call(
-                "audit",
-                stage,
-                json!({"unit": unit, "candidate_hash": text_hash(candidate), "scope": scope}),
-                self.api.audit(original, candidate, scope),
-            )
-            .await?;
-        if audit.expected != expected
-            || audit.probabilities.len() != expected.len()
-            || expected
-                .iter()
-                .any(|id| !audit.probabilities.contains_key(id))
-        {
-            return Err(EngineError::evaluation(
-                "Semantic audit did not evaluate the complete expected passage/relationship manifest",
-            ));
-        }
-        Ok(audit)
-    }
-
     async fn audit(
         &self,
         original: &str,
@@ -576,24 +546,34 @@ impl<'a, A: EngineApi> Context<'a, A> {
     ) -> Result<Audit> {
         let (audit_state, questions) = preservation::audit_request(original, candidate, scope)
             .map_err(EngineError::evaluation)?;
-        let expected: Vec<_> = questions.keys().cloned().collect();
-        let mut audit = self
-            .one_audit(original, candidate, stage, unit, scope, &expected)
-            .await?;
+        let candidate_hash = text_hash(candidate);
+        let one_audit = async |stage: &str| {
+            let audit = self
+                .jev_call(
+                    "audit",
+                    stage,
+                    json!({"unit": unit, "candidate_hash": candidate_hash, "scope": scope}),
+                    self.api.audit(original, candidate, scope),
+                )
+                .await?;
+            if !audit.expected.iter().eq(questions.keys())
+                || audit.probabilities.len() != questions.len()
+                || questions
+                    .keys()
+                    .any(|id| !audit.probabilities.contains_key(id))
+            {
+                return Err(EngineError::evaluation(
+                    "Semantic audit did not evaluate the complete expected passage/relationship manifest",
+                ));
+            }
+            Ok(audit)
+        };
+        let mut audit = one_audit(stage).await?;
         if let Some(mut rechecks) = super::AuditRechecks::start(&audit)
             && rechecks.needs_reply()
         {
             while rechecks.needs_reply() {
-                let again = self
-                    .one_audit(
-                        original,
-                        candidate,
-                        &format!("{stage}_recheck"),
-                        unit,
-                        scope,
-                        &expected,
-                    )
-                    .await?;
+                let again = one_audit(&format!("{stage}_recheck")).await?;
                 rechecks = rechecks
                     .with_reply(|id| battery::evaluation::probability(&again.probabilities[id], id))
                     .map_err(EngineError::evaluation)?;
@@ -609,16 +589,16 @@ impl<'a, A: EngineApi> Context<'a, A> {
                 &merged,
             );
         }
-        let accepted = audit.accepted();
+        let (accepted, problems) = audit.verdict();
+        let binding = (text_hash(original), candidate_hash);
         self.state.event("semantic_audit", json!({
             "stage": stage, "unit": unit, "scope": scope,
-            "candidate_hash": text_hash(candidate), "source_hash": text_hash(original), "policy_hash": self.policy,
+            "candidate_hash": binding.1, "source_hash": binding.0, "policy_hash": self.policy,
             "probabilities": audit.probabilities, "expected": audit.expected,
             "source_ledger": audit_state.get("original_passage_records").cloned().unwrap_or(json!([])),
             "candidate_ledger": audit_state.get("rewritten_passage_records").cloned().unwrap_or(json!([])),
-            "accepted": accepted, "problems": audit.problems()
+            "accepted": accepted, "problems": problems
         }));
-        let binding = (text_hash(original), text_hash(candidate));
         let mut proofs = locked(&self.proofs);
         if accepted {
             proofs.insert(binding);
@@ -861,7 +841,7 @@ impl<A: EngineApi> Context<'_, A> {
             .map(|(id, _)| self.parameter(id).label.as_str())
             .collect();
         let margin_done = near.is_empty() || island.stagnant >= self.config.margin_rounds;
-        let hold = self.config.endless && reopened && !untouched;
+        let hold = self.config.endless && reopened;
         if !hold && (untouched || target || (island.stagnant >= self.config.polish && margin_done))
         {
             island.done = true;
@@ -908,11 +888,25 @@ impl<A: EngineApi> Context<'_, A> {
 
     fn reopen(&self, islands: &mut [Island], hashes: &mut HashSet<String>) -> Result<()> {
         hashes.insert(text_hash(&self.assemble(islands)?));
-        for island in islands {
-            if island.archive.best().text != island.source.text {
-                island.done = false;
-                island.passed = false;
+        // When the whole draft is one unit, its final style scores can guide
+        // the next edit directly. Never assign document scores to a fragment.
+        if let [island] = islands {
+            let best = island.archive.best().text.clone();
+            let snapshot = self.state.lock();
+            if snapshot.outcome_code == "FAIL"
+                && snapshot.text == best
+                && snapshot.final_validation["passed"] == false
+                && self.parts.len() == 1
+                && n_failing(&snapshot.scores, &self.floors) > 0
+            {
+                island
+                    .archive
+                    .rescore(&best, snapshot.scores.clone(), &self.floors);
             }
+        }
+        for island in islands {
+            island.done = false;
+            island.passed = false;
             island.stagnant = 0;
         }
         let code = {
