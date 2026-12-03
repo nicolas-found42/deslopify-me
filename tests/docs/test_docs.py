@@ -60,8 +60,8 @@ def test_examples_check_parses_every_command_with_the_real_parser(docs):
     copy, build = docs
     edit(
         copy / "reference/cli.md",
-        "uv run deslop.py draft.md --budget 0.50",
-        "uv run deslop.py draft.md --budjet 0.50",
+        "deslop draft.md --budget 0.50",
+        "deslop draft.md --budjet 0.50",
     )
     assert any("--budjet" in p and "[examples]" in p for p in build.run_checks())
 

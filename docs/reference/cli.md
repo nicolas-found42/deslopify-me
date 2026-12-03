@@ -1,9 +1,9 @@
 # Command line
 
-`deslop.py` edits a text from the command line, or opens the app. Every option below is checked against its parser.
+`deslop` edits text from the command line or opens the terminal app. Every option below is checked against its parser.
 
 ```sh
-uv run deslop.py draft.md -o edited.md
+deslop draft.md -o edited.md
 ```
 
 ## Input and output
@@ -11,7 +11,7 @@ uv run deslop.py draft.md -o edited.md
 ### `input`
 
 ```sh
-uv run deslop.py draft.md
+deslop draft.md
 ```
 
 The text file to edit, or `-` to read stdin. With no input on a terminal, the app opens. The result goes to stdout and the log to stderr. See [Quick start: the CLI](../quick-start/cli.md) and [what a run returns](../learn/acceptance.md#what-a-run-returns).
@@ -19,7 +19,7 @@ The text file to edit, or `-` to read stdin. With no input on a terminal, the ap
 ### `--output`
 
 ```sh
-uv run deslop.py draft.md -o edited.md
+deslop draft.md -o edited.md
 ```
 
 Writes the result to this file instead of stdout. Short form `-o`. A run that ends in an error writes nothing over the file. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
@@ -27,7 +27,7 @@ Writes the result to this file instead of stdout. Short form `-o`. A run that en
 ### `--out-dir`
 
 ```sh
-uv run deslop.py draft.md --out-dir runs/my-draft
+deslop draft.md --out-dir runs/my-draft
 ```
 
 Choose a folder for the run files. If it already holds run files, choose a different folder. The app uses this path for its first run. Later runs use new folders under `runs/`. The default is `runs/<timestamp>/`, with a number added when two runs start in the same second. See [run records](../learn/run-records.md#the-run-folder).
@@ -35,7 +35,7 @@ Choose a folder for the run files. If it already holds run files, choose a diffe
 ### `--copy`
 
 ```sh
-uv run deslop.py draft.md --copy
+deslop draft.md --copy
 ```
 
 Copies the result to the clipboard when the run ends, instead of writing it to stdout. See [Deslop the clipboard](../guides/deslop-the-clipboard.md) and [what a run returns](../learn/acceptance.md#what-a-run-returns).
@@ -43,7 +43,7 @@ Copies the result to the clipboard when the run ends, instead of writing it to s
 ### `--check-against`
 
 ```sh
-uv run deslop.py edited.md --check-against draft.md
+deslop edited.md --check-against draft.md
 ```
 
 Runs the [content gates](../learn/tries.md#the-content-gates) on the input against this original, offline, and prints JSON. Makes no API call and needs no key. Exits 0 when the checks pass, 1 when they fail and 2 when a file cannot be read. A pass does not prove the meaning is the same: the JSON says whether a meaning review is still required. See [Check an edit offline](../guides/check-an-edit-offline.md).
@@ -53,7 +53,7 @@ Runs the [content gates](../learn/tries.md#the-content-gates) on the input again
 ### `--tui`
 
 ```sh
-uv run deslop.py draft.md --tui
+deslop draft.md --tui
 ```
 
 Opens the app instead of printing a log. With a file, the run starts at once; with none, the setup screen opens. See [Quick start: the app](../quick-start/app.md) and [writers and the judge](../learn/writers-and-judge.md).
@@ -61,7 +61,7 @@ Opens the app instead of printing a log. With a file, the run starts at once; wi
 ### `--here`
 
 ```sh
-uv run deslop.py --here
+deslop --here
 ```
 
 Opens the app in this terminal instead of a new Ghostty window. [`DESLOP_NO_GHOSTTY`](environment.md#DESLOP_NO_GHOSTTY) does the same for every run. See [Quick start: the app](../quick-start/app.md#open-the-app) and [writers and the judge](../learn/writers-and-judge.md).
@@ -69,7 +69,7 @@ Opens the app in this terminal instead of a new Ghostty window. [`DESLOP_NO_GHOS
 ### `--no-hold`
 
 ```sh
-uv run deslop.py draft.md --tui --no-hold
+deslop draft.md --tui --no-hold
 ```
 
 Closes the app when the run ends, instead of waiting for a key. See [limits](../learn/limits.md#stopping-by-hand).
@@ -79,7 +79,7 @@ Closes the app when the run ends, instead of waiting for a key. See [limits](../
 ### `--profile`
 
 ```sh
-uv run deslop.py paper.md --profile academic
+deslop paper.md --profile academic
 ```
 
 `general` (default) or `academic`. The profile gives the judge and writers the text's context. Both profiles require every parameter. See [profiles](../learn/profiles.md#profiles).
@@ -87,7 +87,7 @@ uv run deslop.py paper.md --profile academic
 ### `--audience`
 
 ```sh
-uv run deslop.py notes.md --audience "statistics researchers"
+deslop notes.md --audience "statistics researchers"
 ```
 
 The intended reader. Default: `source`, which keeps the audience the text implies. See [audience](../learn/profiles.md#audience).
@@ -95,7 +95,7 @@ The intended reader. Default: `source`, which keeps the audience the text implie
 ### `--allow`
 
 ```sh
-uv run deslop.py draft.md --allow robust,landscape
+deslop draft.md --allow robust,landscape
 ```
 
 Comma-separated terms that may stay although a pattern flags them. See [allowed terms](../learn/profiles.md#allowed-terms).
@@ -103,7 +103,7 @@ Comma-separated terms that may stay although a pattern flags them. See [allowed 
 ### `--battery`
 
 ```sh
-uv run deslop.py draft.md --battery battery_deslop.json
+deslop draft.md --battery battery_deslop.json
 ```
 
 The battery file. Default: `battery_deslop.json`. A battery that lacks a parameter or a floor is refused. See [the battery](../learn/parameters.md#the-battery).
@@ -111,7 +111,7 @@ The battery file. Default: `battery_deslop.json`. A battery that lacks a paramet
 ### `--jev-model`
 
 ```sh
-uv run deslop.py draft.md --jev-model typesafe/jev-1.14-20261014
+deslop draft.md --jev-model typesafe/jev-1.14-20261014
 ```
 
 The judge model on OpenRouter. Default: `typesafe/jev-1.14-20261014`. A different judge does not inherit the floors' calibration. See [the judge](../learn/writers-and-judge.md#the-judge).
@@ -121,7 +121,7 @@ The judge model on OpenRouter. Default: `typesafe/jev-1.14-20261014`. A differen
 ### `--writers`
 
 ```sh
-uv run deslop.py draft.md --writers groq:openai/gpt-oss-20b,deepseek/deepseek-v4-flash
+deslop draft.md --writers groq:openai/gpt-oss-20b,deepseek/deepseek-v4-flash
 ```
 
 Comma-separated writers, each `provider:model`. Repeat a writer to give it more of the tries. Default: `deepseek/deepseek-v4-flash,mistralai/mistral-nemo`. See [the writer team](../learn/writer-team.md#writers-and-providers).
@@ -129,7 +129,7 @@ Comma-separated writers, each `provider:model`. Repeat a writer to give it more 
 ### `--price`
 
 ```sh
-uv run deslop.py draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
+deslop draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
 ```
 
 The dollars per million input and output tokens for a writer with no known price. `SPEC=free` counts it as free; `SPEC=skip` leaves its spend out of the budget. Repeatable. See [prices](../learn/writer-team.md#prices).
@@ -137,7 +137,7 @@ The dollars per million input and output tokens for a writer with no known price
 ### `--escalate`
 
 ```sh
-uv run deslop.py draft.md --escalate openrouter:deepseek/deepseek-v4-pro
+deslop draft.md --escalate openrouter:deepseek/deepseek-v4-pro
 ```
 
 Sets an optional fallback writer using `provider:model`. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, open **Writer team** and use **Choose writer** under **Fallback writer**. See [how the app uses a fallback writer](../learn/search.md#escalation).
@@ -145,7 +145,7 @@ Sets an optional fallback writer using `provider:model`. The fallback can make a
 ### `--temp`
 
 ```sh
-uv run deslop.py draft.md --temp 0.2,0.5
+deslop draft.md --temp 0.2,0.5
 ```
 
 The writer temperature range, `low,high`. Each try draws its temperature from it. Default: `0.2,0.5`. See [a try](../learn/tries.md#a-try).
@@ -153,7 +153,7 @@ The writer temperature range, `low,high`. Each try draws its temperature from it
 ### `--system-file`
 
 ```sh
-uv run deslop.py draft.md --system-file prompts/plain.txt
+deslop draft.md --system-file prompts/plain.txt
 ```
 
 A writer system prompt to use instead of the built-in one. The preservation instructions are still added. See [writers](../learn/writers-and-judge.md#writers).
@@ -163,7 +163,7 @@ A writer system prompt to use instead of the built-in one. The preservation inst
 ### `--k`
 
 ```sh
-uv run deslop.py draft.md --k 12
+deslop draft.md --k 12
 ```
 
 Tries per round for each unit still searching, spread over the writers. Default: 12. See [rounds](../learn/search.md#rounds).
@@ -171,7 +171,7 @@ Tries per round for each unit still searching, spread over the writers. Default:
 ### `--patience`
 
 ```sh
-uv run deslop.py draft.md --patience 6
+deslop draft.md --patience 6
 ```
 
 A unit stops after this many rounds without a new best text. Default: 6. See [patience](../learn/search.md#patience).
@@ -179,7 +179,7 @@ A unit stops after this many rounds without a new best text. Default: 6. See [pa
 ### `--polish`
 
 ```sh
-uv run deslop.py draft.md --polish 2
+deslop draft.md --polish 2
 ```
 
 Rounds a passing unit keeps searching without a new best. Default: 0. See [polish](../learn/search.md#polish).
@@ -187,7 +187,7 @@ Rounds a passing unit keeps searching without a new best. Default: 0. See [polis
 ### `--unit-words`
 
 ```sh
-uv run deslop.py draft.md --unit-words 220
+deslop draft.md --unit-words 220
 ```
 
 The size of a unit, in words. Default: 220. See [units](../learn/units.md#units).
@@ -195,7 +195,7 @@ The size of a unit, in words. Default: 220. See [units](../learn/units.md#units)
 ### `--target-grade`
 
 ```sh
-uv run deslop.py draft.md --polish 2 --target-grade 0.9
+deslop draft.md --polish 2 --target-grade 0.9
 ```
 
 A mean score that polishing aims for, after every floor passes. Default: none. See [acceptance](../learn/acceptance.md#outcomes).
@@ -205,7 +205,7 @@ A mean score that polishing aims for, after every floor passes. Default: none. S
 ### `--budget`
 
 ```sh
-uv run deslop.py draft.md --budget 0.50
+deslop draft.md --budget 0.50
 ```
 
 Stops before the next round once judge and writer spend reaches this many dollars. 0 means no budget. Default: 1.00. See [budget](../learn/limits.md#budget).
@@ -213,7 +213,7 @@ Stops before the next round once judge and writer spend reaches this many dollar
 ### `--max-rounds`
 
 ```sh
-uv run deslop.py draft.md --max-rounds 5
+deslop draft.md --max-rounds 5
 ```
 
 Stops after this many rounds. 0 means no limit, the default. Alias: `--max-iters`. See [limits](../learn/limits.md#the-limits).
@@ -221,7 +221,7 @@ Stops after this many rounds. 0 means no limit, the default. Alias: `--max-iters
 ### `--time-limit`
 
 ```sh
-uv run deslop.py draft.md --time-limit 5m
+deslop draft.md --time-limit 5m
 ```
 
 Stops after this long, cutting the round in progress. Takes `90s`, `5m` or `1h`. Default: none. See [time limit](../learn/limits.md#time-limit).
@@ -231,7 +231,7 @@ Stops after this long, cutting the round in progress. Takes `90s`, `5m` or `1h`.
 ### `--tolerance`
 
 ```sh
-uv run deslop.py draft.md --tolerance 0
+deslop draft.md --tolerance 0
 ```
 
 Kept for old scripts. Only 0 is valid, because every parameter is mandatory. See [floors](../learn/parameters.md#floors).
