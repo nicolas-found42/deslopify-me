@@ -64,6 +64,7 @@ learn/profiles/#allowed-terms
 learn/writer-team/
 learn/writer-team/#the-problem
 learn/writer-team/#writers-and-providers
+learn/writer-team/#reasoning-effort
 learn/writer-team/#prices
 learn/writer-team/#when-a-writer-fails
 learn/limits/
@@ -153,6 +154,7 @@ reference/keys/#setup-ctrl+t
 reference/keys/#setup-ctrl+o
 reference/keys/#writer-team-table
 reference/keys/#team-add
+reference/keys/#team-effort
 reference/keys/#team-price
 reference/keys/#team-remove
 reference/keys/#team-test

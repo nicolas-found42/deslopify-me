@@ -10,6 +10,12 @@ A writer is written `provider:model`, for example `groq:openai/gpt-oss-20b`. A b
 
 The **writer team** is the list of writers. A model listed twice is two writers, so it writes two shares of every round's tries.
 
+## Reasoning effort
+
+Open **Writer team**, select a writer with the arrow keys and press **e**. Choose the amount of thinking the model should do before it answers. Press Enter to save or Esc to keep the previous setting. The fallback writer has its own effort control. All copies of the same provider and model share one choice, including a matching fallback.
+
+**Default** keeps the app’s existing settings for that model. The menu lists named levels or an on/off switch according to the model. For an older saved model, **Check effort** looks up the choices when you ask. Models with no exposed control keep their default. More thinking can take longer and use more billed output tokens. **Test team** uses the saved effort and can incur a provider charge. An error from an explicitly requested effort is visible in the test result. The fixed TypeSafe Jev judge uses a separate scoring API.
+
 ## Prices
 
 Every writer needs a known price, because the run must count what it spends. A provider reports the cost of each call, bills tokens at a listed price, or charges a flat plan, shown as "plan". [Reference: providers](../reference/providers.md) says which.
@@ -24,10 +30,6 @@ A model with no known price is refused until you give one with [`--price`](../re
 - If all writers are skipped, the editor waits and retries them.
 
 Each skip is recorded with the provider's own message.
-
-::: aside Reasoning and rejected request fields
-Providers other than OpenRouter get reasoning switched off where they have a switch for it. A request field a provider rejects is dropped once and remembered for the run. OpenRouter requests are never altered, because their price cap rides in the same field.
-:::
 
 The app remembers the last team in the [settings file](../reference/run-folder.md#settings.json).
 

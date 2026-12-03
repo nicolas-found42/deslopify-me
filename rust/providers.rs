@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 mod chat;
 mod http;
 mod jev;
+mod ollama_reasoning;
+mod reasoning;
 mod scorer;
 
 #[cfg(test)]
@@ -24,6 +26,7 @@ pub use jev::{
     DIAGNOSTIC_JEV_ORIGIN, FIXTURE_JEV_ORIGIN, JevClient, JevResponse, NATIVE_EVALUATOR_ADAPTER,
     PRODUCTION_JEV_ENDPOINT, choice, noul, score,
 };
+pub use reasoning::ReasoningCapabilities;
 pub use scorer::{JevScorer, ScoreRequest};
 pub(crate) use scorer::{
     StyleAnswers, StyleQuestions, TypedAudit, production_answer_options, production_questions,
@@ -432,6 +435,37 @@ pub(crate) fn writer_names<K: AsRef<str> + Eq + std::hash::Hash>(
 
 pub type PriceOverride = (Option<f64>, Option<f64>, bool);
 
+/// An explicit writer preference. Absence preserves the app's existing request defaults.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Ultra,
+    Max,
+    On,
+}
+
+impl ReasoningEffort {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Minimal => "Minimal",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::XHigh => "Extra high",
+            Self::Ultra => "Ultra",
+            Self::Max => "Maximum",
+            Self::On => "On",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Member {
     pub provider: String,
@@ -442,6 +476,10 @@ pub struct Member {
     pub price_out: Option<f64>,
     #[serde(default)]
     pub unmetered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_capabilities: Option<ReasoningCapabilities>,
 }
 
 impl Member {
@@ -464,6 +502,8 @@ impl Member {
             price_in,
             price_out,
             unmetered: false,
+            reasoning_effort: None,
+            reasoning_capabilities: None,
         }
     }
 
@@ -473,7 +513,10 @@ impl Member {
     }
 
     pub fn from_model(info: &ModelInfo) -> Self {
-        Self::from_parts(&info.provider, &info.id, info.price_in, info.price_out)
+        Self {
+            reasoning_capabilities: info.reasoning_capabilities.clone(),
+            ..Self::from_parts(&info.provider, &info.id, info.price_in, info.price_out)
+        }
     }
 
     pub fn spec(&self) -> String {
@@ -493,6 +536,9 @@ impl Member {
     pub fn problem(&self) -> Option<String> {
         if provider(&self.provider).is_none() {
             return Some(format!("unknown writer provider {}", self.provider));
+        }
+        if let Some(problem) = self.reasoning_effort_problem() {
+            return Some(problem);
         }
         (self.billing() == "unpriced").then(|| {
             format!(
@@ -514,6 +560,33 @@ impl Member {
             unmetered,
             ..self.clone()
         }
+    }
+}
+
+pub(crate) fn explicit_reasoning_efforts<'a>(
+    members: impl IntoIterator<Item = &'a Member>,
+) -> indexmap::IndexMap<String, ReasoningEffort> {
+    members
+        .into_iter()
+        .filter_map(|member| Some((member.spec(), member.reasoning_effort?)))
+        .collect()
+}
+
+pub(crate) fn normalize_reasoning(team: &mut [Member], fallback: Option<&mut Member>) {
+    // Runtime has one generator per spec. Prefer the last explicit saved value,
+    // including the fallback, and inherit it into rows without a preference.
+    let members = team.iter().chain(fallback.as_deref());
+    let explicit = explicit_reasoning_efforts(members.clone());
+    let capabilities: HashMap<_, _> = members
+        .filter_map(|member| Some((member.spec(), member.reasoning_capabilities.clone()?)))
+        .collect();
+    if explicit.is_empty() && capabilities.is_empty() {
+        return;
+    }
+    for member in team.iter_mut().chain(fallback) {
+        let spec = member.spec();
+        member.reasoning_effort = explicit.get(&spec).copied();
+        member.reasoning_capabilities = capabilities.get(&spec).cloned();
     }
 }
 
@@ -575,6 +648,8 @@ pub struct ModelInfo {
     pub context: Option<i64>,
     pub price_in: Option<f64>,
     pub price_out: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_capabilities: Option<ReasoningCapabilities>,
 }
 
 impl ModelInfo {
@@ -590,6 +665,7 @@ impl ModelInfo {
             context: None,
             price_in: None,
             price_out: None,
+            reasoning_capabilities: None,
         }
     }
 }
@@ -615,6 +691,7 @@ pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
                 return None;
             }
             let mut info = ModelInfo::new(provider.id, value_text(&model["id"]));
+            info.reasoning_capabilities = ReasoningCapabilities::from_catalog(provider.id, model);
             match provider.id {
                 OPENROUTER | "groq" => {
                     let outputs = if provider.id == OPENROUTER {
@@ -727,6 +804,37 @@ pub fn list_models_at(
     url: &str,
     key: &str,
 ) -> Result<Vec<ModelInfo>, ProviderError> {
+    catalog_json(url, key, None).map(|payload| parse_models(provider, &payload))
+}
+
+pub(crate) fn lookup_model_reasoning(
+    provider_id: &str,
+    model: &str,
+    refresh: bool,
+) -> Result<Option<ModelInfo>, ProviderError> {
+    if provider_id == "ollama" {
+        let provider = provider(provider_id).expect("built-in Ollama provider");
+        let key = provider.key().ok_or_else(|| {
+            ProviderError::new(
+                "ProviderError",
+                format!("Set {} to check this model.", provider.env_hint()),
+            )
+        })?;
+        let payload = catalog_json(
+            "https://ollama.com/api/show",
+            &key,
+            Some(&serde_json::json!({"model": model})),
+        )?;
+        let mut info = ModelInfo::new(provider_id, model.to_owned());
+        info.reasoning_capabilities = ollama_reasoning::from_show(&payload);
+        return Ok(Some(info));
+    }
+    Ok(list_models(provider_id, refresh)?
+        .into_iter()
+        .find(|info| info.id == model))
+}
+
+fn catalog_json(url: &str, key: &str, body: Option<&Value>) -> Result<Value, ProviderError> {
     let target = reqwest::Url::parse(url)
         .map_err(|_| ProviderError::new("ProviderError", "Invalid models URL"))?;
     let host = target.host_str().unwrap_or_default();
@@ -764,12 +872,14 @@ pub fn list_models_at(
         }
     }
     let client = builder.build().map_err(unreachable)?;
-    let mut request = client
-        .get(target)
-        .header("Accept-Encoding", "identity")
-        .header("User-Agent", "deslopify-me")
-        .header("Accept", "application/json")
-        .header("Connection", "close");
+    let mut request = match body {
+        Some(body) => client.post(target).json(body),
+        None => client.get(target),
+    }
+    .header("Accept-Encoding", "identity")
+    .header("User-Agent", "deslopify-me")
+    .header("Accept", "application/json")
+    .header("Connection", "close");
     if !key.is_empty() {
         request = request.bearer_auth(key);
     }
@@ -784,7 +894,7 @@ pub fn list_models_at(
     let bytes = response.bytes().map_err(unreachable)?;
     let payload = serde_json::from_str(&String::from_utf8_lossy(&bytes))
         .map_err(|_| ProviderError::new("ProviderError", format!("{host} did not return JSON")))?;
-    Ok(parse_models(provider, &payload))
+    Ok(payload)
 }
 
 pub(crate) fn writer_generators(

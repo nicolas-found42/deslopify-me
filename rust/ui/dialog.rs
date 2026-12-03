@@ -8,7 +8,7 @@ use super::terminal::{
 };
 use crate::observe::wrap_terminal;
 use crate::providers::Member;
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEventKind};
 use crossterm::style::Color;
 use std::{io, path::PathBuf, time::Instant};
 use unicode_segmentation::UnicodeSegmentation;
@@ -1033,6 +1033,7 @@ pub struct Menu<A> {
     offset: usize,
     hits: Vec<(usize, usize)>,
     reveal: bool,
+    waiting_for_selection_paint: bool,
     detail_colors: Vec<Color>,
     viewport: Option<MenuLayout>,
 }
@@ -1046,6 +1047,7 @@ impl<A: Clone> Menu<A> {
             offset: 0,
             hits: Vec::new(),
             reveal: true,
+            waiting_for_selection_paint: false,
             detail_colors: Vec::new(),
             viewport: None,
         }
@@ -1067,7 +1069,19 @@ impl<A: Clone> Menu<A> {
         let last = self.rows.len() - 1;
         let old = self.selected;
         let direction = match key.code {
-            KeyCode::Enter => return self.rows.get(old).and_then(|(_, action)| action.clone()),
+            KeyCode::Enter => {
+                if !key.modifiers.is_empty() || key.kind != KeyEventKind::Press {
+                    return None;
+                }
+                if self.waiting_for_selection_paint
+                    || !self.reveal && !self.hits.iter().any(|&(_, option)| option == old)
+                {
+                    self.reveal = true;
+                    self.waiting_for_selection_paint = true;
+                    return None;
+                }
+                return self.rows.get(old).and_then(|(_, action)| action.clone());
+            }
             KeyCode::BackTab => KeyCode::Up,
             KeyCode::Tab => KeyCode::Down,
             code => code,
@@ -1107,6 +1121,7 @@ impl<A: Clone> Menu<A> {
     pub fn scroll_by(&mut self, distance: isize) {
         self.reveal = false;
         self.offset = self.offset.saturating_add_signed(distance);
+        self.hits.clear();
     }
 
     pub fn cancel_hit(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
@@ -1207,6 +1222,7 @@ impl<A: Clone> Menu<A> {
             self.reveal = false;
         }
         self.viewport = Some(layout);
+        self.waiting_for_selection_paint = false;
         self.offset = self.offset.min(lines.len().saturating_sub(body_height));
         self.hits.clear();
         for (i, (option, text, first, color)) in
@@ -1244,7 +1260,11 @@ impl<A: Clone> Menu<A> {
                 inner,
                 Style::new(MINT, SURFACE).underline(),
             );
-            let keys = menu_keys(inner);
+            let keys = if self.rows.iter().any(|(_, action)| action.is_some()) {
+                menu_keys(inner)
+            } else {
+                ""
+            };
             let keys_w = width(keys);
             frame.text(layout.x + inner - keys_w, y, keys, keys_w, muted);
         }
@@ -1384,6 +1404,40 @@ mod tests {
     }
 
     #[test]
+    fn menu_requires_a_fresh_press_and_reveals_an_offscreen_selection() {
+        let mut menu = Menu::new(
+            "Reasoning effort",
+            vec![
+                ("Default".to_owned(), Some(0)),
+                ("Low".to_owned(), Some(1)),
+                ("High".to_owned(), Some(2)),
+            ],
+            0,
+        );
+        let mut frame = Frame::new(20, 3);
+        menu.render(&mut frame, 1.0);
+        assert_eq!(
+            menu.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL), 3),
+            None
+        );
+        assert_eq!(
+            menu.key(
+                KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat),
+                3,
+            ),
+            None
+        );
+        menu.scroll_by(2);
+        menu.render(&mut frame, 1.0);
+        assert_eq!(menu.offset, 2);
+        assert_eq!(menu.key(press(KeyCode::Enter), 3), None);
+        assert_eq!(menu.key(press(KeyCode::Enter), 3), None);
+        menu.render(&mut frame, 1.0);
+        assert_eq!(menu.offset, 0);
+        assert_eq!(menu.key(press(KeyCode::Enter), 3), Some(0));
+    }
+
+    #[test]
     fn typing_replaces_the_prefilled_price() {
         let member = Member {
             provider: "groq".into(),
@@ -1391,6 +1445,8 @@ mod tests {
             price_in: Some(0.004),
             price_out: Some(0.044),
             unmetered: false,
+            reasoning_effort: None,
+            reasoning_capabilities: None,
         };
         let mut prompt = Prompt::price(&member);
         assert_eq!(prompt.value.selected_text(), Some("0.004,0.044"));

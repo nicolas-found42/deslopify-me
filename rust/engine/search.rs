@@ -984,7 +984,7 @@ impl<A: EngineApi> Context<'_, A> {
             };
             islands.push(Island::new(index, name, source, self.config.archive_size));
         }
-        self.state.event("run_start", json!({
+        let mut start = json!({
             "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
             "writers": models, "k": self.config.count_value("k", self.config.k),
             "patience": self.config.count_value("patience", self.config.patience),
@@ -999,7 +999,9 @@ impl<A: EngineApi> Context<'_, A> {
             "frozen": self.parts.len() - live, "writer_concurrency": self.config.writer_concurrency,
             "jev_concurrency": self.config.jev_concurrency, "model_concurrency": self.config.model_concurrency,
             "policy_hash": self.policy, "source_hash": text_hash(self.original)
-        }));
+        });
+        self.config.record_writer_reasoning_effort(&mut start);
+        self.state.event("run_start", start);
         if islands.is_empty() {
             let mut snapshot = self.state.lock();
             snapshot.status = "done".into();
@@ -1097,13 +1099,12 @@ pub async fn run(
     let result = match Context::new(config, api, state, text) {
         Ok(context) => context.search().await,
         Err(error) => {
-            state.event(
-                "run_start",
-                json!({
-                    "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
-                    "source_hash": text_hash(text),
-                }),
-            );
+            let mut start = json!({
+                "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
+                "source_hash": text_hash(text),
+            });
+            config.record_writer_reasoning_effort(&mut start);
+            state.event("run_start", start);
             Err(error)
         }
     };

@@ -5,6 +5,28 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 
+#[test]
+fn ollama_model_detail_lookup_posts_the_requested_model() {
+    let (url, worker) = fixture(1, |_, request| {
+        assert_eq!(request.line.trim(), "POST /api/show HTTP/1.1");
+        assert_eq!(request.headers["authorization"], "Bearer synthetic");
+        assert_eq!(
+            serde_json::from_str::<Value>(&request.body).unwrap(),
+            json!({"model":"some/model:tag"})
+        );
+        json_response(json!({"thinking":{"values":[false,true],"default":true}}))
+    });
+    let result = catalog_json(
+        &format!("{url}/api/show"),
+        "synthetic",
+        Some(&json!({"model":"some/model:tag"})),
+    )
+    .unwrap();
+    let info = ollama_reasoning::from_show(&result).unwrap();
+    assert_eq!(info.efforts, [ReasoningEffort::Off, ReasoningEffort::On]);
+    worker.join().unwrap();
+}
+
 fn fixture_writer(url: &str) -> ChatGenerator {
     ChatGenerator::for_member_at(
         &Member::from_spec("deepseek/deepseek-v4-flash"),
@@ -193,6 +215,200 @@ fn adaptive_writer_drops_named_field_and_keeps_session() {
         assert_eq!(req.headers["x-opencode-session"], *id);
         assert_eq!(req.headers["user-agent"], "deslopify-me");
     }
+}
+
+#[test]
+fn reasoning_options_distinguish_unknown_disabled_toggle_and_named_catalog_levels() {
+    use ReasoningEffort::{High, Low, Max, Medium, Minimal, Off, On, XHigh};
+    let models = parse_models(
+        provider(OPENROUTER).unwrap(),
+        &json!({"data": [
+            {"id":"fixture/unknown"},
+            {"id":"fixture/plain","supported_parameters":["temperature"]},
+            {"id":"fixture/toggle","supported_parameters":["reasoning"],"reasoning":{"mandatory":false,"supports_max_tokens":true}},
+            {"id":"fixture/effort","supported_parameters":["reasoning","reasoning_effort"],"reasoning":{"mandatory":true,"supported_efforts":["high","low","unknown","none","high"]}},
+            {"id":"fixture/gateway","supported_parameters":["reasoning","reasoning_effort"],"reasoning":{"mandatory":false,"supported_efforts":null}},
+        ]}),
+    );
+    let member = |id: &str| {
+        let model = models
+            .iter()
+            .find(|info| info.id == format!("fixture/{id}"))
+            .unwrap();
+        Member::from_model(model)
+    };
+    assert!(!member("unknown").reasoning_capabilities_known());
+    assert!(member("plain").reasoning_capabilities_known());
+    assert!(member("plain").reasoning_effort_options().is_empty());
+    assert_eq!(member("toggle").reasoning_effort_options(), [Off, On]);
+    assert_eq!(member("effort").reasoning_effort_options(), [Low, High]);
+    assert_eq!(
+        member("gateway").reasoning_effort_options(),
+        [Off, Minimal, Low, Medium, High, XHigh, Max]
+    );
+
+    let mut unsupported = member("plain");
+    unsupported.reasoning_effort = Some(High);
+    assert!(unsupported.reasoning_effort_problem().is_some());
+    assert!(
+        ChatGenerator::for_member_at(
+            &unsupported,
+            "synthetic",
+            None,
+            "general",
+            "http://127.0.0.1:1"
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn openrouter_explicit_reasoning_uses_supported_parameters_and_preserves_price_limit() {
+    let models = parse_models(
+        provider(OPENROUTER).unwrap(),
+        &json!({"data": [{
+            "id":"deepseek/deepseek-v4-flash",
+            "supported_parameters":["reasoning","reasoning_effort","max_tokens"],
+            "reasoning":{"mandatory":false,"supported_efforts":["high","none"]},
+            "top_provider":{"max_completion_tokens":12000},
+        }]}),
+    );
+    let mut member = Member::from_model(&models[0]);
+    member.reasoning_effort = Some(ReasoningEffort::High);
+    let (url, worker) = fixture(1, |_, _| writer_reply());
+    let generator =
+        ChatGenerator::for_member_at(&member, "synthetic", None, "general", &url).unwrap();
+    assert_eq!(
+        generator.rewrite("plain", 0.8, |_| {}).unwrap().text,
+        "préface\nline"
+    );
+    let requests = worker.join().unwrap();
+    let sent: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(sent["reasoning"], json!({"effort":"high"}));
+    assert_eq!(sent["max_tokens"], 12000);
+    assert_eq!(
+        sent["provider"],
+        json!({
+            "sort":"latency","max_price":{"prompt":0.05,"completion":0.08},"require_parameters":true,
+        })
+    );
+    assert!(!sent.as_object().unwrap().contains_key("temperature"));
+    assert!(!sent.as_object().unwrap().contains_key("response_format"));
+}
+
+#[test]
+fn opencode_go_reasoning_uses_only_levels_advertised_for_chat_completions() {
+    let models = parse_models(
+        provider("opencode-go").unwrap(),
+        &json!({"data": [
+            {
+                "id":"fixture-chat",
+                "capabilities":{"reasoning":{"supported":true,"effort":["low","high","max"]}},
+                "api":{"chat-completions":{"base_url":"https://opencode.ai/inference/go/openai/v1"}},
+                "limit":{"output":9216}
+            },
+            {
+                "id":"fixture-messages",
+                "capabilities":{"reasoning":{"supported":true,"effort":["low","high"]}},
+                "api":{"messages":{}}
+            }
+        ]}),
+    );
+    let mut member = Member::from_model(&models[0]);
+    assert_eq!(
+        member.reasoning_effort_options(),
+        [
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::Max
+        ]
+    );
+    assert!(
+        Member::from_model(&models[1])
+            .reasoning_effort_options()
+            .is_empty()
+    );
+    member.reasoning_effort = Some(ReasoningEffort::Max);
+    let (url, worker) = fixture(1, |_, _| writer_reply());
+    let generator =
+        ChatGenerator::for_member_at(&member, "synthetic", None, "general", &url).unwrap();
+    generator.rewrite("plain", 0.8, |_| {}).unwrap();
+    let requests = worker.join().unwrap();
+    let sent: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(sent["reasoning_effort"], "max");
+    assert_eq!(sent["max_tokens"], 9216);
+}
+
+#[test]
+fn explicit_effort_survives_an_optional_field_retry_and_a_rejection_is_reported() {
+    let (url, worker) = fixture(3, |index, _| match index {
+        0 => Response {
+            status: "400 Bad Request",
+            content_type: "application/json",
+            headers: "",
+            body: r#"{"error":{"message":"response_format is unsupported"}}"#.into(),
+        },
+        1 => writer_reply(),
+        _ => Response {
+            status: "422 Unprocessable Entity",
+            content_type: "application/json",
+            headers: "",
+            body: r#"{"error":{"message":"reasoning_effort high is invalid for this model"}}"#
+                .into(),
+        },
+    });
+    let mut member = Member::from_spec("groq:openai/gpt-oss-20b").with_price(None, None, true);
+    member.reasoning_effort = Some(ReasoningEffort::High);
+    let generator =
+        ChatGenerator::for_member_at(&member, "synthetic", None, "general", &url).unwrap();
+    assert_eq!(
+        generator.rewrite("plain", 0.8, |_| {}).unwrap().text,
+        "préface\nline"
+    );
+    let rejection = generator.rewrite("plain", 0.8, |_| {}).unwrap_err();
+    assert_eq!(rejection.status_code, Some(422));
+    assert!(rejection.message.contains("reasoning_effort high"));
+    let requests = worker.join().unwrap();
+    for (index, request) in requests.iter().enumerate() {
+        let sent: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(sent["reasoning_effort"], "high");
+        assert_eq!(sent["max_tokens"], 16384);
+        assert_eq!(sent.get("response_format").is_some(), index == 0);
+    }
+}
+
+#[test]
+fn provider_specific_reasoning_fields_share_the_writer_entry_point() {
+    let (url, worker) = fixture(4, |_, _| writer_reply());
+    let mut toggle = Member::from_spec("zai:glm-4.7").with_price(None, None, true);
+    toggle.reasoning_effort = Some(ReasoningEffort::Off);
+    let mut named = Member::from_spec("zai-coding:glm-5.4");
+    named.reasoning_effort = Some(ReasoningEffort::High);
+    let mut router_toggle = Member::from_spec("openrouter:qwen/qwen3.7-flash");
+    router_toggle.reasoning_effort = Some(ReasoningEffort::On);
+    let mut groq = Member::from_spec("groq:qwen/qwen3.8-27b").with_price(None, None, true);
+    groq.reasoning_effort = Some(ReasoningEffort::Medium);
+    for member in [toggle, named, router_toggle, groq] {
+        let generator =
+            ChatGenerator::for_member_at(&member, "synthetic", None, "general", &url).unwrap();
+        assert_eq!(
+            generator.rewrite("plain", 0.3, |_| {}).unwrap().text,
+            "préface\nline"
+        );
+    }
+    let requests = worker.join().unwrap();
+    let bodies: Vec<Value> = requests
+        .iter()
+        .map(|request| serde_json::from_str(&request.body).unwrap())
+        .collect();
+    assert_eq!(bodies[0]["thinking"], json!({"type":"disabled"}));
+    assert!(bodies[0].get("reasoning_effort").is_none());
+    assert_eq!(bodies[1]["thinking"], json!({"type":"enabled"}));
+    assert_eq!(bodies[1]["reasoning_effort"], "high");
+    assert_eq!(bodies[2]["reasoning"], json!({"enabled":true}));
+    assert_eq!(bodies[2]["max_tokens"], 8192);
+    assert_eq!(bodies[3]["reasoning_effort"], "medium");
+    assert_eq!(bodies[3]["reasoning_format"], "parsed");
 }
 
 #[test]

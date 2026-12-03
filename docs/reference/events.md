@@ -17,7 +17,7 @@ Each line of [`events.jsonl`](run-folder.md#events.jsonl) is one JSON event. Eve
 
 ### `run_start`
 
-Every nonempty run log starts with a single `run_start` record. Its `schema_version` identifies the event format. Messages recorded during initialization follow that header and retain their original timestamps. The observer and native calibration replay require version 1. Generate a fresh run to inspect or replay an unversioned log.
+Every nonempty run log starts with a single `run_start` record. Its `schema_version` identifies the event format. Messages recorded during initialization follow that header and retain their original timestamps. When a writer has an explicit reasoning setting, `writer_reasoning_effort` maps its full `provider:model` ID to the chosen level. Runs that use only defaults omit this field. The observer and native calibration replay require version 1. Generate a fresh run to inspect or replay an unversioned log.
 
 If initialization fails, the header records the source hash. After successful initialization it includes the settings: writers, `k`, patience, polish, budget, time limit, profile, judge, the number of parameters, every floor, the meaning audit's floor, the writer failure limits, the word count, and each unit. See [the search](../learn/search.md).
 

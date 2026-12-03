@@ -13,7 +13,7 @@ pub(crate) mod text;
 
 use crate::{
     clipboard,
-    providers::{self, ChatGenerator, Member},
+    providers::{self, ChatGenerator, Member, ModelInfo, ProviderError, ReasoningEffort},
     runner,
 };
 use crossterm::event::{
@@ -155,10 +155,19 @@ enum Layer {
     Guide(Guide),
     Prompt(Prompt),
     Picker(Picker),
+    EffortLookup(EffortLookup),
     Menu {
         items: Menu<MenuAction>,
         toggle: Option<KeyCode>,
     },
+}
+
+struct EffortLookup {
+    target: Control,
+    spec: String,
+    provider_label: &'static str,
+    reply: Receiver<Result<Option<ModelInfo>, ProviderError>>,
+    items: Menu<MenuAction>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -172,6 +181,8 @@ enum MenuAction {
     WritingDesk,
     OpenFile,
     Setup(Control),
+    SetEffort(String, Option<ReasoningEffort>),
+    CheckEffort(Control, bool),
     Help,
     Dashboard(Action),
     Rename(PathBuf),
@@ -264,6 +275,7 @@ impl<'a> App<'a> {
         self.writer_checks.is_some()
             || (self.last_run.is_some() && !self.has_finished)
             || matches!(&self.layer, Layer::Picker(picker) if picker.loading())
+            || matches!(&self.layer, Layer::EffortLookup(_))
     }
 
     fn focus_target(&self) -> FocusTarget {
@@ -279,14 +291,21 @@ impl<'a> App<'a> {
         while let Some(checks) = &self.writer_checks {
             match checks.try_recv() {
                 Ok((member, status)) => {
-                    if self
+                    let spec = member.spec();
+                    let still_testing = self
                         .setup
-                        .team
-                        .iter()
-                        .chain(self.setup.fallback.iter())
-                        .any(|candidate| candidate == &member)
+                        .writer_status
+                        .get(&spec)
+                        .is_some_and(|status| status == "Testing");
+                    if still_testing
+                        && self
+                            .setup
+                            .team
+                            .iter()
+                            .chain(self.setup.fallback.iter())
+                            .any(|candidate| candidate == &member)
                     {
-                        self.setup.writer_status.insert(member.spec(), status);
+                        self.setup.writer_status.insert(spec, status);
                         changed = true;
                     }
                 }
@@ -398,6 +417,12 @@ impl<'a> App<'a> {
                 self.apply_picker(action, single);
                 return;
             }
+            Layer::EffortLookup(_) => {
+                if key.code == KeyCode::Esc && plain {
+                    self.layer = Layer::None;
+                }
+                return;
+            }
             Layer::Menu { items, toggle } => {
                 if key.code == KeyCode::Esc || Some(key.code) == *toggle {
                     self.layer = Layer::None;
@@ -453,6 +478,13 @@ impl<'a> App<'a> {
             KeyCode::Char('p') if self.setup.focus == Control::Team && plain => {
                 self.activate(Control::Price)
             }
+            KeyCode::Char('e')
+                if self.setup.focus == Control::Team
+                    && plain
+                    && key.kind == KeyEventKind::Press =>
+            {
+                self.activate(Control::Effort)
+            }
             KeyCode::Char('t') if self.setup.focus == Control::Team && plain => {
                 self.activate(Control::Test)
             }
@@ -478,6 +510,30 @@ impl<'a> App<'a> {
             ];
             if !self.setup.team.is_empty() || self.setup.fallback.is_some() {
                 commands.push(("Ctrl+T  Test writer team", MenuAction::Setup(Control::Test)));
+            }
+            if self
+                .setup
+                .team
+                .get(self.setup.team_row)
+                .is_some_and(Self::effort_editable)
+            {
+                let label = if self.setup.focus == Control::Team {
+                    "e  Set writer reasoning effort"
+                } else {
+                    "Set writer reasoning effort"
+                };
+                commands.push((label, MenuAction::Setup(Control::Effort)));
+            }
+            if self
+                .setup
+                .fallback
+                .as_ref()
+                .is_some_and(Self::effort_editable)
+            {
+                commands.push((
+                    "Set fallback reasoning effort",
+                    MenuAction::Setup(Control::EffortFallback),
+                ));
             }
             commands
                 .into_iter()
@@ -576,6 +632,7 @@ impl<'a> App<'a> {
                 Layer::Prompt(prompt) => prompt.scroll_by(distance, x, y, width, height),
                 Layer::Picker(picker) => picker.scroll(distance, x, y),
                 Layer::Menu { items, .. } => items.scroll_by(distance),
+                Layer::EffortLookup(lookup) => lookup.items.scroll_by(distance),
                 Layer::Commands(commands) => commands.step(distance),
             }
             return true;
@@ -620,6 +677,11 @@ impl<'a> App<'a> {
                     self.menu_action(action);
                 }
             }
+            Layer::EffortLookup(lookup) => {
+                if lookup.items.cancel_hit(x, y, width, height) {
+                    self.layer = Layer::None;
+                }
+            }
             Layer::None if self.showing_run => self.action(self.dashboard.click(x, y)),
             Layer::None => {
                 if let Some(control) = self.setup.click(x, y)
@@ -639,14 +701,12 @@ impl<'a> App<'a> {
                 self.setup.pick_models(models, single);
                 runner::save_settings(&self.setup.settings());
                 self.layer = Layer::None;
-                if single
-                    && self
-                        .setup
-                        .fallback
-                        .as_ref()
-                        .is_some_and(|member| member.problem().is_some())
-                {
-                    self.activate(Control::PriceFallback);
+                if single && let Some(member) = self.setup.fallback.as_ref() {
+                    if member.reasoning_effort_problem().is_some() {
+                        self.activate(Control::EffortFallback);
+                    } else if member.billing() == "unpriced" {
+                        self.activate(Control::PriceFallback);
+                    }
                 }
             }
             PickerAction::None => {}
@@ -682,6 +742,9 @@ impl<'a> App<'a> {
                     }
                 }
             }
+            Control::Team | Control::Effort | Control::EffortFallback => {
+                self.open_effort(control);
+            }
             Control::Remove => {
                 if self.setup.team_row < self.setup.team.len() {
                     let member = self.setup.team.remove(self.setup.team_row);
@@ -706,8 +769,167 @@ impl<'a> App<'a> {
                 self.setup.set_fallback(None);
                 runner::save_settings(&self.setup.settings());
             }
-            Control::Draft | Control::Team => {}
+            Control::Draft => {}
         }
+    }
+
+    fn effort_editable(member: &Member) -> bool {
+        member.reasoning_effort.is_some()
+            || !member.reasoning_effort_options().is_empty()
+            || setup::effort_unknown(member)
+    }
+
+    fn effort_member(&self, target: Control) -> Option<&Member> {
+        if target == Control::EffortFallback {
+            self.setup.fallback.as_ref()
+        } else {
+            self.setup.team.get(self.setup.team_row)
+        }
+    }
+
+    fn open_effort(&mut self, target: Control) {
+        let Some(member) = self.effort_member(target) else {
+            return;
+        };
+        if let Some(items) = Self::effort_menu(member, target) {
+            self.layer = Layer::Menu {
+                items,
+                toggle: None,
+            };
+        } else if setup::effort_unknown(member) {
+            self.check_effort(target, false);
+        }
+    }
+
+    fn effort_menu(member: &Member, target: Control) -> Option<Menu<MenuAction>> {
+        let efforts = member.reasoning_effort_options();
+        if efforts.is_empty() && member.reasoning_effort.is_none() {
+            return None;
+        }
+        let spec = member.spec();
+        let mut rows = vec![(spec.clone(), None)];
+        if let Some(effort) = member
+            .reasoning_effort
+            .filter(|effort| !efforts.contains(effort))
+        {
+            rows.push((format!("{} is saved and unavailable", effort.label()), None));
+        }
+        let mut selected = rows.len();
+        for effort in std::iter::once(None).chain(efforts.into_iter().map(Some)) {
+            let label = effort.map_or("Default", |effort| effort.label());
+            let display = if effort == member.reasoning_effort {
+                selected = rows.len();
+                format!("{label} · current")
+            } else {
+                label.to_owned()
+            };
+            rows.push((display, Some(MenuAction::SetEffort(spec.clone(), effort))));
+        }
+        if setup::effort_unknown(member) {
+            rows.push((
+                "Check available efforts".into(),
+                Some(MenuAction::CheckEffort(target, false)),
+            ));
+        }
+        rows.push(("More thinking may use more tokens.".into(), None));
+        Some(Menu::new("Reasoning effort", rows, selected))
+    }
+
+    fn check_effort(&mut self, target: Control, refresh: bool) {
+        let Some(member) = self
+            .effort_member(target)
+            .filter(|member| setup::effort_unknown(member))
+        else {
+            return;
+        };
+        let spec = member.spec();
+        let model = member.model.clone();
+        let Some(provider) = providers::provider(&member.provider) else {
+            return;
+        };
+        let (send, reply) = mpsc::channel();
+        thread::spawn(move || {
+            let result = providers::lookup_model_reasoning(provider.id, &model, refresh);
+            let _ = send.send(result);
+        });
+        let items = Menu::new(
+            "Reasoning effort",
+            vec![
+                (
+                    format!("Checking {} for effort choices…", provider.label),
+                    None,
+                ),
+                (spec.clone(), None),
+            ],
+            0,
+        );
+        self.layer = Layer::EffortLookup(EffortLookup {
+            target,
+            spec,
+            provider_label: provider.label,
+            reply,
+            items,
+        });
+    }
+
+    fn poll_effort_lookup(&mut self) -> bool {
+        let Layer::EffortLookup(lookup) = &self.layer else {
+            return false;
+        };
+        let result = lookup.reply.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return false;
+        }
+        let spec = lookup.spec.clone();
+        let target = lookup.target;
+        let provider_label = lookup.provider_label;
+        self.layer = Layer::None;
+        if self
+            .effort_member(target)
+            .is_none_or(|member| member.spec() != spec)
+        {
+            return true;
+        }
+        let (message, retry) = match result {
+            Ok(Ok(Some(info))) => {
+                self.setup.update_model_reasoning(&info);
+                let member = self
+                    .effort_member(target)
+                    .expect("same model after metadata update");
+                if member.reasoning_capabilities_known() {
+                    if let Some(items) = Self::effort_menu(member, target) {
+                        self.layer = Layer::Menu {
+                            items,
+                            toggle: None,
+                        };
+                        return true;
+                    }
+                    ("This model has no reasoning effort choices.".into(), false)
+                } else {
+                    (
+                        "The provider did not report reasoning effort choices for this model."
+                            .into(),
+                        true,
+                    )
+                }
+            }
+            Ok(Ok(None)) => (format!("{provider_label} did not return this model."), true),
+            Ok(Err(error)) => (error.to_string(), true),
+            Err(_) => ("The provider lookup did not finish.".into(), true),
+        };
+        let mut rows = vec![(message, None)];
+        if retry {
+            rows.push((
+                "Retry lookup".into(),
+                Some(MenuAction::CheckEffort(target, true)),
+            ));
+        }
+        rows.push((spec, None));
+        self.layer = Layer::Menu {
+            items: Menu::new("Reasoning effort unavailable", rows, usize::from(retry)),
+            toggle: None,
+        };
+        true
     }
 
     fn test_team(&mut self) {
@@ -739,11 +961,10 @@ impl<'a> App<'a> {
                 );
                 continue;
             };
-            if member.problem().is_some() {
-                self.setup.writer_status.insert(
-                    spec,
-                    "Test skipped\nChoose Set price and test again.".into(),
-                );
+            if let Some(problem) = member.problem() {
+                self.setup
+                    .writer_status
+                    .insert(spec, format!("Test skipped\n{problem}"));
                 continue;
             }
             self.setup.writer_status.insert(spec, "Testing".into());
@@ -849,6 +1070,16 @@ impl<'a> App<'a> {
             MenuAction::WritingDesk => self.setup.toggle_writing_mode(),
             MenuAction::OpenFile => self.layer = Layer::Prompt(Prompt::open()),
             MenuAction::Setup(control) => self.activate(control),
+            MenuAction::SetEffort(spec, effort) => {
+                self.setup.set_reasoning_effort(&spec, effort);
+                if !runner::save_settings(&self.setup.settings()) {
+                    self.notify(
+                        "Effort changed for this session. Could not save writer settings.",
+                        Severity::Warning,
+                    );
+                }
+            }
+            MenuAction::CheckEffort(target, refresh) => self.check_effort(target, refresh),
             MenuAction::Help => self.layer = Layer::Guide(Guide::default()),
             MenuAction::Dashboard(action) => self.action(action),
             MenuAction::Rename(path) => {
@@ -959,7 +1190,9 @@ impl<'a> App<'a> {
             Layer::Guide(guide) => Some(guide.modal_surface()),
             Layer::Prompt(prompt) => Some(prompt.modal_surface()),
             Layer::Picker(picker) => Some(picker.modal_surface()),
-            Layer::Commands(_) | Layer::Menu { .. } => Some(ModalSurface::Menu),
+            Layer::Commands(_) | Layer::Menu { .. } | Layer::EffortLookup(_) => {
+                Some(ModalSurface::Menu)
+            }
         }
     }
 
@@ -992,6 +1225,7 @@ impl<'a> App<'a> {
             Layer::Prompt(prompt) => prompt.render(&mut frame, modal_progress),
             Layer::Picker(picker) => picker.render(&mut frame, modal_progress),
             Layer::Menu { items, .. } => items.render(&mut frame, modal_progress),
+            Layer::EffortLookup(lookup) => lookup.items.render(&mut frame, modal_progress),
             Layer::Commands(commands) => commands.render(&mut frame, modal_progress),
         }
         self.notice_hits = Self::paint_notices(&mut frame, &self.notices);
@@ -1212,6 +1446,7 @@ fn event_loop(app: &mut App<'_>) -> io::Result<()> {
         let background_due = app.waiting_for_background() && now >= background_at;
         if background_due {
             dirty |= app.poll_writer_checks();
+            dirty |= app.poll_effort_lookup();
             dirty |= app.poll_run();
             background_at = now + BACKGROUND_POLL;
         }
@@ -1287,6 +1522,16 @@ fn event_loop(app: &mut App<'_>) -> io::Result<()> {
                     // A resize changes the geometry used to interpret pointer input.
                     break;
                 }
+                Event::Key(key)
+                    if dirty
+                        && !app.showing_run
+                        && matches!(app.layer, Layer::None)
+                        && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) =>
+                {
+                    // The setup tab order comes from the last rendered set of controls.
+                    pending_input = Some(input);
+                    break;
+                }
                 Event::Mouse(_) if dirty => {
                     // A preceding event changed the layout. Paint its hit areas first.
                     pending_input = Some(input);
@@ -1355,5 +1600,61 @@ mod tests {
         drop(send);
         assert!(!app.poll_writer_checks());
         assert!(!app.waiting_for_background());
+    }
+
+    #[test]
+    fn test_result_cannot_restore_a_cleared_writer_status() {
+        use super::{App, Member};
+        use serde_json::json;
+        use std::sync::mpsc;
+
+        let options = json!({});
+        let member = Member::from_spec("openrouter:editor");
+        let spec = member.spec();
+        let mut app = App::new(json!({"team": [member]}), "", &options);
+        let (send, receive) = mpsc::channel();
+        app.writer_checks = Some(receive);
+        // The current writer can match the tested configuration again after an
+        // edit and revert. The response still belongs to the earlier test.
+        send.send((member.clone(), "Test passed".to_owned()))
+            .unwrap();
+        assert!(!app.poll_writer_checks());
+        assert!(!app.setup.writer_status.contains_key(&spec));
+
+        app.setup
+            .writer_status
+            .insert(spec.clone(), "Testing".to_owned());
+        send.send((member, "Test passed".to_owned())).unwrap();
+        assert!(app.poll_writer_checks());
+        assert_eq!(app.setup.writer_status[&spec], "Test passed");
+    }
+
+    #[test]
+    fn closing_effort_lookup_discards_late_catalog_reply() {
+        use super::{App, Control, EffortLookup, Layer, Member, Menu};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use serde_json::json;
+        use std::sync::mpsc;
+
+        let options = json!({});
+        let member = Member::from_spec("openrouter:fixture/unlisted");
+        let mut app = App::new(json!({"team": [member]}), "", &options);
+        app.setup.select(Control::Team);
+        let (send, reply) = mpsc::channel();
+        app.layer = Layer::EffortLookup(EffortLookup {
+            target: Control::Team,
+            spec: member.spec(),
+            provider_label: "OpenRouter",
+            items: Menu::new("Reasoning effort", Vec::new(), 0),
+            reply,
+        });
+        assert!(app.waiting_for_background());
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), 27, 7);
+        assert!(matches!(app.layer, Layer::None));
+        assert!(!app.waiting_for_background());
+        assert!(send.send(Ok(None)).is_err());
+        assert!(!app.poll_effort_lookup());
+        assert_eq!(app.setup.team[0], member);
+        assert_eq!(app.setup.focus, Control::Team);
     }
 }

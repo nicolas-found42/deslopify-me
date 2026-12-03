@@ -1,6 +1,6 @@
 use super::{
     Member, NATIVE_CLIENT, OPENROUTER, ProviderError, fixture_openrouter_base, http, numeric,
-    provider, truthy, value_text,
+    provider, reasoning, truthy, value_text,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -211,11 +211,17 @@ impl ChatGenerator {
                 {"role": "user", "content": prompt},
             ]),
         );
-        fields.insert("max_tokens".into(), json!(self.spec.max_tokens));
+        fields.insert(
+            "max_tokens".into(),
+            json!(reasoning::output_budget(&self.member, self.spec.max_tokens)),
+        );
 
         // The OpenAI SDK orders the ordinary fields before merging extra_body.
         let mut present = Vec::new();
-        if self.spec.json_mode && !dropped.contains(&OptionalField::ResponseFormat) {
+        if self.spec.json_mode
+            && reasoning::allows_json_mode(&self.member)
+            && !dropped.contains(&OptionalField::ResponseFormat)
+        {
             present.push(OptionalField::ResponseFormat);
             fields.insert("response_format".into(), json!({"type": "json_object"}));
         }
@@ -223,13 +229,27 @@ impl ChatGenerator {
             present.push(OptionalField::StreamOptions);
             fields.insert("stream_options".into(), json!({"include_usage": true}));
         }
-        fields.insert("temperature".into(), json!(temperature));
+        if reasoning::allows_temperature(&self.member) {
+            fields.insert("temperature".into(), json!(temperature));
+        }
         if !dropped.contains(&OptionalField::ExtraBody)
             && let Some(extra) = self.spec.extra_body.as_ref().and_then(Value::as_object)
         {
-            present.insert(0, OptionalField::ExtraBody);
-            fields.extend(extra.clone());
+            let mut optional = extra
+                .iter()
+                .filter(|(key, _)| {
+                    self.member.reasoning_effort.is_none()
+                        || !matches!(key.as_str(), "reasoning" | "reasoning_effort" | "thinking")
+                })
+                .peekable();
+            if optional.peek().is_some() {
+                present.insert(0, OptionalField::ExtraBody);
+                fields.extend(optional.map(|(key, value)| (key.clone(), value.clone())));
+            }
         }
+        // An explicit choice is part of the request contract, including retries
+        // when a provider rejects an unrelated optional field.
+        reasoning::apply_reasoning(&self.member, &mut fields);
         let body = Value::Object(fields);
         (body, present)
     }
@@ -244,6 +264,13 @@ impl ChatGenerator {
             .unwrap_or(&err.message)
             .to_lowercase()
             .replace(['_', ' '], "");
+        if self.member.reasoning_effort.is_some()
+            && (squashed.contains("reasoningeffort")
+                || squashed.contains("reasoningformat")
+                || squashed.contains("thinking"))
+        {
+            return false;
+        }
         let pick = present
             .iter()
             .find(|field| squashed.contains(&field.name().replace('_', "")))

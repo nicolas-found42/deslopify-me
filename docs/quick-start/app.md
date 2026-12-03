@@ -61,6 +61,6 @@ Press [**c**](../reference/keys.md#run-copy) to copy the result or [**w**](../re
 
 ## Build the writer team
 
-Open **Writer team** in Setup to choose other writers. Use **Add writer** to choose a model from a [provider](../reference/providers.md) where you have a key. If the price is missing, select the writer and use **Set price**. **Test team** sends each writer one short request. See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
+Open **Writer team** in Setup to choose other writers. Use **Add writer** to choose a model from a [provider](../reference/providers.md) where you have a key. Select the writer and press **e** to choose its reasoning effort, or leave it at **Default**. If the price is missing, press **p** to enter it. **Test team** sends each distinct writer a short request using its current settings. See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
 
 Read [The stages of a try](../learn/tries.md) to follow what the judge checks.

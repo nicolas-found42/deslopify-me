@@ -1551,6 +1551,7 @@ mod tests {
                 context: Some(128_000),
                 price_in: Some(0.000123),
                 price_out: Some(1.25),
+                reasoning_capabilities: None,
             })
             .collect();
         picker

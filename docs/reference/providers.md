@@ -36,7 +36,7 @@ Z.ai's Coding Plan, a flat subscription. Z.ai licenses the plan for coding tools
 
 ### `ollama`
 
-Ollama Cloud, a flat plan. See [prices](../learn/writer-team.md#prices).
+Ollama Cloud, a flat plan. When you open reasoning settings for an unfamiliar model, the app requests its thinking options from Ollama’s model details endpoint. See [prices](../learn/writer-team.md#prices).
 
 ### `meta`
 

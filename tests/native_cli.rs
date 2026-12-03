@@ -55,7 +55,8 @@ impl Case {
 #[derive(Default)]
 struct Requests {
     judge: Vec<Value>,
-    writer: usize,
+    writer: Vec<Value>,
+    catalog: usize,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +182,25 @@ fn serve(case: &Case, requests: &Mutex<Requests>, stream: &mut TcpStream) -> io:
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let (content_type, response) = match (method.as_str(), path.as_str()) {
+        ("GET", "/v1/models") => {
+            requests.lock().unwrap().catalog += 1;
+            (
+                "application/json",
+                serde_json::to_vec(&json!({"data": [{
+                    "id": WRITER,
+                    "name": "Parity writer",
+                    "context_length": 65536,
+                    "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+                    "supported_parameters": ["reasoning", "reasoning_effort", "temperature", "max_tokens", "response_format"],
+                    "reasoning": {
+                        "mandatory": false,
+                        "default_enabled": true,
+                        "supported_efforts": ["low", "medium", "high"],
+                        "supports_max_tokens": true
+                    }
+                }]}))?,
+            )
+        }
         ("POST", "/v1/systemone") => {
             let request = serde_json::from_slice(&body)?;
             let mut requests = requests.lock().unwrap();
@@ -193,7 +213,7 @@ fn serve(case: &Case, requests: &Mutex<Requests>, stream: &mut TcpStream) -> io:
             if request["model"] != WRITER || request["stream"] != true || !case.edit {
                 return Err(invalid("unexpected writer request"));
             }
-            requests.lock().unwrap().writer += 1;
+            requests.lock().unwrap().writer.push(request);
             ("text/event-stream", writer_reply(case.writer))
         }
         _ => {
@@ -450,7 +470,7 @@ fn capture(root: &Path, case: Case) {
         fs::read(cwd.join("stdout")).unwrap(),
         case.output.as_bytes()
     );
-    assert_eq!(requests.writer, usize::from(case.edit));
+    assert_eq!(requests.writer.len(), usize::from(case.edit));
     let run = cwd.join("run");
     assert_eq!(
         fs::read(run.join("input.txt")).unwrap(),
@@ -604,7 +624,7 @@ fn saved_team_delivers_the_pasted_edit_after_start_run() {
     terminal.read_until("\x1b[?1049l", false);
     terminal.wait_for_exit();
     assert_eq!(terminal::terminal_flags(&terminal.slave).unwrap(), original);
-    assert_eq!(server.finish().unwrap().writer, 1);
+    assert_eq!(server.finish().unwrap().writer.len(), 1);
     assert_eq!(
         fs::read_to_string(work.0.join("result.txt")).unwrap(),
         CLEAN
@@ -612,5 +632,99 @@ fn saved_team_delivers_the_pasted_edit_after_start_run() {
     assert_eq!(
         read_json(work.0.join("run/evaluation.json"))["returned_text"]["status"],
         "PASS"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn team_and_reasoning_effort_survive_resizing_and_relaunch() {
+    let work = Scratch::new("team-and-effort");
+    let settings = work.0.join("deslopify-me/settings.json");
+    let mut server = Server::start(Case {
+        source: DIRTY.into(),
+        edit: true,
+        ..Case::clean("team-and-effort")
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
+    isolated(&mut command, &work.0, &server.base);
+    command
+        .current_dir(&work.0)
+        .env("TERM", "xterm-256color")
+        .env("DESLOP_REDUCED_MOTION", "1")
+        .env("OPENROUTER_API_KEY", KEY)
+        .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
+        .args(["--no-hold", "--out-dir", "run", "-o", "result.txt"]);
+
+    let (mut term, _) = terminal::Terminal::launch(&mut command).unwrap();
+    term.read_until("Text to edit", true);
+    assert!(!settings.exists());
+    term.send(b"\x0e"); // Ctrl+N opens the catalog.
+    term.read_until(WRITER, true);
+    term.resize(44, 12);
+    term.read_until("Model ID", true);
+    term.send(b"\r\x13"); // Focus the result, then add it with Ctrl+S.
+    term.read_until("›1  writer", true);
+    let added = read_json(settings.clone());
+    assert_eq!(added["team"].as_array().unwrap().len(), 1);
+    let writer = &added["team"][0];
+    assert_eq!(writer["provider"], "openrouter");
+    assert_eq!(writer["model"], WRITER);
+    assert_eq!(writer["price_in"], 1.0);
+    assert_eq!(writer["price_out"], 2.0);
+    assert!(writer.get("reasoning_effort").is_none());
+
+    term.send(b"e");
+    term.read_until("Reasoning effort", true);
+    term.resize(31, 7);
+    term.send(b"\x1b[F");
+    term.read_until("› High", true);
+    term.send(b"\r");
+    term.read_until_absent("Reasoning effort");
+    let saved = read_json(settings.clone());
+    assert_eq!(saved["team"][0]["reasoning_effort"], "high");
+
+    term.resize(120, 40);
+    term.read_until("openrouter:parity/writer", true);
+    term.send(b"e");
+    term.read_until("› High · current", true);
+    term.send(b"\x1b[H");
+    term.read_until("› Default", true);
+    term.send(b"\x1b");
+    term.read_until_absent("Reasoning effort");
+    assert_eq!(read_json(settings.clone()), saved);
+    term.send(b"\x11");
+    term.wait_for_exit();
+
+    let (mut restarted, _) = terminal::Terminal::launch(&mut command).unwrap();
+    restarted.read_until("Text to edit", true);
+    restarted.send(b"\t\r");
+    restarted.read_until("openrouter:parity/writer", true);
+    restarted.send(b"\t");
+    restarted.read_until("›1  writer", true);
+    restarted.send(b"e");
+    restarted.read_until("› High · current", true);
+    restarted.send(b"\x1b");
+    restarted.read_until_absent("Reasoning effort");
+    restarted.send(format!("\x1b[200~{DIRTY}\x1b[201~").as_bytes());
+    restarted.read_until(DIRTY.trim(), true);
+    restarted.send(b"\x12");
+    restarted.read_until("\x1b[?1049l", false);
+    restarted.wait_for_exit();
+
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.catalog, 1);
+    assert_eq!(requests.writer.len(), 1);
+    assert_eq!(requests.writer[0]["reasoning"]["effort"], "high");
+    assert_eq!(requests.writer[0]["provider"]["require_parameters"], true);
+    let events = fs::read_to_string(work.0.join("run/events.jsonl")).unwrap();
+    let start: Value = serde_json::from_str(events.lines().next().unwrap()).unwrap();
+    assert_eq!(start["kind"], "run_start");
+    assert_eq!(
+        start["writer_reasoning_effort"][format!("openrouter:{WRITER}")],
+        "high"
+    );
+    assert_eq!(
+        fs::read_to_string(work.0.join("result.txt")).unwrap(),
+        CLEAN
     );
 }

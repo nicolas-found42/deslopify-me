@@ -45,6 +45,8 @@ fn saved_member(row: &Value) -> Option<Member> {
         price_in: price("price_in"),
         price_out: price("price_out"),
         unmetered: providers::truthy(&row["unmetered"]),
+        reasoning_effort: serde_json::from_value(row["reasoning_effort"].clone()).ok(),
+        reasoning_capabilities: serde_json::from_value(row["reasoning_capabilities"].clone()).ok(),
     })
 }
 
@@ -74,26 +76,28 @@ fn saved_team(text: &str) -> Option<(Vec<Member>, Option<Member>)> {
             _ => {}
         }
     }
+    providers::normalize_reasoning(&mut members, fallback.as_mut());
     Some((members, fallback))
 }
 
-pub fn save_settings(settings: &Value) {
+pub fn save_settings(settings: &Value) -> bool {
     let Some(path) = preferences_path() else {
-        return;
+        return false;
     };
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return false;
+    }
     let saved =
         json!({"settings_version": 3, "team": settings["team"], "escalate": settings["escalate"]});
-    if let Some(parent) = path.parent()
-        && fs::create_dir_all(parent).is_ok()
-    {
-        let temp = parent.join(format!(".team-{}.tmp", uuid::Uuid::new_v4()));
-        if fs::write(&temp, saved.to_string())
-            .and_then(|()| fs::rename(&temp, &path))
-            .is_err()
-        {
-            let _ = fs::remove_file(temp);
-        }
+    let temp = parent.join(format!(".team-{}.tmp", uuid::Uuid::new_v4()));
+    let result = fs::write(&temp, saved.to_string()).and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
     }
+    result.is_ok()
 }
 
 pub fn temperature(input: &str) -> Result<(f64, f64), String> {
@@ -153,6 +157,21 @@ pub(crate) fn settings_from_explicit_args(args: &Value) -> Result<Value, String>
 }
 
 fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
+    let (saved_team, saved_fallback) = normalized_members(&s);
+    let saved_reasoning: HashMap<_, _> = saved_team
+        .iter()
+        .chain(saved_fallback.as_ref())
+        .map(|member| (member.spec(), member))
+        .collect();
+    let preserve_reasoning = |mut member: Member| {
+        if let Some(saved) = saved_reasoning.get(&member.spec()) {
+            member.reasoning_effort = saved.reasoning_effort;
+            if member.reasoning_capabilities.is_none() {
+                member.reasoning_capabilities = saved.reasoning_capabilities.clone();
+            }
+        }
+        member
+    };
     let mut overrides = HashMap::new();
     for price in crate::json::strings(&args["price"]) {
         let (name, amount) = price
@@ -167,7 +186,12 @@ fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
     };
     if let Some(writers) = args["writers"].as_str() {
         let names = providers::writer_specs(writers);
-        s["team"] = json!(providers::resolve_members(&names, &overrides));
+        s["team"] = json!(
+            providers::resolve_members(&names, &overrides)
+                .into_iter()
+                .map(preserve_reasoning)
+                .collect::<Vec<_>>()
+        );
     } else if !overrides.is_empty() {
         s["team"] = json!(team(&s).into_iter().map(apply_price).collect::<Vec<_>>());
     }
@@ -176,7 +200,12 @@ fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
         s["escalate"] = if spec.is_empty() {
             Value::Null
         } else {
-            json!(providers::resolve_members(&[spec.into()], &overrides).first())
+            json!(
+                providers::resolve_members(&[spec.into()], &overrides)
+                    .into_iter()
+                    .next()
+                    .map(preserve_reasoning)
+            )
         };
     } else if !overrides.is_empty() {
         s["escalate"] = json!(escalation(&s).map(apply_price));
@@ -196,6 +225,13 @@ fn escalation(s: &Value) -> Option<Member> {
     serde_json::from_value(s["escalate"].clone()).ok()
 }
 
+fn normalized_members(settings: &Value) -> (Vec<Member>, Option<Member>) {
+    let mut team = team(settings);
+    let mut fallback = escalation(settings);
+    providers::normalize_reasoning(&mut team, fallback.as_mut());
+    (team, fallback)
+}
+
 // The command parser accepts arbitrary precision integers. Any nonnegative argument
 // larger than the machine counter exceeds every realizable document length
 // and round count, while still satisfying the minimum on startup.
@@ -209,7 +245,8 @@ pub(crate) fn count(value: &Value) -> Option<usize> {
 pub fn problems(s: &Value) -> Vec<String> {
     let mut errors = Vec::new();
     let mut members = IndexMap::new();
-    for m in team(s) {
+    let (team, fallback) = normalized_members(s);
+    for m in team {
         members.insert(m.spec(), m);
     }
     if members.is_empty() {
@@ -220,7 +257,7 @@ pub fn problems(s: &Value) -> Vec<String> {
     for (m, extra) in members
         .into_values()
         .map(|m| (m, false))
-        .chain(escalation(s).map(|m| (m, true)))
+        .chain(fallback.map(|m| (m, true)))
     {
         if let Some(e) = m.problem() {
             errors.push(if extra {
@@ -291,11 +328,12 @@ fn config(s: &Value, params: Vec<battery::Param>) -> Result<engine::Config, Stri
     let endless = s["endless"] == true;
     let mut copies = IndexMap::new();
     let mut model_concurrency = IndexMap::new();
-    let team = team(s);
+    let (team, fallback) = normalized_members(s);
     for m in &team {
         *copies.entry(m.spec()).or_insert(0) += 1;
     }
-    let fallback = escalation(s);
+    let writer_reasoning_effort =
+        providers::explicit_reasoning_efforts(team.iter().chain(fallback.as_ref()));
     for m in team.iter().chain(&fallback) {
         if let Some(limit) = providers::provider(&m.provider).and_then(|p| p.concurrency) {
             model_concurrency.insert(m.spec(), limit);
@@ -328,6 +366,7 @@ fn config(s: &Value, params: Vec<battery::Param>) -> Result<engine::Config, Stri
         escalate: fallback.map(|m| m.spec()),
         copies,
         model_concurrency,
+        writer_reasoning_effort,
         battery: params,
         requested_counts: json::COUNT_FIELDS
             .iter()
@@ -487,10 +526,8 @@ pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run
     let dir = reserve(text, out_dir)?;
     let state = engine::RunState::new(cfg.state_metadata(), Some(dir.clone()), text);
     let worker_state = state.clone();
-    let members = team(settings)
-        .into_iter()
-        .chain(escalation(settings))
-        .collect::<Vec<_>>();
+    let (team, fallback) = normalized_members(settings);
+    let members = team.into_iter().chain(fallback).collect::<Vec<_>>();
     let system = settings["system"].as_str().map(str::to_owned);
     let source = text.to_owned();
     let requests = dir.join("requests");
@@ -629,6 +666,66 @@ mod tests {
         assert_eq!(
             escalation(&settings),
             Some(fallback.with_price(Some(0.0), Some(0.0), false))
+        );
+    }
+
+    #[test]
+    fn saved_reasoning_survives_reload_and_named_writer_overrides() {
+        use providers::ReasoningEffort::{High, Low, Off};
+
+        let mut writer = Member::from_spec("deepseek/deepseek-v4-flash");
+        let legacy_copy = writer.clone();
+        writer.reasoning_effort = Some(High);
+        let capability = json!({"efforts": ["low", "high"], "temperature": true});
+        writer.reasoning_capabilities = serde_json::from_value(capability.clone()).unwrap();
+        let mut same_model_fallback = writer.clone();
+        same_model_fallback.reasoning_effort = Some(Low);
+        let mut alternate = Member::from_spec("qwen/qwen3.7-flash");
+        alternate.reasoning_effort = Some(Off);
+        let saved = editing_settings(
+            &[writer, legacy_copy, alternate],
+            Some(&same_model_fallback),
+        );
+        assert!(saved["team"][1].get("reasoning_effort").is_none());
+
+        let (members, fallback) = saved_team(&saved.to_string()).unwrap();
+        assert_eq!(
+            members
+                .iter()
+                .map(|m| m.reasoning_effort)
+                .collect::<Vec<_>>(),
+            [Some(Low), Some(Low), Some(Off)]
+        );
+        assert_eq!(fallback.as_ref().unwrap().reasoning_effort, Some(Low));
+        let settings = editing_settings(&members, fallback.as_ref());
+        let args = cli::parse_explicit(
+            "deslop",
+            &[
+                "--writers=deepseek/deepseek-v4-flash,unsaved-model",
+                "--escalate=qwen/qwen3.7-flash",
+            ]
+            .map(str::to_owned),
+        )
+        .unwrap();
+        let restored = apply_args(settings, &args).unwrap();
+        assert_eq!(
+            team(&restored)
+                .iter()
+                .map(|m| m.reasoning_effort)
+                .collect::<Vec<_>>(),
+            [Some(Low), None]
+        );
+        assert_eq!(escalation(&restored).unwrap().reasoning_effort, Some(Off));
+        assert_eq!(restored["team"][0]["reasoning_capabilities"], capability);
+        let metadata = config(&restored, battery::installed().to_vec())
+            .unwrap()
+            .state_metadata();
+        assert_eq!(
+            metadata["writer_reasoning_effort"],
+            json!({
+                "openrouter:deepseek/deepseek-v4-flash": "low",
+                "openrouter:qwen/qwen3.7-flash": "off"
+            })
         );
     }
 

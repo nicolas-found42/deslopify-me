@@ -42,6 +42,10 @@ These keys work while the team table has focus.
 
 Opens the model picker. See [the writer team](../learn/writer-team.md#writers-and-providers).
 
+### `e` {#team-effort}
+
+Opens the selected writer’s reasoning choices. Use the arrow keys to highlight a choice, Enter to save, or Escape to cancel. Copies of the same provider and model share the setting. See [reasoning effort](../learn/writer-team.md#reasoning-effort).
+
 ### `p` {#team-price}
 
 Sets the selected writer's price. Enter the price of one million input tokens and one million output tokens in dollars. You can also enter `free` for a free model or `skip` to omit writer cost from the app's total. See [prices](../learn/writer-team.md#prices).

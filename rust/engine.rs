@@ -17,6 +17,7 @@ mod tests;
 use crate::{
     battery::{self, Param},
     preservation,
+    providers::ReasoningEffort,
 };
 use async_trait::async_trait;
 use indexmap::IndexMap;
@@ -63,6 +64,7 @@ crate::struct_defaults! {
         max_rate_wait: f64 = 120.0;
         model_concurrency: IndexMap<String, usize> = IndexMap::new();
         copies: IndexMap<String, usize> = IndexMap::new();
+        writer_reasoning_effort: IndexMap<String, ReasoningEffort> = IndexMap::new();
         archive_size: usize = 5;
         seed: u64 = 7;
         unit_words: usize = 220;
@@ -101,13 +103,21 @@ impl Config {
     }
 
     pub fn state_metadata(&self) -> Value {
-        json!({
+        let mut metadata = json!({
             "profile": self.profile, "audience": self.audience, "writers": self.writers,
             "copies": self.copies, "jev_model": self.jev_model, "k": self.count_value("k", self.k),
             "budget": self.budget, "patience": self.count_value("patience", self.patience), "threshold": self.threshold,
             "polish": self.count_value("polish", self.polish), "max_iters": self.max_iters.map(|n| self.count_value("max_iters", n)), "time_limit": self.time_limit,
             "target_grade": self.target_grade, "tolerance": self.tolerance
-        })
+        });
+        self.record_writer_reasoning_effort(&mut metadata);
+        metadata
+    }
+
+    fn record_writer_reasoning_effort(&self, metadata: &mut Value) {
+        if !self.writer_reasoning_effort.is_empty() {
+            metadata["writer_reasoning_effort"] = json!(self.writer_reasoning_effort);
+        }
     }
 
     pub fn floors(&self) -> Scores {

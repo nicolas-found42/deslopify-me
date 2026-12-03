@@ -245,7 +245,10 @@ async fn acceptable_source_is_retained_and_needs_fresh_document_evidence() {
 #[tokio::test]
 async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()> {
     let path = &crate::test_support::Scratch::new("engine").0;
-    let (config, _) = setup(SOURCE);
+    let (mut config, _) = setup(SOURCE);
+    config
+        .writer_reasoning_effort
+        .insert("fixture:solo".into(), ReasoningEffort::High);
     let state = RunState::with_clock(config.state_metadata(), Some(path.clone()), SOURCE, || {
         100.0
     });
@@ -260,6 +263,11 @@ async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()>
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    assert_eq!(events[0]["kind"], "run_start");
+    assert_eq!(
+        events[0]["writer_reasoning_effort"],
+        json!({"fixture:solo": "high"})
+    );
     let kinds: Vec<_> = events
         .iter()
         .map(|row| row["kind"].as_str().unwrap())

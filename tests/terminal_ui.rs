@@ -154,7 +154,7 @@ fn modified_delete_keeps_the_selected_writer_in_saved_settings() {
     term.send(b"\t\r");
     term.read_until("openrouter:parity/writer", true);
     term.send(b"\t");
-    term.read_until("›writer", true);
+    term.read_until("›1  writer", true);
     // Ctrl+D is followed by F2 as an input-processing barrier.
     term.send(b"\x04\x1bOQ");
     term.read_until("Find an action", true);
@@ -177,6 +177,32 @@ fn internal_clipboard_paste_uses_one_line_in_action_search() {
     term.read_until("Connect a provider", true);
     term.send(b"\x1b");
     term.read_until_absent("Connect a provider");
+    term.send(b"\x11");
+    term.wait_for_exit();
+}
+
+#[test]
+fn effort_stays_in_session_when_settings_cannot_be_saved() {
+    let work = Scratch::new("terminal-effort-write-failure");
+    let folder = work.0.join("config/deslopify-me");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.json");
+    let saved = serde_json::json!({"settings_version":3,"team":[{
+        "provider":"openrouter","model":"openai/gpt-oss-20b"
+    }]});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let (mut term, _) = launch(&work, &[]).unwrap();
+    term.read_until("Text to edit", true);
+    // A directory at the destination makes the atomic rename fail even as root.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    term.send(b"\t\r\te");
+    term.read_until("Reasoning effort", true);
+    term.send(b"\x1b[F\r");
+    term.read_until("writer settings.", true);
+    term.send(b"e");
+    term.read_until("High · current", true);
+    assert!(path.is_dir());
     term.send(b"\x11");
     term.wait_for_exit();
 }

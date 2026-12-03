@@ -27,11 +27,13 @@ pub enum Control {
     Start,
     Writers,
     Team,
+    Effort,
     Add,
     Price,
     Remove,
     Test,
     PickFallback,
+    EffortFallback,
     PriceFallback,
     ClearFallback,
     Providers,
@@ -128,8 +130,9 @@ impl Setup {
     pub fn new(settings: Value, text: &str) -> Self {
         let mut team: Vec<Member> =
             serde_json::from_value(settings["team"].clone()).unwrap_or_default();
-        let fallback: Option<Member> =
+        let mut fallback: Option<Member> =
             serde_json::from_value(settings["escalate"].clone()).unwrap_or_default();
+        providers::normalize_reasoning(&mut team, fallback.as_mut());
         if let Some(member) = &fallback {
             let spec = member.spec();
             for copy in team.iter_mut().filter(|copy| copy.spec() == spec) {
@@ -393,6 +396,7 @@ impl Setup {
         let first = self.team.len();
         for model in models {
             let spec = model.spec();
+            self.update_model_reasoning(&model);
             let picked = self
                 .team
                 .iter()
@@ -449,6 +453,38 @@ impl Setup {
         if changed {
             self.writer_status.remove(spec);
         }
+    }
+
+    pub fn set_reasoning_effort(&mut self, spec: &str, effort: Option<providers::ReasoningEffort>) {
+        let mut changed = false;
+        for member in self.team.iter_mut().chain(self.fallback.iter_mut()) {
+            if member.spec() == spec && member.reasoning_effort != effort {
+                member.reasoning_effort = effort;
+                changed = true;
+            }
+        }
+        if changed {
+            self.writer_status.remove(spec);
+        }
+    }
+
+    pub fn update_model_reasoning(&mut self, model: &ModelInfo) -> bool {
+        let Some(capabilities) = model.reasoning_capabilities.as_ref() else {
+            return false;
+        };
+        let spec = model.spec();
+        let mut changed = false;
+        for member in self.team.iter_mut().chain(self.fallback.iter_mut()) {
+            if member.spec() == spec && member.reasoning_capabilities.as_ref() != Some(capabilities)
+            {
+                member.reasoning_capabilities = Some(capabilities.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.writer_status.remove(&spec);
+        }
+        changed
     }
 
     pub fn render(&mut self, frame: &mut Frame, focus_progress: f32) {
@@ -537,7 +573,7 @@ impl Setup {
 
         let mut page_rows = self.page_rows(page.width, page.height - 3, true);
         let ready = problems.is_empty() && self.start_problem.is_none();
-        let mut rail_rows = self.run_rows(rail.width, false, true, problems);
+        let mut rail_rows = self.run_rows(rail.width, rail.height, false, true, problems);
         let mut action = Vec::new();
         setup_layout::start_button(
             &mut action,
@@ -548,7 +584,7 @@ impl Setup {
         );
         if self.reconcile_focus(page_rows.iter().chain(&rail_rows).chain(&action)) {
             page_rows = self.page_rows(page.width, page.height - 3, true);
-            rail_rows = self.run_rows(rail.width, false, true, problems);
+            rail_rows = self.run_rows(rail.width, rail.height, false, true, problems);
             action.clear();
             setup_layout::start_button(
                 &mut action,
@@ -685,8 +721,13 @@ impl Setup {
             return false;
         }
         let replacement = match self.focus {
-            Control::Remove | Control::Price | Control::Test => Control::Add,
-            Control::ClearFallback | Control::PriceFallback => Control::PickFallback,
+            Control::Effort if self.controls.contains(&Control::Team) => Control::Team,
+            Control::Team | Control::Effort | Control::Remove | Control::Price | Control::Test => {
+                Control::Add
+            }
+            Control::EffortFallback | Control::ClearFallback | Control::PriceFallback => {
+                Control::PickFallback
+            }
             _ => Control::Draft,
         };
         let replacement = if self.controls.contains(&replacement) {
@@ -720,10 +761,12 @@ impl Setup {
                     && matches!(
                         self.focus,
                         Control::Add
+                            | Control::Effort
                             | Control::Price
                             | Control::Remove
                             | Control::Test
                             | Control::PickFallback
+                            | Control::EffortFallback
                             | Control::PriceFallback
                             | Control::ClearFallback
                             | Control::Providers
@@ -777,8 +820,16 @@ impl Setup {
                 _ => None,
             };
             if let Some(row) = active_row.or_else(|| control_row(rows, control)) {
-                self.viewport.offset =
-                    super::reveal(self.viewport.offset, row..row + 1, body_height);
+                let end = if control == Control::Team {
+                    control_row(rows, Control::Effort)
+                        .filter(|&action| action >= row && action - row < body_height)
+                        .map_or(row + 1, |action| {
+                            (action + 3).min(row + body_height).min(rows.len())
+                        })
+                } else {
+                    row + 1
+                };
+                self.viewport.offset = super::reveal(self.viewport.offset, row..end, body_height);
             }
         }
         if let Some(control) = self.viewport.reveal_expansion.take()
@@ -845,7 +896,13 @@ impl Setup {
         if roomy {
             rows.push(Vec::new());
         }
-        rows.extend(self.run_rows(sheet, true, false, problems));
+        rows.extend(self.run_rows(
+            sheet,
+            screen_height.saturating_sub(usize::from(roomy)),
+            true,
+            false,
+            problems,
+        ));
         rows
     }
 
@@ -879,6 +936,7 @@ impl Setup {
     fn run_rows(
         &mut self,
         sheet: usize,
+        body_height: usize,
         include_start: bool,
         desk: bool,
         problems: &[String],
@@ -899,7 +957,7 @@ impl Setup {
             self.focus == Control::Writers,
         );
         if self.writers_open {
-            self.writer_rows(&mut rows, sheet);
+            self.writer_rows(&mut rows, sheet, body_height);
         } else if desk {
             rows.push(Vec::new());
             if self.team.is_empty() {
@@ -938,16 +996,10 @@ impl Setup {
                 Style::on_canvas(RULE),
                 None,
             );
-            line(&mut rows, "Judge · OpenRouter", sheet, NORMAL.bold(), None);
-            let judge_key = providers::provider(providers::OPENROUTER)
-                .and_then(|provider| provider.key())
-                .is_some();
-            let (label, ink) = if judge_key {
-                ("API key found", MUTED)
-            } else {
-                ("API key needed", AMBER)
-            };
-            line(&mut rows, label, sheet, Style::on_canvas(ink), None);
+            judge_rows(&mut SheetRows {
+                rows: &mut rows,
+                width: sheet,
+            });
         }
         if include_start {
             let ready = problems.is_empty() && self.start_problem.is_none();
@@ -1157,7 +1209,7 @@ impl Setup {
         }
     }
 
-    fn writer_rows(&mut self, rows: &mut Rows, width: usize) {
+    fn writer_rows(&mut self, rows: &mut Rows, width: usize, body_height: usize) {
         let first = rows.len();
         let indent = 2.min(width.saturating_sub(1) / 2);
         let w = width - indent;
@@ -1166,29 +1218,24 @@ impl Setup {
 
         let n = self.team.len();
         if n == 0 {
-            let style = if self.focus == Control::Team {
-                Style::new(MINT, FOCUS)
-            } else {
-                Style::on_canvas(MUTED)
-            };
             wrapped(
                 sheet.rows,
                 "Add at least one writer before starting a run.",
                 w,
-                style,
-                Some(Control::Team),
+                Style::on_canvas(MUTED),
+                None,
             );
         } else {
-            self.writer_table(&mut sheet);
+            self.writer_table(&mut sheet, body_height);
         }
         sheet.rows.push(Vec::new());
         writer_buttons(
             sheet.rows,
             &[
                 ("Add writer", Control::Add, true),
+                ("Test team", Control::Test, n > 0 || self.fallback.is_some()),
                 ("Set price", Control::Price, n > 0),
                 ("Remove", Control::Remove, n > 0),
-                ("Test team", Control::Test, n > 0 || self.fallback.is_some()),
             ],
             w,
             if w >= 56 {
@@ -1198,6 +1245,7 @@ impl Setup {
             } else {
                 1
             },
+            n == 0,
         );
         sheet.rows.push(Vec::new());
         if n > 0 || self.fallback.is_some() {
@@ -1213,6 +1261,7 @@ impl Setup {
             Style::on_canvas(MUTED),
         );
         if let Some(member) = &self.fallback {
+            effort_row(&mut sheet, member, Control::EffortFallback, false);
             self.member_details(&mut sheet, member);
         } else {
             sheet.line("Off", NORMAL);
@@ -1230,6 +1279,8 @@ impl Setup {
         );
         sheet.rows.push(Vec::new());
         sheet.line("─".repeat(w), Style::on_canvas(RULE));
+        judge_rows(&mut sheet);
+        sheet.rows.push(Vec::new());
         sheet.control(
             collapse(self.providers_open, "Providers and API keys"),
             NORMAL,
@@ -1275,27 +1326,48 @@ impl Setup {
         }
     }
 
-    fn writer_table(&mut self, sheet: &mut SheetRows<'_>) {
+    fn writer_table(&mut self, sheet: &mut SheetRows<'_>, body_height: usize) {
         let n = self.team.len();
-        let w = sheet.width;
         let focused = self.focus == Control::Team;
-        let status_width = (w / 2).clamp(6, 12);
-        let max_name = w.saturating_sub(status_width + 5).max(6);
+        let table_width = sheet.width.saturating_sub(1);
+        let digits = n.to_string().len();
+        let slot_width = (digits + 3).min(table_width);
+        let after_slot = table_width - slot_width;
+        let state_width = if after_slot >= 21 {
+            (after_slot / 3).clamp(8, 12)
+        } else {
+            0
+        };
+        let model_width = after_slot - state_width;
         let names = providers::writer_names(self.team.iter().map(Member::spec));
-        let display_name =
-            |member: &Member| super::picker::ellipsis(&names[&member.spec()], max_name);
-        let name_width = self
-            .team
-            .iter()
-            .map(|member| width(&display_name(member)))
-            .max()
-            .unwrap_or(0)
-            .max(6);
         let state_of = |member: &Member| {
             if no_key(member) {
-                ("Key needed", true)
-            } else if member.problem().is_some() {
-                ("Price needed", true)
+                (
+                    if state_width >= 10 {
+                        "Key needed"
+                    } else {
+                        "No key"
+                    },
+                    true,
+                )
+            } else if member.reasoning_effort_problem().is_some() {
+                (
+                    if state_width >= 10 {
+                        "Fix effort"
+                    } else {
+                        "Effort!"
+                    },
+                    true,
+                )
+            } else if member.billing() == "unpriced" {
+                (
+                    if state_width >= 12 {
+                        "Price needed"
+                    } else {
+                        "No price"
+                    },
+                    true,
+                )
             } else {
                 (
                     self.writer_status
@@ -1307,39 +1379,28 @@ impl Setup {
                 )
             }
         };
-        let state_width = self
-            .team
-            .iter()
-            .map(state_of)
-            .map(|(state, _)| width(state).min(status_width))
-            .max()
-            .unwrap_or(0)
-            .max(6);
-        let table_width = w.saturating_sub(1);
         let style = super::terminal::table_header(focused);
         sheet.rows.push(writer_cells(
             [
-                ("Writer", name_width, style),
+                (" #", slot_width, style),
+                ("Model", model_width, style),
                 ("Status", state_width, style),
             ],
-            table_width,
-            style,
             None,
-            false,
         ));
-        const VISIBLE_ROWS: usize = 11;
+        let visible = body_height.saturating_sub(4).clamp(1, 11);
         self.viewport.team_offset = super::reveal(
             self.viewport.team_offset,
             self.team_row..self.team_row + 1,
-            VISIBLE_ROWS,
+            visible,
         )
-        .min(n.saturating_sub(VISIBLE_ROWS));
+        .min(n.saturating_sub(visible));
         for (i, member) in self
             .team
             .iter()
             .enumerate()
             .skip(self.viewport.team_offset)
-            .take(VISIBLE_ROWS)
+            .take(visible)
         {
             let (status, warn) = state_of(member);
             let selected = i == self.team_row;
@@ -1349,21 +1410,25 @@ impl Setup {
             } else {
                 style
             };
-            let model = display_name(member);
-            let state = super::picker::ellipsis(status, status_width);
+            let marker = if selected { "›" } else { " " };
+            let slot = format!("{marker}{:>digits$}  ", i + 1);
+            let model = writer_label(
+                member,
+                &names[&member.spec()],
+                model_width.saturating_sub(1),
+            );
             sheet.rows.push(writer_cells(
                 [
-                    (&model, name_width, style),
-                    (&state, state_width, state_style),
+                    (&slot, slot_width, style),
+                    (&model, model_width, style),
+                    (status, state_width, state_style),
                 ],
-                table_width,
-                style,
                 Some(i),
-                selected && focused,
             ));
         }
         if let Some(member) = self.team.get(self.team_row) {
             sheet.rows.push(Vec::new());
+            effort_row(sheet, member, Control::Effort, focused);
             self.member_details(sheet, member);
         }
     }
@@ -1383,6 +1448,12 @@ impl Setup {
         let (first, rest) = detail.split_once('\n').unwrap();
         sheet.wrapped(first, NORMAL.bold());
         sheet.wrapped(rest, Style::on_canvas(MUTED));
+        if member.reasoning_effort_problem().is_some() {
+            sheet.wrapped(
+                "Review the saved effort or choose Default.",
+                Style::on_canvas(AMBER),
+            );
+        }
     }
 }
 
@@ -1477,39 +1548,146 @@ impl SheetRows<'_> {
     }
 }
 
+fn judge_rows(sheet: &mut SheetRows<'_>) {
+    sheet.wrapped("Judge · TypeSafe Jev", NORMAL.bold());
+    let has_key = providers::provider(providers::OPENROUTER)
+        .and_then(|provider| provider.key())
+        .is_some();
+    let (label, ink) = if has_key {
+        ("OpenRouter key found", MUTED)
+    } else {
+        ("OpenRouter key needed", AMBER)
+    };
+    sheet.wrapped(label, Style::on_canvas(ink));
+}
+
+pub(super) fn effort_unknown(member: &Member) -> bool {
+    matches!(
+        member.provider.as_str(),
+        providers::OPENROUTER | "opencode-go" | "ollama"
+    ) && !member.reasoning_capabilities_known()
+}
+
+fn effort_row(sheet: &mut SheetRows<'_>, member: &Member, control: Control, enter: bool) {
+    let editable =
+        member.reasoning_effort.is_some() || !member.reasoning_effort_options().is_empty();
+    let check = !editable && effort_unknown(member);
+    let level = member
+        .reasoning_effort
+        .map_or("Default", |effort| effort.label());
+    let action = match (editable, check) {
+        (true, _) => "Edit effort",
+        (false, true) => "Check effort",
+        _ => "Effort",
+    };
+    let hint = if enter && (editable || check) {
+        "Enter "
+    } else {
+        ""
+    };
+    let mut label = format!("{hint}{action} · {level}");
+    if width(&label) > sheet.width {
+        label = if check {
+            format!("{hint}{action}")
+        } else {
+            format!("{hint}Effort · {level}")
+        };
+    }
+    let style = if editable || check {
+        let ink = if member.reasoning_effort_problem().is_some() {
+            AMBER
+        } else {
+            MINT
+        };
+        Style::new(ink, FOCUS).bold()
+    } else {
+        Style::on_canvas(MUTED)
+    };
+    wrapped(
+        sheet.rows,
+        &label,
+        sheet.width,
+        style,
+        (editable || check).then_some(control),
+    );
+}
+
 fn collapse(expanded: bool, title: &str) -> String {
     format!(" {} {title}", if expanded { "▾" } else { "▸" })
 }
 
-fn writer_cells(
-    cells: [(&str, usize, Style); 2],
-    width_limit: usize,
-    style: Style,
-    index: Option<usize>,
-    selected: bool,
-) -> Vec<Fragment> {
-    let control = Some(Control::Team);
+fn writer_cells(cells: [(&str, usize, Style); 3], index: Option<usize>) -> Vec<Fragment> {
+    let control = index.map(|_| Control::Team);
     let mut spans = Vec::new();
     let mut x = 0;
     for (label, cell_width, ink) in cells {
-        let cell_width = cell_width.min(width_limit.saturating_sub(x).saturating_sub(2));
-        let text = super::picker::ellipsis(label, cell_width);
-        let spaces = " ".repeat(cell_width.saturating_sub(width(&text)) + 1);
-        let length = (cell_width + 2).min(width_limit.saturating_sub(x));
-        let marker = if x == 0 && selected { "›" } else { " " };
-        let mut fragment =
-            Fragment::new(format!("{marker}{text}{spaces}"), x, length, ink, control);
-        fragment.writer_row = index;
-        spans.push(fragment);
-        x += length;
+        if cell_width > 0 {
+            let text = super::picker::ellipsis(label, cell_width);
+            let mut fragment = Fragment::new(text, x, cell_width, ink, control);
+            if x == 0 {
+                fragment.writer_row = index;
+            }
+            spans.push(fragment);
+            x += cell_width;
+        }
     }
-    let mut padding = Fragment::new("", x, width_limit.saturating_sub(x), style, control);
-    padding.writer_row = index;
-    spans.push(padding);
     spans
 }
 
-fn writer_buttons(rows: &mut Rows, items: &[(&str, Control, bool)], width: usize, columns: usize) {
+fn writer_label(member: &Member, label: &str, columns: usize) -> String {
+    if width(label) <= columns {
+        return label.to_owned();
+    }
+    if let Some((owner, model)) = member.model.rsplit_once('/')
+        && label.starts_with(&format!("{}:", member.provider))
+        && columns >= 10
+    {
+        let owner_columns = columns / 3;
+        let owner = if width(owner) > owner_columns {
+            format!("…{}", cell_suffix(owner, owner_columns - 1))
+        } else {
+            owner.to_owned()
+        };
+        return format!(
+            "{owner}/{}",
+            model_ellipsis(model, columns - width(&owner) - 1)
+        );
+    }
+    model_ellipsis(label, columns)
+}
+
+fn model_ellipsis(value: &str, columns: usize) -> String {
+    if width(value) <= columns {
+        return value.to_owned();
+    }
+    if columns < 4 {
+        return super::picker::ellipsis(value, columns);
+    }
+    let head = super::terminal::cell_prefix(value, (columns - 1) / 2);
+    let tail = cell_suffix(value, columns - width(head) - 1);
+    format!("{head}…{tail}")
+}
+
+fn cell_suffix(value: &str, columns: usize) -> &str {
+    let mut start = value.len();
+    let mut used = 0;
+    for (index, grapheme) in value.grapheme_indices(true).rev() {
+        used += width(grapheme);
+        if used > columns {
+            break;
+        }
+        start = index;
+    }
+    &value[start..]
+}
+
+fn writer_buttons(
+    rows: &mut Rows,
+    items: &[(&str, Control, bool)],
+    width: usize,
+    columns: usize,
+    needs_team: bool,
+) {
     let available = width.saturating_sub(columns);
     for (index, group) in items.chunks(columns).enumerate() {
         if index > 0 {
@@ -1519,7 +1697,7 @@ fn writer_buttons(rows: &mut Rows, items: &[(&str, Control, bool)], width: usize
         for (column, &(label, control, enabled)) in group.iter().enumerate() {
             let x = column * available / columns + column;
             let button_width = (column + 1) * available / columns - x + column;
-            let primary = control == Control::Add;
+            let primary = control == Control::Add && needs_team;
             let fg = if !enabled { MUTED } else { LIGHT };
             let bg = if primary && enabled { FOCUS } else { SURFACE };
             let label = super::picker::ellipsis(&format!(" {label} "), button_width);
@@ -1638,6 +1816,39 @@ mod tests {
         setup.render(&mut narrow, 1.0);
         assert_eq!(setup.viewport.team_offset, 0);
         assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(0));
+    }
+
+    #[test]
+    fn compact_table_distinguishes_model_owners_and_keeps_the_selected_effort_action_visible() {
+        let team = [
+            Member::from_spec("openrouter:same-organization-x/identical-extended-prefix-one"),
+            Member::from_spec("openrouter:same-organization-y/identical-extended-prefix-one"),
+        ];
+        let names = providers::writer_names(team.iter().map(Member::spec));
+        for columns in [10, 13, 19, 25] {
+            let x = writer_label(&team[0], &names[&team[0].spec()], columns);
+            let y = writer_label(&team[1], &names[&team[1].spec()], columns);
+            assert_ne!(x, y);
+            assert!(width(&x) <= columns && width(&y) <= columns);
+        }
+        let mut setup = Setup::new(json!({ "team": team }), "A draft");
+        setup.team[1].reasoning_effort = Some(providers::ReasoningEffort::Low);
+        setup.toggle(Control::Writers);
+        setup.select(Control::Team);
+        setup.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        for (columns, lines) in [(132, 30), (108, 31), (44, 12), (27, 8)] {
+            setup.render(&mut Frame::new(columns, lines), 1.0);
+            assert_eq!(setup.team_row, 1);
+            let row = setup
+                .writer_hits
+                .iter()
+                .find(|&&(_, index)| index == 1)
+                .unwrap()
+                .0;
+            assert!(setup.hits.iter().any(|(control, y, span)| {
+                *control == Control::Effort && *y > row && !span.is_empty()
+            }));
+        }
     }
 
     #[test]
@@ -1806,6 +2017,48 @@ mod tests {
         assert!(setup.team.iter().all(|member| member.unmetered));
         assert!(setup.fallback.as_ref().unwrap().unmetered);
         assert!(!setup.writer_status.contains_key(&spec));
+    }
+
+    #[test]
+    fn reasoning_updates_duplicate_writers_and_fallback_and_clears_stale_check() {
+        use providers::ReasoningEffort::High;
+
+        let member = Member::from_spec("groq:openai/gpt-oss-120b");
+        let other = Member::from_spec("groq:openai/gpt-oss-20b");
+        let mut setup = Setup::new(
+            json!({"team": [member.clone(), member.clone(), other.clone()], "escalate": member}),
+            "",
+        );
+        let spec = member.spec();
+        setup
+            .writer_status
+            .insert(spec.clone(), "Test passed".into());
+        setup.set_reasoning_effort(&spec, None);
+        assert_eq!(setup.writer_status[&spec], "Test passed");
+        setup.set_reasoning_effort(&spec, Some(High));
+        assert!(!setup.writer_status.contains_key(&spec));
+        assert_eq!(setup.team[0].reasoning_effort, Some(High));
+        assert_eq!(setup.team[0], setup.team[1]);
+        assert_eq!(setup.fallback.as_ref(), setup.team.first());
+        assert_eq!(setup.team[2], other);
+        let catalog_model = serde_json::from_value(json!({
+            "provider": member.provider, "id": member.model, "name": "Fixture writer",
+            "reasoning_capabilities": {"efforts": ["high"]},
+        }))
+        .unwrap();
+        setup.writer_status.insert(spec.clone(), "Testing".into());
+        assert!(setup.update_model_reasoning(&catalog_model));
+        assert!(!setup.writer_status.contains_key(&spec));
+        setup.pick_models(vec![catalog_model], false);
+        assert_eq!(setup.team[3], setup.team[0]);
+        assert_eq!(setup.fallback.as_ref(), setup.team.first());
+        assert_eq!(setup.team[0].reasoning_effort, Some(High));
+        setup.set_reasoning_effort(&spec, None);
+        assert!(
+            setup.settings()["escalate"]
+                .get("reasoning_effort")
+                .is_none()
+        );
     }
 
     #[test]
