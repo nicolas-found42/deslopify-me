@@ -25,23 +25,17 @@ enum ActionKind {
 }
 
 #[derive(Default, Deserialize)]
+#[serde(default)]
 struct Action {
-    #[serde(default)]
     dest: String,
-    #[serde(default)]
     help: Vec<String>,
     metavar: Option<String>,
-    #[serde(default)]
     options: Vec<String>,
-    #[serde(default)]
     kind: ActionKind,
     #[serde(rename = "type")]
     ty: Option<String>,
-    #[serde(default)]
     choices: Vec<String>,
-    #[serde(default)]
     required: bool,
-    #[serde(default)]
     default: Value,
 }
 #[derive(Deserialize)]
@@ -642,6 +636,25 @@ fn consume(
 
 pub fn parse(name: &str, args: &[String]) -> Result<Value, i32> {
     parse_arguments(name, args, true)
+}
+
+/// Run a batch command, preserving the parser's help and usage exit codes.
+pub(crate) fn run_command(
+    name: &str,
+    args: &[String],
+    execute: impl FnOnce(&Value) -> Result<(), String>,
+) -> i32 {
+    let values = match parse(name, args) {
+        Ok(values) => values,
+        Err(status) => return status,
+    };
+    match execute(&values) {
+        Ok(()) => 0,
+        Err(error) => {
+            crate::output::print_stderr(format_args!("{error}"));
+            1
+        }
+    }
 }
 
 pub(crate) fn parse_explicit(name: &str, args: &[String]) -> Result<Value, i32> {

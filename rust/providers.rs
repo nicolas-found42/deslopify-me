@@ -18,6 +18,7 @@ pub use crate::battery::{
     NATIVE_SCORER_VERSION as NATIVE_EVALUATOR_VERSION,
 };
 pub(crate) use crate::cli::repr as quoted_text;
+pub(crate) use crate::json::{display as value_text, truthy};
 pub use chat::{ChatGenerator, Reply, Timing, WriterSpec, writer_spec};
 pub use jev::{
     DIAGNOSTIC_JEV_ORIGIN, FIXTURE_JEV_ORIGIN, JevClient, JevResponse, NATIVE_EVALUATOR_ADAPTER,
@@ -26,7 +27,7 @@ pub use jev::{
 pub use scorer::{JevScorer, ScoreRequest};
 pub(crate) use scorer::{
     TypedAudit, production_answer_options, production_occurrence_questions, production_questions,
-    receipt_score_state_matches,
+    score_passages,
 };
 
 /// Synchronous setup and calibration commands own no ambient async runtime.
@@ -44,7 +45,7 @@ fn blocking<T>(operation: impl std::future::Future<Output = T>) -> T {
 const NATIVE_CLIENT: &str = concat!("deslopify-me-rust/", env!("CARGO_PKG_VERSION"));
 
 pub const OPENROUTER: &str = "openrouter";
-pub const DEFAULT_WRITERS: &[&str] = &["deepseek/deepseek-v4-flash", "mistralai/mistral-nemo"];
+pub const DEFAULT_WRITERS: &[&str] = &crate::engine::DEFAULT_WRITERS;
 
 #[derive(Clone, Debug, Default)]
 pub struct ProviderError {
@@ -302,6 +303,21 @@ pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
 }
 
+#[cfg(any(test, feature = "parity-fixtures"))]
+pub(crate) fn is_local_fixture_url(url: &reqwest::Url) -> bool {
+    url.host_str()
+        .and_then(|host| {
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .ok()
+        })
+        .is_some_and(|host| host.is_loopback())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 /// Use a local fixture for byte comparisons through the normal CLI entry point.
 #[cfg(feature = "parity-fixtures")]
 fn fixture_base(name: &str) -> Result<Option<String>, ProviderError> {
@@ -322,19 +338,7 @@ fn fixture_base(name: &str) -> Result<Option<String>, ProviderError> {
         )
     };
     let url = reqwest::Url::parse(&value).map_err(|_| invalid())?;
-    let host: std::net::IpAddr = url
-        .host_str()
-        .ok_or_else(invalid)?
-        .trim_matches(['[', ']'])
-        .parse()
-        .map_err(|_| invalid())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !host.is_loopback()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
+    if !matches!(url.scheme(), "http" | "https") || !is_local_fixture_url(&url) {
         return Err(invalid());
     }
     Ok(Some(url.as_str().trim_end_matches('/').to_owned()))
@@ -534,51 +538,6 @@ pub(super) fn numeric(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| parse_numeric_string(value.as_str()?))
-}
-
-pub(super) fn value_text(value: &Value) -> String {
-    match value {
-        Value::Null => "None".into(),
-        Value::Bool(true) => "True".into(),
-        Value::Bool(false) => "False".into(),
-        Value::String(text) => text.clone(),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(display_value)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Object(fields) => format!(
-            "{{{}}}",
-            fields
-                .iter()
-                .map(|(k, v)| { format!("{}: {}", quoted_text(k), display_value(v)) })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        Value::Number(num) if num.is_f64() => crate::json::float(num.as_f64().unwrap()),
-        Value::Number(num) => num.to_string(),
-    }
-}
-
-fn display_value(value: &Value) -> String {
-    match value {
-        Value::String(text) => quoted_text(text),
-        _ => value_text(value),
-    }
-}
-
-pub(super) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(yes) => *yes,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -799,6 +758,31 @@ pub fn list_models_at(
     let payload = serde_json::from_str(&String::from_utf8_lossy(&bytes))
         .map_err(|_| ProviderError::new("ProviderError", format!("{host} did not return JSON")))?;
     Ok(parse_models(provider, &payload))
+}
+
+pub(crate) fn writer_generators(
+    members: impl IntoIterator<Item = Member>,
+    system: Option<&str>,
+    profile: &str,
+) -> Result<indexmap::IndexMap<String, ChatGenerator>, ProviderError> {
+    members
+        .into_iter()
+        .map(|member| {
+            let key = provider(&member.provider)
+                .and_then(Provider::key)
+                .unwrap_or_default();
+            let generator = ChatGenerator::for_member(&member, &key, system, profile)?;
+            Ok((member.spec(), generator))
+        })
+        .collect()
+}
+
+pub(crate) fn writer_specs(list: &str) -> Vec<String> {
+    list.split(',')
+        .map(crate::preservation::trim)
+        .filter(|spec| !spec.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 pub fn resolve_members(

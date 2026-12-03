@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     battery::{self, DEFAULT_JUDGE, NATIVE_SCORER_VERSION, canonical_digest, text_hash},
-    calibration::word_count,
+    preservation::word_count,
     providers::{PRODUCTION_JEV_ENDPOINT, production_questions},
     spec::NORMALIZER_VERSION,
 };

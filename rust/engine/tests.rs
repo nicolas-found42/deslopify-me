@@ -244,8 +244,7 @@ async fn acceptable_source_is_retained_and_needs_fresh_document_evidence() {
 
 #[tokio::test]
 async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()> {
-    let path = std::env::temp_dir().join(format!("deslop-engine-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&path)?;
+    let path = &crate::test_support::Scratch::new("engine").0;
     let (config, _) = setup(SOURCE);
     let state = RunState::with_clock(config.state_metadata(), Some(path.clone()), SOURCE, || {
         100.0
@@ -304,7 +303,7 @@ async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()>
     );
     assert!(fs::read_to_string(path.join("report.md"))?.contains("The valve keeps the tank cool."));
     assert!(path.join("history.json").is_file() && path.join("evaluation.json").is_file());
-    fs::remove_dir_all(path)
+    Ok(())
 }
 
 #[tokio::test]
@@ -568,8 +567,7 @@ impl EngineApi for PausedCandidate {
 
 #[tokio::test]
 async fn abort_cancels_active_audit_and_retains_source() -> io::Result<()> {
-    let path = std::env::temp_dir().join(format!("deslop-engine-abort-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&path)?;
+    let path = &crate::test_support::Scratch::new("engine-abort").0;
     let (config, _) = setup(SOURCE);
     let state = RunState::new(config.state_metadata(), Some(path.clone()), SOURCE);
     let adapter = PausedCandidate {
@@ -604,5 +602,5 @@ async fn abort_cancels_active_audit_and_retains_source() -> io::Result<()> {
             .iter()
             .any(|event| event["kind"] == "try" && event["outcome"] == "cancelled")
     );
-    fs::remove_dir_all(path)
+    Ok(())
 }

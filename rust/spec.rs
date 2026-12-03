@@ -1,6 +1,6 @@
 //! Prose diagnostics and candidate spans shared by editing, calibration, and judging.
 
-use crate::preservation::{IndexedText, ProtectedText, compile, trim};
+use crate::preservation::{IndexedText, ProtectedText, compile, patterns, trim};
 use fancy_regex::{Match, Regex};
 use focaccia::CaseFold;
 use serde_json::{Map, Value, json};
@@ -15,12 +15,6 @@ pub use crate::preservation::{
 pub const NORMALIZER_VERSION: &str = "2.0";
 pub const SEGMENTER_VERSION: &str = crate::units::SEGMENTER_VERSION;
 pub const OPENER_RUN_MIN: usize = 3;
-
-macro_rules! patterns {
-    ($($name:ident = $pattern:literal;)*) => {$(
-        static $name: LazyLock<Regex> = LazyLock::new(|| compile($pattern));
-    )*};
-}
 
 pub fn normalize(text: &str, _profile: &str) -> String {
     text.to_owned()
@@ -601,6 +595,26 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
 
 pub fn format_view(text: &str) -> String {
     format_view_of(&ProtectedText::new(text))
+}
+
+/// Both representations a style judge can see, derived from the same protected spans.
+pub(crate) struct ScoringViews {
+    pub(crate) prose: String,
+    pub(crate) markup: String,
+}
+
+impl ScoringViews {
+    pub(crate) fn new(text: &str) -> Self {
+        let parsed = ProtectedText::new(text);
+        Self {
+            prose: parsed.analysis_view(false),
+            markup: format_view_of(&parsed),
+        }
+    }
+
+    pub(crate) fn get(&self, markup: bool) -> &str {
+        if markup { &self.markup } else { &self.prose }
+    }
 }
 
 fn format_view_of(parsed: &ProtectedText<'_>) -> String {

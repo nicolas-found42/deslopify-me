@@ -77,15 +77,12 @@ impl Guide {
                     self.select(topic);
                 }
             }
-            KeyCode::Tab if self.current.is_some() => {
+            KeyCode::Tab | KeyCode::BackTab if self.current.is_some() => {
                 self.focus = self.focus.is_none().then_some(TOPICS.len());
             }
             KeyCode::Tab => {
                 self.focus = Some(self.focus.map_or(0, |i| (i + 1) % (TOPICS.len() + 1)));
                 self.reveal = true;
-            }
-            KeyCode::BackTab if self.current.is_some() => {
-                self.focus = self.focus.is_none().then_some(TOPICS.len());
             }
             KeyCode::BackTab => {
                 self.focus = Some(
@@ -95,13 +92,7 @@ impl Guide {
                 );
                 self.reveal = true;
             }
-            KeyCode::Up => self.offset = self.offset.saturating_sub(1),
-            KeyCode::Down => self.offset = self.offset.saturating_add(1),
-            KeyCode::PageUp => self.offset = self.offset.saturating_sub(viewport),
-            KeyCode::PageDown => self.offset = self.offset.saturating_add(viewport),
-            KeyCode::Home => self.offset = 0,
-            KeyCode::End => self.offset = usize::MAX,
-            _ => {}
+            code => super::dialog::scroll_reading(&mut self.offset, code, viewport),
         }
         false
     }

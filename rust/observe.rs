@@ -8,6 +8,8 @@ use std::{fs, io};
 
 use serde_json::{Map, Value};
 
+use crate::json::{display, truthy as truth};
+
 pub(crate) use report::wrap as wrap_terminal;
 pub use report::{render, render_built};
 pub use summary::summarize;
@@ -242,17 +244,6 @@ fn num(value: &Value) -> f64 {
     value.as_f64().unwrap_or(0.0)
 }
 
-fn truth(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(_) => num(value) != 0.0,
-        Value::String(value) => !value.is_empty(),
-        Value::Array(value) => !value.is_empty(),
-        Value::Object(value) => !value.is_empty(),
-    }
-}
-
 fn selected(value: &Value, keys: &[&str]) -> Value {
     Value::Object(
         keys.iter()
@@ -263,13 +254,6 @@ fn selected(value: &Value, keys: &[&str]) -> Value {
 
 fn repr(value: &Value) -> String {
     crate::json::repr(value, crate::cli::repr)
-}
-
-fn display(value: &Value) -> String {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_else(|| repr(value))
 }
 
 fn terminal_size(fd: std::os::fd::RawFd) -> Option<(usize, usize)> {

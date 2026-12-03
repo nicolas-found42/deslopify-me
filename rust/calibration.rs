@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::battery::{self, DEFAULT_JUDGE, Param, canonical_digest, text_hash};
 use crate::json::dumps;
-use crate::preservation::{is_blank, is_line_break, is_space};
+use crate::preservation::{is_blank, is_line_break, whitespace_words as words, word_count};
 
 type Result<T> = std::result::Result<T, String>;
 const SPLITS: &[&str] = &["development", "calibration", "frozen_test"];
@@ -26,21 +26,13 @@ fn nonempty(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !is_blank(text))
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(is_space).filter(|word| !word.is_empty())
-}
-
-pub(crate) fn word_count(text: &str) -> usize {
-    words(text).count()
-}
-
 fn probability(value: &Value) -> bool {
     value.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v))
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String> {
     fs::read_to_string(path)
-        .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+        .map(|text| crate::normalize_newlines(&text))
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
@@ -148,9 +140,7 @@ fn score_provenance(value: &Value) -> Result<()> {
     if !value["typed_response_count"]
         .as_u64()
         .is_some_and(|count| count > 0)
-        || !value["raw_evidence_digest"].as_str().is_some_and(|s| {
-            s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
+        || !battery::is_sha256_digest(&value["raw_evidence_digest"])
     {
         return Err(
             "human calibration requires typed responses and their raw evidence digest".into(),
@@ -554,25 +544,14 @@ fn calibrate(args: &Value) -> Result<()> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let args = match crate::cli::parse("calibration", args) {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let result = match args["command"].as_str() {
-        Some("plan") => plan::run_plan(&args, battery::installed().len()),
-        Some("template") => plan::run_template(&args),
-        Some("prepare") => evidence::prepare(&args),
-        Some("freeze") => evidence::freeze(&args),
-        Some("compare-framing") => compare_framing(&args),
-        _ => calibrate(&args),
-    };
-    match result {
-        Ok(()) => 0,
-        Err(error) => {
-            crate::output::print_stderr(format_args!("{error}"));
-            1
-        }
-    }
+    crate::cli::run_command("calibration", args, |args| match args["command"].as_str() {
+        Some("plan") => plan::run_plan(args, battery::installed().len()),
+        Some("template") => plan::run_template(args),
+        Some("prepare") => evidence::prepare(args),
+        Some("freeze") => evidence::freeze(args),
+        Some("compare-framing") => compare_framing(args),
+        _ => calibrate(args),
+    })
 }
 
 #[cfg(any(test, feature = "parity-fixtures"))]

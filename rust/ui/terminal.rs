@@ -16,6 +16,63 @@ pub(super) const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
 }
 
+/// Terminal scroll thumbs are positioned in eighths of a character cell.
+pub(crate) enum ScrollRow {
+    Track,
+    Leading(char),
+    Thumb,
+    Trailing(char),
+}
+
+pub(crate) struct ScrollThumb {
+    start: usize,
+    end: usize,
+}
+
+impl ScrollThumb {
+    pub(crate) fn new(viewport: usize, content: usize, offset: usize) -> Self {
+        let size = (viewport as f64 / (content as f64 / viewport as f64)).max(1.0);
+        let relative = offset as f64 / (content - viewport) as f64;
+        Self::at((viewport as f64 - size) * relative, size)
+    }
+
+    pub(super) fn at(position: f64, size: f64) -> Self {
+        let start = (position * 8.0) as usize;
+        Self {
+            start,
+            end: start + (size * 8.0).ceil() as usize,
+        }
+    }
+
+    pub(crate) fn row(&self, row: usize) -> ScrollRow {
+        const PARTS: [char; 8] = [' ', '▇', '▆', '▅', '▄', '▃', '▂', '▁'];
+        if row == self.start / 8 && !self.start.is_multiple_of(8) {
+            ScrollRow::Leading(PARTS[self.start % 8])
+        } else if (self.start / 8..self.end / 8).contains(&row) {
+            ScrollRow::Thumb
+        } else if row == self.end / 8 && !self.end.is_multiple_of(8) {
+            ScrollRow::Trailing(PARTS[self.end % 8])
+        } else {
+            ScrollRow::Track
+        }
+    }
+
+    pub(super) fn cells(
+        self,
+        rows: usize,
+        background: Color,
+    ) -> impl Iterator<Item = (char, Style)> {
+        let track = rgb(0, 0, 0);
+        let grip = rgb(0, 48, 84);
+        (0..rows).map(move |row| match self.row(row) {
+            ScrollRow::Track => (' ', Style::new(LIGHT, track)),
+            ScrollRow::Leading(glyph) => (glyph, Style::new(grip, track)),
+            ScrollRow::Thumb => (' ', Style::new(grip, background).reverse()),
+            ScrollRow::Trailing(glyph) => (glyph, Style::new(grip, track).reverse()),
+        })
+    }
+}
+
 pub const BACKGROUND: Color = rgb(18, 18, 18);
 pub const SURFACE: Color = rgb(30, 30, 30);
 pub const LIGHT: Color = rgb(224, 224, 224);
@@ -118,6 +175,20 @@ pub struct SetupGeometry {
     pub count: usize,
     pub readiness: Range<usize>,
     pub price_refresh: Vec<DamageRegion>,
+}
+
+impl SetupGeometry {
+    fn sheet_columns(&self, width: usize) -> Range<usize> {
+        self.sheet.start.saturating_sub(1)..(self.sheet.end + 1).min(width)
+    }
+
+    fn paint_columns(&self, width: usize) -> Range<usize> {
+        if self.outer_scrollbar {
+            0..width
+        } else {
+            self.sheet_columns(width)
+        }
+    }
 }
 
 pub struct SetupMount {
@@ -513,24 +584,23 @@ fn dim_style(style: &mut Style) {
     style.bg = blend(style.bg, BACKGROUND);
 }
 
-const STARTUP: &str = concat!(
-    "\x1b[?1049h",
+pub(crate) const ENTER_SCREEN: &str = concat!(
+    "\x1b[?1049h",                                  // alternate screen
+    "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h", // mouse events
+    "\x1b[?25l\x1b[?1004h",                         // hide the cursor, enable focus reports
+    "\x1b[>25u\x1b[?2026$p\x1b[?2048$p",            // keyboard protocol and capability queries
+    "\x1b[?2004h\x1b[?7l",                          // bracketed paste, disable line wrapping
     "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h",
-    "\x1b[?25l\x1b[?1004h",
-    "\x1b[>25u\x1b[?2026$p\x1b[?2048$p",
-    "\x1b[?2004h\x1b[?7l",
-    "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h",
-    "\x1b]22;default\x07\x1b]22;default\x07",
+    "\x1b]22;default\x07", // pointer shape
 );
-const TEARDOWN: &str = concat!(
+const EXIT_SCREEN: &str = concat!(
     "\x1b[?2004l\x1b[?7h",
     "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l",
     "\x1b[<u\x1b[?1049l\x1b[?25h\x1b[?1004l",
     "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l",
 );
-
 #[cfg(unix)]
-fn tty_attributes(fd: libc::c_int) -> io::Result<libc::termios> {
+pub(crate) fn tty_attributes(fd: libc::c_int) -> io::Result<libc::termios> {
     let mut value = std::mem::MaybeUninit::<libc::termios>::uninit();
     // The kernel initializes the termios record on success.
     if unsafe { libc::tcgetattr(fd, value.as_mut_ptr()) } == -1 {
@@ -540,7 +610,7 @@ fn tty_attributes(fd: libc::c_int) -> io::Result<libc::termios> {
 }
 
 #[cfg(unix)]
-fn set_tty_output_flags(flags: libc::tcflag_t) -> io::Result<()> {
+pub(crate) fn set_tty_output_flags(flags: libc::tcflag_t) -> io::Result<()> {
     let mut attributes = tty_attributes(libc::STDIN_FILENO)?;
     attributes.c_oflag = flags;
     // Only output flags changed in the initialized termios record.
@@ -633,7 +703,8 @@ impl Terminal {
             set_tty_output_flags(original_flags)?;
             terminal.raw_output_flags = Some(raw_flags);
         }
-        terminal.out.write_all(STARTUP.as_bytes())?;
+        terminal.out.write_all(ENTER_SCREEN.as_bytes())?;
+        terminal.out.write_all(b"\x1b]22;default\x07")?;
         terminal.out.flush()?;
         Ok(terminal)
     }
@@ -1062,8 +1133,7 @@ impl Terminal {
             }
             let area = DamageRegion {
                 rows: setup.top..(setup.top + setup.occupied_rows).min(frame.height),
-                columns: setup.sheet.start.saturating_sub(1)
-                    ..(setup.sheet.end + 1).min(frame.width),
+                columns: setup.sheet_columns(frame.width),
             };
             for _ in 0..2 {
                 paint_region(&mut output, &frame, &area, self.color);
@@ -1412,7 +1482,7 @@ fn paint_setup_resize(
         &resized,
         &DamageRegion {
             rows: setup.top..(setup.top + setup.occupied_rows).min(frame.height),
-            columns: setup.sheet.start.saturating_sub(1)..(setup.sheet.end + 1).min(frame.width),
+            columns: setup.sheet_columns(frame.width),
         },
         colors,
     );
@@ -1876,11 +1946,7 @@ fn paint_provisional_setup_mount(
     if resized_editor {
         let bottom = (geometry.top + geometry.occupied_rows).min(frame.height);
         for y in geometry.top..bottom {
-            let dirty = if geometry.outer_scrollbar {
-                0..frame.width
-            } else {
-                geometry.sheet.start.saturating_sub(1)..(geometry.sheet.end + 1).min(frame.width)
-            };
+            let dirty = geometry.paint_columns(frame.width);
             paint_widgets(output, frame, y, dirty, colors);
             if y + 1 < bottom {
                 output.push_str("\r\n");
@@ -1912,10 +1978,8 @@ fn paint_unfocused_setup(
     for y in 0..dirty_bottom {
         let dirty = if y == 0 {
             8.min(frame.width)..frame.width
-        } else if geometry.outer_scrollbar {
-            0..frame.width
         } else {
-            geometry.sheet.start.saturating_sub(1)..(geometry.sheet.end + 1).min(frame.width)
+            geometry.paint_columns(frame.width)
         };
         paint_widgets(output, frame, y, dirty, colors);
         if y + 1 < dirty_bottom {
@@ -2208,11 +2272,15 @@ fn paint(output: &mut String, text: &str, style: Style, colors: Palette) {
     }
 }
 
+pub(crate) fn leave_screen(output: &mut io::Stderr) {
+    let _ = output.write_all(EXIT_SCREEN.as_bytes());
+    let _ = output.flush();
+    let _ = terminal::disable_raw_mode();
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.out.write_all(TEARDOWN.as_bytes());
-        let _ = self.out.flush();
-        let _ = terminal::disable_raw_mode();
+        leave_screen(&mut self.out);
     }
 }
 

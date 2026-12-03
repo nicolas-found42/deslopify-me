@@ -16,6 +16,10 @@ fn fixture_writer(url: &str) -> ChatGenerator {
     .unwrap()
 }
 
+fn fixture_judge(url: &str, requests: Option<std::path::PathBuf>) -> JevClient {
+    JevClient::at("synthetic", DEFAULT_JUDGE, requests, url).unwrap()
+}
+
 struct Request {
     line: String,
     headers: HashMap<String, String>,
@@ -209,8 +213,9 @@ fn judge_matches_sdk_body_and_retries_transient_only() {
             }))
         }
     });
-    let dir = std::env::temp_dir().join(format!("deslop-jev-{}", uuid::Uuid::new_v4()));
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, Some(dir.clone()), &url).unwrap();
+    let scratch = crate::test_support::Scratch::new("jev");
+    let dir = scratch.0.join("requests");
+    let client = fixture_judge(&url, Some(dir.clone()));
     let questions = Map::from_iter([(
         "q".into(),
         noul(
@@ -222,7 +227,6 @@ fn judge_matches_sdk_body_and_retries_transient_only() {
     assert_eq!(response.cost().unwrap(), 0.00001);
     assert_eq!(response.id, "1");
     let stored = std::fs::read_to_string(dir.join("00001-request.json")).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
     let receipt: Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(
         receipt,
@@ -266,7 +270,7 @@ fn judge_rejects_missing_answers_pin_mismatch_and_invalid_cost() {
         }
         json_response(raw)
     });
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+    let client = fixture_judge(&url, None);
     let questions = Map::from_iter([("q".into(), noul(json!("Valid?"), Value::Null))]);
     let state = json!({"example":"é"});
     assert!(
@@ -392,7 +396,7 @@ fn meaning_audit_preserves_manifest_order_and_request_bytes() {
                 json!({"model": DEFAULT_JUDGE, "answers": answers, "usage": {"cost": 0.125}}),
             )
         });
-        let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+        let client = fixture_judge(&url, None);
         let scorer = JevScorer::from_client(client, "defect").unwrap();
         let (audit, cost) = blocking(scorer.audit(original, &rewrite, scope)).unwrap();
         assert_eq!(cost, count as f64 * 0.125);
@@ -457,8 +461,9 @@ fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
     ];
     for (text, original, context, expected_bodies, expected_records) in cases {
         let (url, worker) = fixture(8, |index, request| scored(request, index));
-        let dir = std::env::temp_dir().join(format!("deslop-jev-score-{}", uuid::Uuid::new_v4()));
-        let client = JevClient::at("synthetic", DEFAULT_JUDGE, Some(dir.clone()), &url).unwrap();
+        let scratch = crate::test_support::Scratch::new("jev-score");
+        let dir = scratch.0.join("requests");
+        let client = fixture_judge(&url, Some(dir.clone()));
         let scorer = JevScorer::from_client(client, "defect").unwrap();
         let request = ScoreRequest {
             text,
@@ -492,7 +497,6 @@ fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
                 "wire body {index} for {text:?}"
             );
         }
-        std::fs::remove_dir_all(dir).unwrap();
         let actual = text_hash(&crate::json::compact(&Value::Object(records), false));
         assert_eq!(actual, expected_records, "normalized records for {text:?}");
     }
@@ -578,6 +582,14 @@ fn metered_writer_uses_tokens_and_reported_writer_rejects_missing_cost() {
     worker.join().unwrap();
 }
 
+async fn fixture_listener() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
 async fn read_local_request(stream: &mut tokio::net::TcpStream) -> Request {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     let mut reader = BufReader::new(stream);
@@ -615,10 +627,7 @@ async fn stalled_response(
     tokio::task::JoinHandle<()>,
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, url) = fixture_listener().await;
     let (sent, ready) = tokio::sync::oneshot::channel();
     let worker = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -684,8 +693,9 @@ async fn canceling_live_writer_closes_a_stalled_sse_response() {
 async fn canceling_live_judge_closes_response_and_leaves_request_receipt() {
     let (url, ready, cleanup) =
         stalled_response("application/json", None, vec![b"{\"model\":".to_vec()]).await;
-    let dir = std::env::temp_dir().join(format!("deslop-jev-cancel-{}", uuid::Uuid::new_v4()));
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, Some(dir.clone()), &url).unwrap();
+    let scratch = crate::test_support::Scratch::new("jev-cancel");
+    let dir = scratch.0.join("requests");
+    let client = fixture_judge(&url, Some(dir.clone()));
     let questions = Map::from_iter([("q".into(), noul(json!("Valid?"), Value::Null))]);
     let state = json!("sample");
     tokio::select! {
@@ -699,17 +709,13 @@ async fn canceling_live_judge_closes_response_and_leaves_request_receipt() {
         .unwrap();
     assert!(dir.join("00001-request.json").exists());
     assert!(!dir.join("00001-response.json").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
 async fn canceling_judge_during_backoff_prevents_retry() {
     use tokio::io::AsyncWriteExt;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+    let (listener, url) = fixture_listener().await;
+    let client = fixture_judge(&url, None);
     let questions = Map::from_iter([("q".into(), noul(json!("Valid?"), Value::Null))]);
     let state = json!("sample");
     let server = async {
@@ -806,7 +812,7 @@ fn judge_errors_follow_typesafe_status_and_validation_contracts() {
             body,
         }
     });
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+    let client = fixture_judge(&url, None);
     let question = Map::from_iter([("q".into(), noul(json!("read"), Value::Null))]);
     for (name, message) in [
         (
@@ -839,7 +845,7 @@ fn judge_request_float_encoding_matches_typesafe_wire() {
             json!({"model":DEFAULT_JUDGE,"usage":{"cost":0},"answers":{"q":{"type":"noul","noul":0.95}}}),
         )
     });
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+    let client = fixture_judge(&url, None);
     let question = Map::from_iter([("q".into(), noul(json!("read"), Value::Null))]);
     client
         .ask_lab(
@@ -912,10 +918,7 @@ async fn send_encoded(
 
 #[tokio::test]
 async fn writer_reads_compressed_sse_and_reuses_the_connection() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, url) = fixture_listener().await;
     let compressed = encode_response("gzip", writer_reply().body.as_bytes()).await;
     let fixture = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -948,10 +951,7 @@ async fn writer_reads_compressed_sse_and_reuses_the_connection() {
 
 #[tokio::test]
 async fn judge_reads_wrapped_raw_and_stacked_compression_on_one_connection() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, url) = fixture_listener().await;
     let raw = json!({"model": DEFAULT_JUDGE, "usage":{"cost": 0}, "answers":{"q":{"type":"noul","noul":0.99}}}).to_string();
     let raw = raw.as_bytes();
     let wrapped_deflate = encode_response("deflate", raw).await;
@@ -975,7 +975,7 @@ async fn judge_reads_wrapped_raw_and_stacked_compression_on_one_connection() {
             send_encoded(&mut stream, "application/json", encoding, &body).await;
         }
     });
-    let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+    let client = fixture_judge(&url, None);
     let questions = Map::from_iter([("q".into(), noul(json!("Valid?"), Value::Null))]);
     tokio::time::timeout(Duration::from_secs(3), async {
         for _ in 0..4 {
@@ -993,10 +993,7 @@ async fn judge_reads_wrapped_raw_and_stacked_compression_on_one_connection() {
 
 #[tokio::test]
 async fn catalog_requests_identity_and_closes_connection() {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (listener, url) = fixture_listener().await;
     let compressed = encode_response("gzip", br#"{"data":[{"id":"glm-5.3-flash"}]}"#).await;
     let fixture = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();

@@ -21,7 +21,7 @@ use crate::cli::repr_arg as repr_string;
 use crate::engine::{self, Config, EngineApi, RunState, Scores, Snapshot};
 use crate::math::{round, sum_with_finite_correction};
 use crate::observe;
-use crate::providers::{self, ChatGenerator, JevClient, JevScorer, Member, ProviderError};
+use crate::providers::{self, JevClient, JevScorer, Member, ProviderError};
 use crate::{preservation, spec};
 
 pub use corpus::{Case, cases_for};
@@ -292,12 +292,7 @@ struct Settings {
 
 impl Settings {
     fn from_args(args: &Value) -> Result<Self, String> {
-        let writers = str_field(args, "writers")
-            .split(',')
-            .map(crate::preservation::trim)
-            .filter(|writer| !writer.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let writers = providers::writer_specs(str_field(args, "writers"));
         let temp = str_field(args, "temp");
         let temperatures = temp
             .split(',')
@@ -397,17 +392,7 @@ fn create_run_dir(tag: &str) -> std::io::Result<PathBuf> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let args = match crate::cli::parse("bench", args) {
-        Ok(args) => args,
-        Err(status) => return status,
-    };
-    match execute(&args) {
-        Ok(()) => 0,
-        Err(message) => {
-            crate::output::print_stderr(format_args!("{message}"));
-            1
-        }
-    }
+    crate::cli::run_command("bench", args, execute)
 }
 
 fn file_error(err: io::Error) -> String {
@@ -620,22 +605,15 @@ fn execute(args: &Value) -> Result<(), String> {
         .as_ref()
         .map(|file| {
             fs::read_to_string(file)
-                .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+                .map(|text| crate::normalize_newlines(&text))
                 .map_err(|err| describe_path_error(&err, file))
         })
         .transpose()?;
     let (cfg, members) = settings.configure_engine(args, battery.clone());
     let cfg = Arc::new(cfg);
-    let generators = members
-        .into_iter()
-        .map(|(spec, member)| {
-            let provider = providers::provider(&member.provider).expect("resolved writer provider");
-            let key = provider.key().unwrap_or_default();
-            ChatGenerator::for_member(&member, &key, system.as_deref(), &cfg.profile)
-                .map(|generator| (spec, generator))
-                .map_err(provider_error)
-        })
-        .collect::<Result<IndexMap<_, _>, _>>()?;
+    let generators =
+        providers::writer_generators(members.into_values(), system.as_deref(), &cfg.profile)
+            .map_err(provider_error)?;
     let api = Arc::new(engine::LiveEngineApi::new(scorer, generators, battery));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

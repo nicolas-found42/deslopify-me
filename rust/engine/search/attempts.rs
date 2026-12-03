@@ -456,7 +456,7 @@ impl<A: EngineApi> Context<'_, A> {
                 &diagnosed,
             ),
         };
-        let original_failures = failing(&parent.scores, &self.floors);
+        let original_failures: Vec<_> = failing(&parent.scores, &self.floors).collect();
         set_fields(
             &mut task.record,
             json!({
@@ -647,7 +647,7 @@ impl<A: EngineApi> Context<'_, A> {
         tag: &str,
         new: String,
         change: String,
-        original_failures: Vec<String>,
+        original_failures: Vec<&str>,
     ) -> Result<()> {
         let island = task.island;
         let slot = &task.attempt.slot;
@@ -783,7 +783,7 @@ impl<A: EngineApi> Context<'_, A> {
                 .await?;
             task.lap("recheck");
         }
-        let failed: BTreeSet<_> = failing(&scores, &self.floors).into_iter().collect();
+        let failed: BTreeSet<_> = failing(&scores, &self.floors).collect();
         let prior: BTreeSet<_> = original_failures.into_iter().collect();
         let mut near: Vec<_> = self
             .style_scores(&new, &scores)
@@ -836,14 +836,17 @@ impl<A: EngineApi> Context<'_, A> {
         Ok(())
     }
 
+    fn failing_judgments<'a>(&'a self, entry: &'a Entry) -> impl Iterator<Item = String> + 'a {
+        failing(&entry.scores, &self.floors)
+            .filter(|id| self.parameter(id).is_judged())
+            .map(str::to_owned)
+    }
+
     async fn diagnostics(&self, island: &Island, entry: &Entry) -> Result<Vec<Value>> {
         if !self.api.supports_diagnosis() {
             return Ok(Vec::new());
         }
-        let failing: Vec<_> = failing(&entry.scores, &self.floors)
-            .into_iter()
-            .filter(|id| judged(self.parameter(id)))
-            .collect();
+        let failing: Vec<_> = self.failing_judgments(entry).collect();
         if failing.is_empty() {
             return Ok(Vec::new());
         }
@@ -905,10 +908,7 @@ impl<A: EngineApi> Context<'_, A> {
     }
 
     async fn fixable_targets(&self, island: &Island, entry: &Entry) -> Result<Vec<String>> {
-        let mut failing: Vec<_> = failing(&entry.scores, &self.floors)
-            .into_iter()
-            .filter(|id| judged(self.parameter(id)))
-            .collect();
+        let mut failing: Vec<_> = self.failing_judgments(entry).collect();
         if !self.api.supports_fixability() {
             failing.sort_by(|a, b| {
                 (self.floors[b] - entry.scores[b]).total_cmp(&(self.floors[a] - entry.scores[a]))
@@ -1077,11 +1077,7 @@ impl<A: EngineApi> Context<'_, A> {
             .collect();
         let mut alternatives = chains::alternatives(&parent.text, &other, &self.config.profile);
         alternatives.truncate(12);
-        let failing: Vec<_> = failing(&parent.scores, &self.floors)
-            .into_iter()
-            .filter(|id| judged(self.parameter(id)))
-            .take(6)
-            .collect();
+        let failing: Vec<_> = self.failing_judgments(parent).take(6).collect();
         if alternatives.is_empty() || failing.is_empty() {
             return Ok(None);
         }

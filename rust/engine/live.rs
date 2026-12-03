@@ -11,7 +11,6 @@ use crate::battery::Param;
 use crate::preservation::Audit;
 use crate::providers::{
     ChatGenerator, JevScorer, NATIVE_EVALUATOR_ADAPTER, NATIVE_EVALUATOR_VERSION, ProviderError,
-    ScoreRequest as ProviderRequest,
 };
 
 use super::{
@@ -43,18 +42,6 @@ impl LiveEngineApi {
             writers: Arc::clone(&self.writers),
             battery: Arc::clone(&self.battery),
         }
-    }
-}
-
-fn provider_request(request: ScoreRequest<'_>) -> ProviderRequest<'_> {
-    ProviderRequest {
-        text: request.text,
-        original: request.original,
-        profile: request.profile,
-        allow: request.allow,
-        context: request.context,
-        stage: request.stage,
-        shuffle_seed: request.shuffle_seed,
     }
 }
 
@@ -148,7 +135,7 @@ impl EngineApi for LiveEngineApi {
     async fn score(&self, request: ScoreRequest<'_>) -> Result<ScoreResponse, EngineError> {
         let (records, cost) = self
             .scorer
-            .score_detailed_with_battery(provider_request(request), &self.battery)
+            .score_detailed_with_battery(request, &self.battery)
             .await
             .map_err(provider_error)?;
         Ok(ScoreResponse {
@@ -219,7 +206,7 @@ impl EngineApi for LiveEngineApi {
         failing: &[String],
     ) -> Result<Option<(Vec<Value>, f64)>, EngineError> {
         self.scorer
-            .diagnose_with_battery(provider_request(request), failing, &self.battery)
+            .diagnose_with_battery(request, failing, &self.battery)
             .await
             .map(Some)
             .map_err(provider_error)

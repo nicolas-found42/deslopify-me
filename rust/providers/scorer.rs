@@ -208,8 +208,10 @@ impl JevScorer {
         let mut allowed = request.allow.to_vec();
         allowed.sort();
         allowed.dedup();
+        let candidate = spec::ScoringViews::new(request.text);
+        let original = spec::ScoringViews::new(request.original);
         let state = json!({
-            "text": spec::analysis_view(request.text, request.profile, false),
+            "text": candidate.prose,
             "profile": request.profile,
             "allowed_terms": allowed,
             "context": context,
@@ -232,11 +234,12 @@ impl JevScorer {
             if pid == "heading_style" && decided.is_some() {
                 continue;
             }
+            let (relative, markup) = score_scope(pid);
             groups
                 .entry((
-                    SOURCE_RELATIVE.contains(&pid),
+                    relative,
                     pid == DOCUMENT_CONTEXT && document.is_some(),
-                    MARKUP_VISIBLE.contains(&pid),
+                    markup,
                 ))
                 .or_default()
                 .insert(key, question);
@@ -252,14 +255,16 @@ impl JevScorer {
         };
         let mut responses = Vec::new();
         for ((relative, use_document, markup), questions) in groups {
-            let view = |text: &str| assessment_view(text, request.profile, markup);
             let mut request_state = state.clone();
-            request_state["text"] = json!(view(request.text));
+            if markup {
+                request_state["text"] = json!(candidate.markup);
+            }
             if relative {
-                request_state["original"] = json!(view(request.original));
+                request_state["original"] = json!(original.get(markup));
             }
             if use_document && let Some(document) = document.as_ref().and_then(Value::as_str) {
-                request_state["context"]["document"] = json!(view(document));
+                request_state["context"]["document"] =
+                    json!(spec::ScoringViews::new(document).get(markup));
             }
             responses.extend(
                 self.client
@@ -588,24 +593,12 @@ fn parse_framing(framing: &str) -> Result<Framing, ProviderError> {
 }
 
 fn response_cost(responses: &[JevResponse]) -> Result<f64, ProviderError> {
-    // Compensated summation preserves the low bits of costs when they
-    // reach the budget comparison after several evaluator batches.
-    let (mut high, mut low) = (0.0_f64, 0.0);
-    for response in responses {
-        let cost = response.cost()?;
-        let next = high + cost;
-        low += if high.abs() >= cost.abs() {
-            (high - next) + cost
-        } else {
-            (cost - next) + high
-        };
-        high = next;
-    }
-    Ok(if low != 0.0 && low.is_finite() {
-        high + low
-    } else {
-        high
-    })
+    use crate::math::CompensatedSum;
+    responses
+        .iter()
+        .map(JevResponse::cost)
+        .sum::<Result<CompensatedSum, _>>()
+        .map(CompensatedSum::with_finite_correction)
 }
 
 fn positive(pid: &str) -> bool {
@@ -617,36 +610,27 @@ fn defect_text(p: &battery::Param) -> &Value {
 }
 
 fn judged(params: &[battery::Param]) -> impl Iterator<Item = &battery::Param> {
-    params
-        .iter()
-        .filter(|p| matches!(p.kind.as_str(), "jev" | "score" | "hybrid"))
+    params.iter().filter(|p| p.is_judged())
 }
 
-fn assessment_view(text: &str, profile: &str, markup: bool) -> String {
-    if markup {
-        spec::format_view(text)
-    } else {
-        spec::analysis_view(text, profile, false)
-    }
+fn score_scope(parameter: &str) -> (bool, bool) {
+    (
+        SOURCE_RELATIVE.contains(&parameter),
+        MARKUP_VISIBLE.contains(&parameter),
+    )
 }
 
-/// Check that this parameter was evaluated on the normal or markup-preserving
-/// view of the bound source and candidate, as appropriate for its question.
-pub(crate) fn receipt_score_state_matches(
-    parameter_id: &str,
-    state: &Value,
-    source: &str,
-    candidate: &str,
-    profile: &str,
-) -> bool {
-    let markup = MARKUP_VISIBLE.contains(&parameter_id);
-    state["profile"] == profile
-        && state["text"] == assessment_view(candidate, profile, markup)
-        && if SOURCE_RELATIVE.contains(&parameter_id) {
-            state["original"] == assessment_view(source, profile, markup)
-        } else {
-            state.get("original").is_none()
-        }
+/// Select the candidate and optional original included in a saved style question.
+pub(crate) fn score_passages<'a>(
+    parameter: &str,
+    candidate: &'a spec::ScoringViews,
+    original: &'a spec::ScoringViews,
+) -> (&'a str, Option<&'a str>) {
+    let (relative, markup) = score_scope(parameter);
+    (
+        candidate.get(markup),
+        relative.then(|| original.get(markup)),
+    )
 }
 
 /// Reconstruct the saved production questions without any provider access.

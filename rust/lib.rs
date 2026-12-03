@@ -30,6 +30,11 @@ mod test_support;
 
 use std::path::{Path, PathBuf};
 
+/// Normalize universal newlines when importing text from files or the clipboard.
+pub(crate) fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 pub(crate) fn home_dir() -> Option<PathBuf> {
     match std::env::var_os("HOME") {
         Some(value) if value.is_empty() => Some(PathBuf::from("/")),

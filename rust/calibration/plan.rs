@@ -99,17 +99,6 @@ pub(super) fn compute(parameters: i64, target: f64, confidence: f64) -> Result<V
     }))
 }
 
-fn thousands(n: u64) -> String {
-    let number = n.to_string();
-    let leading = (number.len() - 1) % 3 + 1;
-    let mut result = number[..leading].to_owned();
-    for chunk in number[leading..].as_bytes().chunks_exact(3) {
-        result.push(',');
-        result.push_str(std::str::from_utf8(chunk).expect("decimal digits"));
-    }
-    result
-}
-
 fn human_format(result: &Value) -> String {
     let mut lines = vec![
         format!(
@@ -133,7 +122,10 @@ fn human_format(result: &Value) -> String {
     lines.push(String::new());
     lines.push("Clean passages needed to show the budget is met:".into());
     for (label, count) in result["clean_passages_needed"].as_object().unwrap() {
-        lines.push(format!("  {label}: {}", thousands(count.as_u64().unwrap())));
+        lines.push(format!(
+            "  {label}: {}",
+            crate::math::thousands(count.as_u64().unwrap())
+        ));
     }
     lines.push(String::new());
     lines.push("Documents split into units, at the Sidak budget:".into());

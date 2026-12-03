@@ -10,6 +10,20 @@ use crate::math::compensated_sum;
 pub const SCHEMA_VERSION: &str = "deslop-evaluation-v2";
 const SCORE_ROUNDING_UNIT: f64 = 0.005;
 
+/// Bind the scoring policy used during a run to its saved evaluator context.
+pub(crate) fn policy_hash(
+    params: &[super::Param],
+    context: &Value,
+    allow: &impl serde::Serialize,
+    floors: &impl serde::Serialize,
+) -> String {
+    canonical_digest(&json!({
+        "schema_version": SCHEMA_VERSION, "parameters": params, "profile": context["profile"],
+        "audience": context["audience"], "allow": allow, "model": context["model"],
+        "semantic_floor": crate::preservation::AUTO_ACCEPT, "floors": floors, "scoring_context": context
+    }))
+}
+
 pub fn probability(value: &Value, label: &str) -> Result<f64, String> {
     let value = value.as_f64().ok_or_else(|| {
         let kind = match value {

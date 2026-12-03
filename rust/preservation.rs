@@ -48,6 +48,8 @@ macro_rules! patterns {
     )*};
 }
 
+pub(crate) use patterns;
+
 mod protected;
 pub(crate) use protected::ProtectedText;
 pub use protected::{analysis_view, editable_view, protected_spans, structure};
@@ -218,8 +220,12 @@ pub fn words(text: &str) -> Vec<String> {
     tokenize(&mask(text))
 }
 
+pub(crate) fn whitespace_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(is_space).filter(|word| !word.is_empty())
+}
+
 pub fn word_count(text: &str) -> usize {
-    text.split(is_space).filter(|word| !word.is_empty()).count()
+    whitespace_words(text).count()
 }
 
 pub fn sentence_spans(text: &str, semantic: bool) -> Vec<Sentence> {

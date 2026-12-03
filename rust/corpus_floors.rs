@@ -442,23 +442,14 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let args = match crate::cli::parse("corpus_floors", args) {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let data = crate::workspace().join("data/external");
-    let result = if args["command"] == "score" {
-        run_score(&args, &data)
-    } else {
-        run_floors(&args, &data)
-    };
-    match result {
-        Ok(()) => 0,
-        Err(error) => {
-            crate::output::print_stderr(format_args!("{error}"));
-            1
+    crate::cli::run_command("corpus_floors", args, |args| {
+        let data = crate::workspace().join("data/external");
+        if args["command"] == "score" {
+            run_score(args, &data)
+        } else {
+            run_floors(args, &data)
         }
-    }
+    })
 }
 
 #[cfg(test)]

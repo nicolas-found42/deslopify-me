@@ -6,7 +6,7 @@ use parquet::{
 };
 use serde_json::{Value, json};
 
-use crate::{calibration::word_count, engine::Mt19937, preservation::trim};
+use crate::{engine::Mt19937, preservation::trim, preservation::word_count};
 
 pub(super) const MAGE_SPLITS: [&str; 3] = ["train", "valid", "test"];
 pub(super) const BEEMO_PATH: &str = "beemo/train-00000-of-00001.parquet";

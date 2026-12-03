@@ -70,34 +70,66 @@ pub(crate) fn binomial_upper(errors: usize, count: usize, confidence: f64) -> f6
     result
 }
 
-fn sum_parts(values: impl IntoIterator<Item = f64>) -> (f64, f64) {
-    // Neumaier summation retains the low-order bits lost at each addition.
-    let (mut sum, mut correction) = (0.0_f64, 0.0);
-    for value in values {
-        let next = sum + value;
-        correction += if sum.abs() >= value.abs() {
-            (sum - next) + value
+// Neumaier summation retains the low-order bits lost at each addition.
+#[derive(Default)]
+pub(crate) struct CompensatedSum {
+    sum: f64,
+    correction: f64,
+}
+
+impl CompensatedSum {
+    pub(crate) fn add(&mut self, value: f64) {
+        let next = self.sum + value;
+        self.correction += if self.sum.abs() >= value.abs() {
+            (self.sum - next) + value
         } else {
-            (value - next) + sum
+            (value - next) + self.sum
         };
-        sum = next;
+        self.sum = next;
     }
-    (sum, correction)
+
+    pub(crate) fn with_finite_correction(self) -> f64 {
+        if self.correction != 0.0 && self.correction.is_finite() {
+            self.sum + self.correction
+        } else {
+            self.sum
+        }
+    }
+}
+
+impl std::iter::Sum<f64> for CompensatedSum {
+    fn sum<I: Iterator<Item = f64>>(values: I) -> Self {
+        let mut total = Self::default();
+        for value in values {
+            total.add(value);
+        }
+        total
+    }
 }
 
 pub(crate) fn compensated_sum(values: impl IntoIterator<Item = f64>) -> f64 {
-    let (sum, correction) = sum_parts(values);
-    sum + correction
+    let total = values.into_iter().sum::<CompensatedSum>();
+    total.sum + total.correction
 }
 
 /// Search and benchmark totals preserve an infinite sum when correction overflows.
 pub(crate) fn sum_with_finite_correction(values: impl IntoIterator<Item = f64>) -> f64 {
-    let (sum, correction) = sum_parts(values);
-    if correction != 0.0 && correction.is_finite() {
-        sum + correction
-    } else {
-        sum
+    values
+        .into_iter()
+        .sum::<CompensatedSum>()
+        .with_finite_correction()
+}
+
+pub(crate) fn thousands(value: impl ToString) -> String {
+    let number = value.to_string();
+    let mut grouped = String::with_capacity(number.len() + number.len() / 3);
+    for (i, digit) in number.chars().enumerate() {
+        if i > 0 && (number.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
     }
+    grouped
 }
 
 pub(crate) fn round(value: f64, digits: usize) -> f64 {

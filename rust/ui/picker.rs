@@ -2,10 +2,10 @@
 
 use super::dialog::{Menu, render_reading};
 use super::edit::{Editor, input_start};
-use super::setup::commas;
 use super::terminal::{
     BACKGROUND, DamageRegion, Frame, LIGHT, SURFACE, Style, rgb, width as cells,
 };
+use crate::math::thousands;
 use crate::providers::{self, ModelInfo, PROVIDERS, ProviderError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::style::Color;
@@ -393,15 +393,9 @@ impl Picker {
                         return self.perform(command);
                     }
                 }
-                Layer::Reading { scroll, .. } => match key.code {
-                    KeyCode::Up => *scroll = scroll.saturating_sub(1),
-                    KeyCode::Down => *scroll = scroll.saturating_add(1),
-                    KeyCode::PageUp => *scroll = scroll.saturating_sub(height.saturating_sub(2)),
-                    KeyCode::PageDown => *scroll = scroll.saturating_add(height.saturating_sub(2)),
-                    KeyCode::Home => *scroll = 0,
-                    KeyCode::End => *scroll = usize::MAX,
-                    _ => {}
-                },
+                Layer::Reading { scroll, .. } => {
+                    super::dialog::scroll_reading(scroll, key.code, height.saturating_sub(2));
+                }
             }
             return PickerAction::None;
         }
@@ -1497,7 +1491,7 @@ fn formatted_context(value: Option<i64>) -> String {
             format!(
                 "{}{}",
                 if number < 0 { "-" } else { "" },
-                commas(number.unsigned_abs() as usize)
+                thousands(number.unsigned_abs() as usize)
             )
         },
     )
@@ -1553,22 +1547,11 @@ fn result_scrollbar(
     offset: usize,
 ) {
     let thumb = (rows as f64 * rows as f64 / content as f64).max(1.0);
-    let first = ((rows as f64 - thumb) * offset as f64 / (content - rows) as f64 * 8.0) as usize;
-    let end = first + (thumb * 8.0).ceil() as usize;
-    let blocks = [" ", "▇", "▆", "▅", "▄", "▃", "▂", "▁"];
-    let track = rgb(0, 0, 0);
-    let grip = rgb(0, 48, 84);
-    for row in 0..rows {
-        let (glyph, style) = if row == first / 8 && !first.is_multiple_of(8) {
-            (blocks[first % 8], Style::new(grip, track))
-        } else if (first / 8..end / 8).contains(&row) {
-            (" ", Style::new(grip, SURFACE).reverse())
-        } else if row == end / 8 && !end.is_multiple_of(8) {
-            (blocks[end % 8], Style::new(grip, track).reverse())
-        } else {
-            (" ", Style::new(LIGHT, track))
-        };
-        frame.text(x, y + row, &glyph.repeat(2), 2, style);
+    // The picker rounds its model-list thumb after scaling the offset.
+    let position = (rows as f64 - thumb) * offset as f64 / (content - rows) as f64;
+    let cells = super::terminal::ScrollThumb::at(position, thumb).cells(rows, SURFACE);
+    for (row, (glyph, style)) in cells.enumerate() {
+        frame.text(x, y + row, &glyph.to_string().repeat(2), 2, style);
     }
 }
 

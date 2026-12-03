@@ -66,26 +66,18 @@ fn style(
     let (source, candidate) = texts;
     let binding = json!({"sequence": sequence, "stage": stage, "source_hash": text_hash(source), "candidate_hash": text_hash(candidate)});
     let mut scores = BTreeMap::new();
+    let scope = if stage.starts_with("final_") {
+        json!({"scope": "document", "audience": "source"})
+    } else {
+        json!({"unit_index": 0, "unit_count": 1, "audience": "source"})
+    };
+    let source_views = crate::spec::ScoringViews::new(source);
+    let candidate_views = crate::spec::ScoringViews::new(candidate);
     for (pid, question) in production_questions(params, stage) {
         if pid == "heading_style" {
             scores.insert(pid, 1.0);
             continue;
         }
-        let views = [
-            (
-                crate::spec::analysis_view(candidate, "general", false),
-                crate::spec::analysis_view(source, "general", false),
-            ),
-            (
-                crate::spec::format_view(candidate),
-                crate::spec::format_view(source),
-            ),
-        ];
-        let scope = if stage.starts_with("final_") {
-            json!({"scope": "document", "audience": "source"})
-        } else {
-            json!({"unit_index": 0, "unit_count": 1, "audience": "source"})
-        };
         let reading = readings.iter().find(|(id, _, _)| *id == pid);
         let raw = if question["type"] == "score" {
             let levels = question["criteria"].as_array().unwrap();
@@ -111,12 +103,11 @@ fn style(
             scores.insert(pid.clone(), 1.0 - defect);
             json!({"type":"noul","noul":defect})
         };
-        let state = views.iter().flat_map(|view| [false, true].into_iter().map(move |relative| (view,relative)))
-            .find_map(|(view,relative)| {
-                let mut state = json!({"text": view.0, "profile": "general", "context": scope, "allowed_terms": [], "candidate_findings": []});
-                if relative { state["original"] = json!(view.1); }
-                receipt_score_state_matches(&pid, &state, source, candidate, "general").then_some(state)
-            }).unwrap();
+        let (text, original) = score_passages(&pid, &candidate_views, &source_views);
+        let mut state = json!({"text": text, "profile": "general", "context": scope, "allowed_terms": [], "candidate_findings": []});
+        if let Some(original) = original {
+            state["original"] = json!(original);
+        }
         wire(
             root,
             ordinal,

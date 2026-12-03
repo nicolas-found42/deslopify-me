@@ -65,7 +65,7 @@ pub fn read() -> Option<String> {
                 && output.status.success()
                 && let Ok(text) = String::from_utf8(output.stdout)
             {
-                return Some(text.replace("\r\n", "\n").replace('\r', "\n"));
+                return Some(crate::normalize_newlines(&text));
             }
         }
         None
@@ -79,9 +79,7 @@ mod tests {
 
     #[tokio::test]
     async fn copy_returns_while_background_clipboard_owner_is_alive() {
-        let folder =
-            std::env::temp_dir().join(format!("deslop-clipboard-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&folder).unwrap();
+        let folder = &crate::test_support::Scratch::new("clipboard").0;
         let receipt = folder.join("receipt");
         let release = folder.join("release");
         let departed = folder.join("departed");
@@ -108,7 +106,6 @@ mod tests {
             time::sleep(Duration::from_millis(25)).await;
         }
         let copied = fs::read(&receipt).unwrap();
-        fs::remove_dir_all(folder).unwrap();
         assert!(matches!(copy, Ok(Ok(true))));
         assert!(pending, "copy waited for the background clipboard owner");
         assert_eq!(copied, b"draft\n");

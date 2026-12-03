@@ -1,9 +1,10 @@
 //! Terminal drawing for the watcher. The list, status panel, and scrollable details
 //! invalidate independently so changing the selected run does not clear the screen.
 
+use crate::ui::terminal::{
+    ENTER_SCREEN, ScrollRow, ScrollThumb, leave_screen, set_tty_output_flags, tty_attributes,
+};
 use std::io::{self, Write as _};
-use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 use crossterm::terminal;
@@ -13,21 +14,6 @@ use unicode_width::UnicodeWidthStr;
 use super::super::report::{Style, wrap};
 use super::{KEYS, TextRun, Watcher};
 
-const ENTER: &str = concat!(
-    "\x1b[?1049h",                                  // alternate screen
-    "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h", // mouse events
-    "\x1b[?25l\x1b[?1004h",                         // hide the cursor, enable focus reports
-    "\x1b[>25u\x1b[?2026$p\x1b[?2048$p",            // keyboard protocol and capability queries
-    "\x1b[?2004h\x1b[?7l",                          // bracketed paste, disable line wrapping
-    "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h",
-    "\x1b]22;default\x07", // pointer shape
-);
-const EXIT: &str = concat!(
-    "\x1b[?2004l\x1b[?7h",
-    "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l",
-    "\x1b[<u\x1b[?1049l\x1b[?25h\x1b[?1004l",
-    "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l",
-);
 const HOME: &str = "\x1b[1;1H";
 const RESET: &str = "\x1b[0m";
 const BASE: &str = "18;18;18";
@@ -106,28 +92,21 @@ impl ScrollBar {
         }
         let track = "0;0;0";
         let thumb = "0;48;84";
-        let ratio = content as f64 / viewport as f64;
-        let thumb_size = (viewport as f64 / ratio).max(1.0);
-        let relative = offset as f64 / (content - viewport) as f64;
-        let start = ((viewport as f64 - thumb_size) * relative * 8.0) as usize;
-        let end = start + (thumb_size * 8.0).ceil() as usize;
-        let blocks = [' ', '▇', '▆', '▅', '▄', '▃', '▂', '▁'];
+        let grip = ScrollThumb::new(viewport, content, offset);
         let rows = (0..viewport)
-            .map(|row| {
-                if row == start / 8 && !start.is_multiple_of(8) {
-                    let glyphs = blocks[start % 8].to_string().repeat(BAR_WIDTH);
-                    attribute(&glyphs, false, Some(thumb), track)
-                } else if row >= start / 8 && row < end / 8 {
-                    format!(
-                        "\x1b[7;38;2;{thumb};48;2;{background}m{}{RESET}",
-                        " ".repeat(BAR_WIDTH)
-                    )
-                } else if row == end / 8 && !end.is_multiple_of(8) {
-                    let glyphs = blocks[end % 8].to_string().repeat(BAR_WIDTH);
-                    format!("\x1b[7;38;2;{thumb};48;2;{track}m{glyphs}{RESET}")
-                } else {
-                    attribute(&" ".repeat(BAR_WIDTH), false, Some(TEXT), track)
+            .map(|row| match grip.row(row) {
+                ScrollRow::Track => attribute(&" ".repeat(BAR_WIDTH), false, Some(TEXT), track),
+                ScrollRow::Leading(ch) => {
+                    attribute(&ch.to_string().repeat(BAR_WIDTH), false, Some(thumb), track)
                 }
+                ScrollRow::Thumb => format!(
+                    "\x1b[7;38;2;{thumb};48;2;{background}m{}{RESET}",
+                    " ".repeat(BAR_WIDTH)
+                ),
+                ScrollRow::Trailing(ch) => format!(
+                    "\x1b[7;38;2;{thumb};48;2;{track}m{}{RESET}",
+                    ch.to_string().repeat(BAR_WIDTH)
+                ),
             })
             .collect();
         Some(Self { rows })
@@ -446,8 +425,7 @@ pub(super) struct Terminal {
 
 impl Terminal {
     pub(super) fn open() -> io::Result<Self> {
-        let input = io::stdin().as_raw_fd();
-        let output_flags = terminal_attributes(input).map(|attrs| attrs.c_oflag);
+        let attributes = tty_attributes(libc::STDIN_FILENO);
         terminal::enable_raw_mode()?;
         let mut terminal = Self {
             out: io::stderr(),
@@ -459,15 +437,10 @@ impl Terminal {
         };
         // Keep the terminal's existing output translation (usually LF to
         // CRLF). The watcher changes input and cursor handling only.
-        if let Some(flags) = output_flags
-            && let Some(mut raw) = terminal_attributes(input)
-        {
-            raw.c_oflag = flags;
-            // SAFETY: input is borrowed from stdin and raw is initialized by
-            // tcgetattr. Crossterm restores the original settings on drop.
-            unsafe { libc::tcsetattr(input, libc::TCSANOW, &raw) };
+        if let Ok(attributes) = attributes {
+            let _ = set_tty_output_flags(attributes.c_oflag);
         }
-        terminal.out.write_all(ENTER.as_bytes())?;
+        terminal.out.write_all(ENTER_SCREEN.as_bytes())?;
         Ok(terminal)
     }
 
@@ -696,16 +669,8 @@ impl Terminal {
     }
 }
 
-fn terminal_attributes(fd: std::os::fd::RawFd) -> Option<libc::termios> {
-    let mut attributes = MaybeUninit::uninit();
-    // SAFETY: tcgetattr writes exactly one termios value when it succeeds.
-    unsafe { (libc::tcgetattr(fd, attributes.as_mut_ptr()) == 0).then(|| attributes.assume_init()) }
-}
-
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.out.write_all(EXIT.as_bytes());
-        let _ = self.out.flush();
-        let _ = terminal::disable_raw_mode();
+        leave_screen(&mut self.out);
     }
 }

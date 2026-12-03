@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -69,6 +69,10 @@ pub struct Param {
 }
 
 impl Param {
+    pub(crate) fn is_judged(&self) -> bool {
+        matches!(self.kind.as_str(), "jev" | "score" | "hybrid")
+    }
+
     pub fn floor(&self) -> f64 {
         self.threshold.as_f64().expect("validated probability")
     }
@@ -692,9 +696,14 @@ fn validate_promotion(
 }
 
 pub(crate) fn is_sha256_digest(value: &Value) -> bool {
-    value
-        .as_str()
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    value.as_str().is_some_and(is_digest_text)
+}
+
+pub(crate) fn is_digest_text(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -858,7 +867,12 @@ fn file_error(error: &std::io::Error, path: &Path) -> String {
     )
 }
 
-fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
+fn execute_make(options: &Value, workspace: &Path) -> Result<(), String> {
+    let path = |key: &str| {
+        options[key]
+            .as_str()
+            .map(|s| crate::arguments::path(&crate::path_string(s)))
+    };
     let resources = crate::battery_path()
         .parent()
         .expect("battery resource directory")
@@ -879,7 +893,7 @@ fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
         Some(PROXY_FLOORS.to_vec())
     };
     let (mut params, mut notes) = build(proxy.as_deref())?;
-    if let Some(calibration) = &options.calibration {
+    if let Some(calibration) = path("calibration").as_deref() {
         let baseline = load_installed()?;
         if rubric_hash(&baseline) != rubric_hash(&params) {
             return Err("installed evaluator rubric differs from the reviewed builder; regenerate and recalibrate".into());
@@ -894,7 +908,7 @@ fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
     }
     let default_out = workspace.join("battery_deslop.json");
     dump(
-        options.out.as_deref().unwrap_or(&default_out),
+        path("out").as_deref().unwrap_or(&default_out),
         &params,
         notes,
     )?;
@@ -906,35 +920,10 @@ fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
     ))
 }
 
-struct MakeOptions {
-    calibration: Option<PathBuf>,
-    out: Option<PathBuf>,
-}
-
 pub fn make_main(args: &[String], workspace: &Path) -> i32 {
-    let values = match crate::cli::parse("make_battery", args) {
-        Ok(values) => values,
-        Err(status) => return status,
-    };
-    let options = MakeOptions {
-        calibration: values["calibration"]
-            .as_str()
-            .map(crate::path_string)
-            .as_deref()
-            .map(crate::arguments::path),
-        out: values["out"]
-            .as_str()
-            .map(crate::path_string)
-            .as_deref()
-            .map(crate::arguments::path),
-    };
-    match execute_make(&options, workspace) {
-        Ok(()) => 0,
-        Err(error) => {
-            crate::output::print_stderr(format_args!("deslop-make-battery: {error}"));
-            1
-        }
-    }
+    crate::cli::run_command("make_battery", args, |values| {
+        execute_make(values, workspace).map_err(|error| format!("deslop-make-battery: {error}"))
+    })
 }
 
 #[cfg(test)]
@@ -1125,8 +1114,7 @@ mod tests {
 
     #[test]
     fn native_promotion_reopens_the_report_relative_dataset_after_digest_validation() {
-        let directory =
-            std::env::temp_dir().join(format!("deslop-native-report-{}", uuid::Uuid::new_v4()));
+        let directory = &crate::test_support::Scratch::new("native-report").0;
         fs::create_dir_all(directory.join("reports")).unwrap();
         let dataset = directory.join("dataset.jsonl");
         let invalid = "{\"type\":\"not_metadata\"}\n";
@@ -1139,15 +1127,12 @@ mod tests {
         fs::write(&path, report.to_string()).unwrap();
 
         let result = promote_at(bundled(), &report, &path);
-        fs::remove_dir_all(directory).unwrap();
         assert_eq!(result.unwrap_err(), "first JSONL record must be metadata");
     }
 
     #[test]
     fn installed_policy_is_validated_and_kept_separate_from_the_builder() {
-        let directory =
-            std::env::temp_dir().join(format!("deslop-battery-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&directory).unwrap();
+        let directory = &crate::test_support::Scratch::new("battery").0;
         let path = directory.join("battery_deslop.json");
         assert!(matches!(load_default_at(&path).unwrap(), Cow::Borrowed(_)));
 
@@ -1167,7 +1152,6 @@ mod tests {
             load_default_at(&path).unwrap_err(),
             "manifest requires exactly meta and parameters"
         );
-        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

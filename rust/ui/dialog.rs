@@ -168,18 +168,11 @@ impl Prompt {
     pub fn key(&mut self, key: KeyEvent, width: usize, height: usize) -> PromptAction {
         if self.reading {
             let viewport = height.min(30).saturating_sub(1);
-            match key.code {
-                KeyCode::Esc => {
-                    self.reading = false;
-                    self.restart_caret();
-                }
-                KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
-                KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
-                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(viewport),
-                KeyCode::PageDown => self.scroll = self.scroll.saturating_add(viewport),
-                KeyCode::Home => self.scroll = 0,
-                KeyCode::End => self.scroll = usize::MAX,
-                _ => {}
+            if key.code == KeyCode::Esc {
+                self.reading = false;
+                self.restart_caret();
+            } else {
+                scroll_reading(&mut self.scroll, key.code, viewport);
             }
             return PromptAction::None;
         }
@@ -246,7 +239,7 @@ impl Prompt {
             if g.width >= 16 && g.width < 19 && x >= g.left + 8 {
                 return PromptAction::Close;
             }
-            if g.width < 19 || x >= g.left + width_of(self.compact_title) + 2 {
+            if g.width < 19 || x >= g.left + super::terminal::width(self.compact_title) + 2 {
                 self.reading = true;
                 self.scroll = 0;
             }
@@ -432,7 +425,7 @@ impl Prompt {
         let inner = g.inner();
         let title = if !g.compact {
             self.title
-        } else if g.width < 19 || (width_of(self.compact_title) + 9 > inner && g.height < 6) {
+        } else if g.width < 19 || (width(self.compact_title) + 9 > inner && g.height < 6) {
             ""
         } else {
             self.compact_title
@@ -718,8 +711,16 @@ impl PromptGeometry {
     }
 }
 
-fn width_of(text: &str) -> usize {
-    width(text)
+pub(super) fn scroll_reading(offset: &mut usize, key: KeyCode, viewport: usize) {
+    *offset = match key {
+        KeyCode::Up => offset.saturating_sub(1),
+        KeyCode::Down => offset.saturating_add(1),
+        KeyCode::PageUp => offset.saturating_sub(viewport),
+        KeyCode::PageDown => offset.saturating_add(viewport),
+        KeyCode::Home => 0,
+        KeyCode::End => usize::MAX,
+        _ => return,
+    };
 }
 
 pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mut usize) {
@@ -1040,7 +1041,7 @@ pub fn read_draft(path: &str) -> Result<String, String> {
         return Err(failure("embedded null byte"));
     }
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text.replace("\r\n", "\n").replace('\r', "\n")),
+        Ok(text) => Ok(crate::normalize_newlines(&text)),
         Err(error) if error.kind() == io::ErrorKind::InvalidData =>
             Err("This file needs a different format. Export it as UTF-8 plain text and open the exported file.".into()),
         Err(error) => Err(failure(&reason(&error))),

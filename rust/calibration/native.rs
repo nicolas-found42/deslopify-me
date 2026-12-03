@@ -16,7 +16,7 @@ use crate::{
     preservation,
     providers::{
         TypedAudit, production_answer_options, production_occurrence_questions,
-        production_questions, receipt_score_state_matches,
+        production_questions, score_passages,
     },
     units,
 };
@@ -212,7 +212,7 @@ fn score_sets(pairs: &[Pair]) -> Result<BTreeMap<usize, ScoreSet<'_>>> {
         let hash_field = |key| {
             binding[key]
                 .as_str()
-                .filter(|s| digest_text(s))
+                .filter(|s| battery::is_digest_text(s))
                 .ok_or("saved style receipt lacks a source or candidate hash")
         };
         let (source_hash, candidate_hash) =
@@ -230,13 +230,6 @@ fn score_sets(pairs: &[Pair]) -> Result<BTreeMap<usize, ScoreSet<'_>>> {
         set.pairs.push(pair);
     }
     Ok(sets)
-}
-
-fn digest_text(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Default)]
@@ -262,14 +255,18 @@ fn style_scores(
     let allowed: Vec<_> = allowed.into_iter().collect();
     let (findings, occurrence_questions) =
         production_occurrence_questions(params, candidate, &allowed, profile);
+    let allowed = json!(allowed);
+    let findings = json!(findings);
+    let source_views = crate::spec::ScoringViews::new(source);
+    let candidate_views = crate::spec::ScoringViews::new(candidate);
     let mut round = StyleRound::default();
     let mut occurrences = BTreeMap::<String, f64>::new();
     let mut seen = HashSet::new();
     for pair in &set.pairs {
         let state = &pair.request["state"];
         if state["profile"] != profile
-            || state["allowed_terms"] != json!(allowed)
-            || state["candidate_findings"] != json!(findings)
+            || state["allowed_terms"] != allowed
+            || state["candidate_findings"] != findings
         {
             return Err(
                 "saved style request has mismatched writing context or occurrence findings".into(),
@@ -284,9 +281,14 @@ fn style_scores(
                 .map_or(key.as_str(), |(id, _)| id);
             let param = params
                 .iter()
-                .find(|p| p.id == pid && matches!(p.kind.as_str(), "jev" | "hybrid" | "score"))
+                .find(|p| p.id == pid && p.is_judged())
                 .ok_or_else(|| format!("{pid}: unknown parameter in saved style evidence"))?;
-            if !receipt_score_state_matches(pid, state, source, candidate, profile) {
+            let (text, original) = score_passages(pid, &candidate_views, &source_views);
+            let original_matches = match original {
+                Some(original) => state["original"] == original,
+                None => state.get("original").is_none(),
+            };
+            if state["text"] != text || !original_matches {
                 return Err(format!(
                     "{pid}: saved style request evaluated different text"
                 ));
@@ -339,10 +341,7 @@ fn style_scores(
             );
         }
     }
-    for param in params
-        .iter()
-        .filter(|p| matches!(p.kind.as_str(), "jev" | "hybrid" | "score"))
-    {
+    for param in params.iter().filter(|p| p.is_judged()) {
         let score = round
             .scores
             .get_mut(&param.id)
@@ -798,19 +797,15 @@ fn replay_saved(
         .iter()
         .map(|p| (p.id.clone(), p.floor()))
         .collect();
-    let policy = canonical_digest(&json!({
-        "schema_version": SCHEMA_VERSION, "parameters": execution_params,
-        "profile": profile, "audience": context["audience"], "allow": allow,
-        "model": context["model"], "semantic_floor": preservation::AUTO_ACCEPT,
-        "floors": floors, "scoring_context": context,
-    }));
-    if metadata["policy_hash"] != policy {
-        return Err("native receipt does not match the saved scoring policy".into());
-    }
     let declared_allow: Vec<_> = allow
         .iter()
         .map(|item| item.as_str().unwrap().to_owned())
         .collect();
+    let policy =
+        battery::evaluation::policy_hash(&execution_params, context, &declared_allow, &floors);
+    if metadata["policy_hash"] != policy {
+        return Err("native receipt does not match the saved scoring policy".into());
+    }
     let pairs = load_pairs(root, metadata)?;
     let sets = score_sets(&pairs)?;
     let history = read_receipt(&root.join("history.json"))?;
@@ -930,6 +925,11 @@ fn replay_saved(
     }))
 }
 
+fn saved_texts(root: &Path) -> Result<(String, String)> {
+    let read = |name| fs::read_to_string(root.join(name)).map_err(|error| error.to_string());
+    Ok((read("input.txt")?, read("best.txt")?))
+}
+
 pub(super) fn verify_row(
     row: &Value,
     context: &Value,
@@ -945,8 +945,7 @@ pub(super) fn verify_row(
     if saved["metadata"]["scoring_context"] != *context {
         return Err("native receipt does not use the dataset scoring context".into());
     }
-    let source = fs::read_to_string(root.join("input.txt")).map_err(|error| error.to_string())?;
-    let candidate = fs::read_to_string(root.join("best.txt")).map_err(|error| error.to_string())?;
+    let (source, candidate) = saved_texts(&root)?;
     if row["original"] != source || row["text"] != candidate {
         return Err("annotation source or candidate differs from the saved native run".into());
     }
@@ -966,7 +965,6 @@ pub(super) fn verify_row(
 #[cfg(any(test, feature = "parity-fixtures"))]
 pub(super) fn replay_fixture_receipt(root: &Path) -> Result<()> {
     use crate::providers::FIXTURE_JEV_ORIGIN;
-    use std::net::IpAddr;
 
     let saved = read_receipt(&root.join("evaluation.json"))?;
     let metadata = &saved["metadata"];
@@ -978,14 +976,7 @@ pub(super) fn replay_fixture_receipt(root: &Path) -> Result<()> {
         .and_then(|url| reqwest::Url::parse(url).ok())
         .ok_or("fixture receipt lacks a valid evaluator endpoint")?;
     if endpoint.scheme() != "http"
-        || endpoint
-            .host_str()
-            .and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
-            .is_none_or(|host| !host.is_loopback())
-        || !endpoint.username().is_empty()
-        || endpoint.password().is_some()
-        || endpoint.query().is_some()
-        || endpoint.fragment().is_some()
+        || !crate::providers::is_local_fixture_url(&endpoint)
         || context["evidence_origin"] != FIXTURE_JEV_ORIGIN
         || metadata["evidence_origin"] != FIXTURE_JEV_ORIGIN
         || context["evaluator_adapter"] != NATIVE_SCORER_ORIGIN
@@ -996,8 +987,7 @@ pub(super) fn replay_fixture_receipt(root: &Path) -> Result<()> {
     {
         return Err("test replay accepts only explicitly marked native loopback evidence".into());
     }
-    let source = fs::read_to_string(root.join("input.txt")).map_err(|error| error.to_string())?;
-    let candidate = fs::read_to_string(root.join("best.txt")).map_err(|error| error.to_string())?;
+    let (source, candidate) = saved_texts(root)?;
     replay_saved(root, &saved, &source, &candidate, params)?;
     if verify_saved(root, &saved, &source, &candidate, params).is_ok() {
         return Err("loopback fixture escaped the production provenance check".into());

@@ -23,9 +23,6 @@ const BUTTON_BG: Color = rgb(0, 83, 170);
 const BUTTON_WHITE: Color = rgb(255, 255, 255);
 const TOP_BORDER: Color = rgb(109, 178, 255);
 const BOTTOM_BORDER: Color = rgb(0, 66, 149);
-const SCROLLBAR_TRACK: Color = rgb(0, 0, 0);
-const SCROLLBAR_THUMB: Color = rgb(0, 48, 84);
-
 pub(super) fn editor_border(focus: bool, background: Color) -> Style {
     Style::new(if focus { ACCENT } else { INACTIVE }, background)
 }
@@ -455,28 +452,8 @@ pub(super) fn scrollbar_cells(
     offset: usize,
     background: Color,
 ) -> impl Iterator<Item = (char, Style)> {
-    const PARTS: [char; 8] = [' ', '▇', '▆', '▅', '▄', '▃', '▂', '▁'];
-    let thumb = (viewport as f64 / (content_height as f64 / viewport as f64)).max(1.0);
-    let ratio = offset as f64 / (content_height - viewport) as f64;
-    let start = (((viewport as f64 - thumb) * ratio) * 8.0) as usize;
-    let end = start + (thumb * 8.0).ceil() as usize;
-    (0..viewport).map(move |row| {
-        if row == start / 8 && start % 8 != 0 {
-            (
-                PARTS[start % 8],
-                Style::new(SCROLLBAR_THUMB, SCROLLBAR_TRACK),
-            )
-        } else if row >= start / 8 && row < end / 8 {
-            (' ', Style::new(SCROLLBAR_THUMB, background).reverse())
-        } else if row == end / 8 && end % 8 != 0 {
-            (
-                PARTS[end % 8],
-                Style::new(SCROLLBAR_THUMB, SCROLLBAR_TRACK).reverse(),
-            )
-        } else {
-            (' ', Style::new(LIGHT, SCROLLBAR_TRACK))
-        }
-    })
+    crate::ui::terminal::ScrollThumb::new(viewport, content_height, offset)
+        .cells(viewport, background)
 }
 
 pub(super) fn startup_relabels(

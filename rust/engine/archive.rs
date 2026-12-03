@@ -1,5 +1,5 @@
 use super::{Scores, round};
-use crate::math::sum_with_finite_correction;
+use crate::math::{CompensatedSum, sum_with_finite_correction};
 use std::{collections::HashMap, hash::Hash};
 
 pub type Objective = (bool, usize, i64, i64, usize, i64);
@@ -7,14 +7,14 @@ pub type Objective = (bool, usize, i64, i64, usize, i64);
 pub fn objective(scores: &Scores, floors: &Scores, distance: f64) -> Objective {
     let mut failed = 0;
     let mut worst: f64 = 0.0;
-    let mut deficits = Vec::with_capacity(scores.len());
+    let mut deficits = CompensatedSum::default();
     let mut near = 0;
     for (id, value) in scores {
         let floor = floors[id];
         let deficit = (floor - value).max(0.0) / floor.max(1e-9);
         failed += usize::from(deficit > 0.0);
         worst = worst.max(deficit);
-        deficits.push(deficit);
+        deficits.add(deficit);
         near += usize::from(
             id != "faithful" && floor <= *value && *value < floor + super::RECHECK_BAND,
         );
@@ -24,7 +24,7 @@ pub fn objective(scores: &Scores, floors: &Scores, distance: f64) -> Objective {
         scores["faithful"] < floors["faithful"],
         failed,
         at_six_places(worst),
-        at_six_places(sum_with_finite_correction(deficits)),
+        at_six_places(deficits.with_finite_correction()),
         near,
         at_six_places(distance),
     )
@@ -37,19 +37,15 @@ pub(crate) fn mean(scores: &Scores) -> f64 {
     sum_with_finite_correction(scores.values().copied()) / scores.len() as f64
 }
 
-pub(crate) fn failing(scores: &Scores, floors: &Scores) -> Vec<String> {
+pub(crate) fn failing<'a>(scores: &'a Scores, floors: &'a Scores) -> impl Iterator<Item = &'a str> {
     scores
         .iter()
         .filter(|(key, score)| **score < floors[key.as_str()])
-        .map(|(key, _)| key.clone())
-        .collect()
+        .map(|(key, _)| key.as_str())
 }
 
 pub(crate) fn n_failing(scores: &Scores, floors: &Scores) -> usize {
-    scores
-        .iter()
-        .filter(|(key, score)| **score < floors[key.as_str()])
-        .count()
+    failing(scores, floors).count()
 }
 
 #[derive(Debug, Clone)]

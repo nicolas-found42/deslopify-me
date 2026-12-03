@@ -210,6 +210,23 @@ fn quoted(output: &mut String, value: &str, ascii: bool, escaped: bool) {
     output.push('"');
 }
 
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(yes) => *yes,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+pub(crate) fn display(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| repr(value, crate::cli::repr), str::to_owned)
+}
+
 pub(crate) fn repr(value: &Value, quote: fn(&str) -> String) -> String {
     match value {
         Value::String(s) => quote(s),
@@ -236,50 +253,35 @@ pub(crate) fn repr(value: &Value, quote: fn(&str) -> String) -> String {
 }
 
 pub fn dumps(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String {
-    let mut output = String::new();
-    encode(
-        value,
-        indent,
-        ensure_ascii,
-        false,
-        Format::Standard,
-        0,
-        &mut output,
-    );
-    output
+    Format::Standard.render(value, indent, ensure_ascii)
 }
 
 /// Serialize a value containing surrogateescaped strings, using ASCII-only JSON.
 pub fn dumps_escaped(value: &Value, indent: Option<usize>) -> String {
-    let mut output = String::new();
-    encode(
-        value,
-        indent,
-        true,
-        false,
-        Format::SurrogateEscapes,
-        0,
-        &mut output,
-    );
-    output
+    Format::SurrogateEscapes.render(value, indent, true)
 }
 
 /// The observer derives its outer object keys from native folder names.
 pub fn dumps_path_keys(value: &Value, indent: Option<usize>) -> String {
-    let mut output = String::new();
-    encode(value, indent, true, false, Format::Observer, 0, &mut output);
-    output
+    Format::Observer.render(value, indent, true)
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Format {
     Standard,
+    Compact,
     SurrogateEscapes,
     Observer,
     Counts,
 }
 
 impl Format {
+    fn render(self, value: &Value, indent: Option<usize>, ascii: bool) -> String {
+        let mut output = String::new();
+        encode(value, indent, ascii, self, 0, &mut output);
+        output
+    }
+
     fn write_count(
         self,
         depth: usize,
@@ -321,32 +323,12 @@ impl Format {
 
 /// Serialize compactly with separators (",", ":").
 pub fn compact(value: &Value, ensure_ascii: bool) -> String {
-    let mut output = String::new();
-    encode(
-        value,
-        None,
-        ensure_ascii,
-        true,
-        Format::Standard,
-        0,
-        &mut output,
-    );
-    output
+    Format::Compact.render(value, None, ensure_ascii)
 }
 
 /// Preserve oversized settings in the root fields of preferences and run-start events.
 pub(crate) fn dumps_counts(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String {
-    let mut output = String::new();
-    encode(
-        value,
-        indent,
-        ensure_ascii,
-        false,
-        Format::Counts,
-        0,
-        &mut output,
-    );
-    output
+    Format::Counts.render(value, indent, ensure_ascii)
 }
 
 fn line(out: &mut String, indent: Option<usize>, depth: usize) {
@@ -360,7 +342,6 @@ fn encode(
     value: &Value,
     indent: Option<usize>,
     ascii: bool,
-    compact: bool,
     format: Format,
     depth: usize,
     out: &mut String,
@@ -378,7 +359,7 @@ fn encode(
             let mut entry = |key: Option<&str>, item: &Value| {
                 if count > 0 {
                     out.push(',');
-                    if indent.is_none() && !compact {
+                    if indent.is_none() && format != Format::Compact {
                         out.push(' ');
                     }
                 }
@@ -392,12 +373,12 @@ fn encode(
                             || (format == Format::Observer && depth == 0),
                     );
                     out.push(':');
-                    if !compact {
+                    if format != Format::Compact {
                         out.push(' ');
                     }
                 }
                 if !format.write_count(depth, key, item, ascii, out) {
-                    encode(item, indent, ascii, compact, format, depth + 1, out);
+                    encode(item, indent, ascii, format, depth + 1, out);
                 }
                 count += 1;
             };

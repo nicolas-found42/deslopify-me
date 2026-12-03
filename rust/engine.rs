@@ -298,15 +298,7 @@ impl From<io::Error> for EngineError {
     }
 }
 
-pub struct ScoreRequest<'a> {
-    pub text: &'a str,
-    pub original: &'a str,
-    pub profile: &'a str,
-    pub allow: &'a [String],
-    pub context: &'a Value,
-    pub stage: &'a str,
-    pub shuffle_seed: Option<u64>,
-}
+pub use crate::providers::ScoreRequest;
 
 pub struct ScoreResponse {
     pub scores: Scores,

@@ -151,10 +151,6 @@ fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-fn judged(parameter: &Param) -> bool {
-    matches!(parameter.kind.as_str(), "jev" | "score" | "hybrid")
-}
-
 fn validate_scores<'a>(
     scores: &Scores,
     expected: impl IntoIterator<Item = &'a str>,
@@ -235,11 +231,12 @@ impl<'a, A: EngineApi> Context<'a, A> {
                 )
             })
             .collect();
-        let policy = canonical_digest(&json!({
-            "schema_version": SCHEMA_VERSION, "parameters": config.battery, "profile": config.profile,
-            "audience": config.audience, "allow": config.allow, "model": config.jev_model,
-            "semantic_floor": preservation::AUTO_ACCEPT, "floors": floors, "scoring_context": scoring_context
-        }));
+        let policy = battery::evaluation::policy_hash(
+            &config.battery,
+            &scoring_context,
+            &config.allow,
+            &floors,
+        );
         {
             let mut snapshot = state.lock();
             snapshot.n_units = parts.len();
@@ -375,7 +372,7 @@ impl<'a, A: EngineApi> Context<'a, A> {
             .config
             .battery
             .iter()
-            .filter(|parameter| judged(parameter));
+            .filter(|parameter| parameter.is_judged());
         let ids: Vec<_> = requested.map(|parameter| parameter.id.as_str()).collect();
         let call = async {
             let response = self.api.score(request).await?;
@@ -473,7 +470,7 @@ impl<'a, A: EngineApi> Context<'a, A> {
                 id,
                 value,
                 floor: self.floors[id],
-                judged: id != "faithful" && judged(self.parameter(id)),
+                judged: id != "faithful" && self.parameter(id).is_judged(),
                 low_confidence: low.is_some_and(|set| set.contains(id)),
             })
             .collect()
@@ -770,7 +767,8 @@ impl<A: EngineApi> Context<'_, A> {
         let best_failing: IndexMap<_, _> = islands
             .iter()
             .map(|island| {
-                let mut failed = failing(&island.archive.best().scores, &self.floors);
+                let mut failed: Vec<_> =
+                    failing(&island.archive.best().scores, &self.floors).collect();
                 failed.sort();
                 (&island.key, failed)
             })
@@ -812,7 +810,7 @@ impl<A: EngineApi> Context<'_, A> {
                     iteration,
                 )
                 .await?;
-            let mut failed = failing(&merged, &self.floors);
+            let mut failed: Vec<_> = failing(&merged, &self.floors).map(str::to_owned).collect();
             failed.sort_by(|left, right| merged[left].total_cmp(&merged[right]));
             island.archive.rescore(&text, merged, &self.floors);
             if failed.is_empty() {

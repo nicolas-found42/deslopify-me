@@ -406,7 +406,7 @@ impl Setup {
     pub fn paste(&mut self, text: &str) {
         if let Some((editor, multiline)) = self.focused_editor() {
             if multiline {
-                editor.insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                editor.insert(&crate::normalize_newlines(text));
                 self.start_problem = None;
             } else {
                 editor.insert(first_line(text));
@@ -1096,7 +1096,7 @@ impl Setup {
             &mut rows,
             format!(
                 "{} {}",
-                commas(words),
+                crate::math::thousands(words),
                 if words == 1 { "word" } else { "words" }
             ),
             sheet,
@@ -1702,18 +1702,6 @@ impl Setup {
 }
 
 pub use crate::preservation::word_count;
-
-pub fn commas(value: usize) -> String {
-    let number = value.to_string();
-    let mut grouped = String::with_capacity(number.len() + number.len() / 3);
-    for (i, digit) in number.chars().enumerate() {
-        if i > 0 && (number.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    grouped
-}
 
 pub(super) fn general_price(value: f64) -> String {
     let text = format!("{value:.5e}");

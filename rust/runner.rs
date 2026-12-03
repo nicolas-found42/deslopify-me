@@ -218,12 +218,7 @@ fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
         None => member,
     };
     if let Some(writers) = args["writers"].as_str() {
-        let names: Vec<_> = writers
-            .split(',')
-            .map(crate::preservation::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let names = providers::writer_specs(writers);
         s["team"] = json!(providers::resolve_members(&names, &overrides));
     } else if !overrides.is_empty() {
         s["team"] = json!(team(&s).into_iter().map(apply_price).collect::<Vec<_>>());
@@ -266,7 +261,7 @@ fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
         let bytes =
             fs::read(crate::arguments::path(path)).map_err(|e| crate::file_error(&e, path))?;
         let prompt = std::str::from_utf8(&bytes).map_err(|e| crate::decode_error(&bytes, e))?;
-        s["system"] = json!(prompt.replace("\r\n", "\n").replace('\r', "\n"));
+        s["system"] = json!(crate::normalize_newlines(prompt));
     }
     Ok(s)
 }
@@ -376,10 +371,12 @@ fn config(s: &Value, params: Vec<battery::Param>) -> Result<engine::Config, Stri
     let endless = s["endless"] == true;
     let mut copies = IndexMap::new();
     let mut model_concurrency = IndexMap::new();
-    for m in team(s) {
+    let team = team(s);
+    for m in &team {
         *copies.entry(m.spec()).or_insert(0) += 1;
     }
-    for m in team(s).into_iter().chain(escalation(s)) {
+    let fallback = escalation(s);
+    for m in team.iter().chain(&fallback) {
         if let Some(limit) = providers::provider(&m.provider).and_then(|p| p.concurrency) {
             model_concurrency.insert(m.spec(), limit);
         }
@@ -408,7 +405,7 @@ fn config(s: &Value, params: Vec<battery::Param>) -> Result<engine::Config, Stri
             .filter(|s| !s.is_empty())
             .map(str::to_lowercase)
             .collect(),
-        escalate: escalation(s).map(|m| m.spec()),
+        escalate: fallback.map(|m| m.spec()),
         copies,
         model_concurrency,
         battery: params,
@@ -580,18 +577,10 @@ pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run
     let handle = thread::spawn(move || {
         let perform = || -> Result<String, engine::EngineError> {
             let rt = tokio::runtime::Runtime::new()?;
-            let mut writers = IndexMap::new();
             let provider_error =
                 |e: providers::ProviderError| engine::EngineError::new(e.name, e.message);
-            for m in members {
-                let key = providers::provider(&m.provider)
-                    .and_then(|p| p.key())
-                    .unwrap_or_default();
-                let generator =
-                    providers::ChatGenerator::for_member(&m, &key, system.as_deref(), &cfg.profile)
-                        .map_err(provider_error)?;
-                writers.insert(m.spec(), generator);
-            }
+            let writers = providers::writer_generators(members, system.as_deref(), &cfg.profile)
+                .map_err(provider_error)?;
             let judge_key = providers::provider(providers::OPENROUTER)
                 .and_then(|p| p.key())
                 .unwrap_or_default();
@@ -795,8 +784,7 @@ mod tests {
 
     #[test]
     fn concurrent_starts_preserve_the_winning_input_and_unrelated_files() {
-        let folder = env::temp_dir().join(format!("deslop-reserve-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&folder).unwrap();
+        let folder = &crate::test_support::Scratch::new("reserve").0;
         fs::write(folder.join("notes.md"), b"keep").unwrap();
         let barrier = std::sync::Barrier::new(2);
         let inputs = ["First draft.", "Second draft."];
@@ -804,21 +792,20 @@ mod tests {
             let jobs = inputs.map(|text| {
                 scope.spawn(|| {
                     barrier.wait();
-                    reserve(text, Some(&folder))
+                    reserve(text, Some(folder))
                 })
             });
             jobs.map(|job| job.join().unwrap())
         });
         let input = fs::read_to_string(folder.join("input.txt")).unwrap();
         let note = fs::read(folder.join("notes.md")).unwrap();
-        fs::remove_dir_all(&folder).unwrap();
         assert_eq!(note, b"keep");
         assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
         for (text, outcome) in inputs.into_iter().zip(outcomes) {
             match outcome {
                 Ok(path) => {
                     assert_eq!(input, text);
-                    assert_eq!(path, folder);
+                    assert_eq!(&path, folder);
                 }
                 Err(message) => assert!(message.contains("already has run files")),
             }
@@ -827,18 +814,17 @@ mod tests {
 
     #[test]
     fn reserve_keeps_existing_run_files_under_unicode_casefold() {
-        let folder = std::env::temp_dir().join(format!("deslop-reserve-{}", uuid::Uuid::new_v4()));
+        let folder = &crate::test_support::Scratch::new("reserve").0;
         fs::create_dir_all(folder.join("Requeſts")).unwrap();
         let result = reserve(
             "draft
 ",
-            Some(&folder),
+            Some(folder),
         );
-        let files: Vec<_> = fs::read_dir(&folder)
+        let files: Vec<_> = fs::read_dir(folder)
             .unwrap()
             .map(|item| item.unwrap().file_name())
             .collect();
-        fs::remove_dir_all(folder).unwrap();
         assert!(result.unwrap_err().contains("already has run files"));
         assert_eq!(files, ["Requeſts"]);
     }

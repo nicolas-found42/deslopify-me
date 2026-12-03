@@ -27,7 +27,7 @@ fn read(path: &str, offline: bool) -> Result<arguments::InputText, ReadError> {
     }
     let bytes = fs::read(arguments::path(&crate::path_string(path))).map_err(ReadError::Io)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| encoding_error(path))?;
-    let value = text.replace("\r\n", "\n").replace('\r', "\n");
+    let value = crate::normalize_newlines(text);
     Ok(arguments::InputText {
         value: if offline {
             arguments::decode(value.as_bytes())
