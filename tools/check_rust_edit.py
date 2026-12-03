@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterator
 
+from check_rust_edit_artifacts import compare_artifacts
+
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "parity-fixture-key"
 JUDGE = "typesafe/jev-1.14-20261014"
@@ -86,6 +88,7 @@ class Scenario:
     min_writes: int = 0
     unit_words: int | None = None
     destination: str | None = None
+    clipboard: bool | None = None
     delivery_error: bytes = b""
     oversized_counts: bool = False
 
@@ -93,6 +96,8 @@ class Scenario:
 SCENARIOS = (
     Scenario("clean-source", EDITED, EDITED),
     Scenario("write-output-file", EDITED, EDITED, destination="edited output.txt"),
+    Scenario("copy-via-fallback", EDITED, EDITED, clipboard=True),
+    Scenario("copy-without-helper", EDITED, EDITED, clipboard=False),
     Scenario(
         "missing-output-directory",
         EDITED,
@@ -513,6 +518,20 @@ def execute(
             argv.extend(("--unit-words", str(scenario.unit_words)))
         if scenario.destination is not None:
             argv.extend(("--output", scenario.destination))
+        search_path = os.defpath
+        if scenario.clipboard is not None:
+            argv.append("--copy")
+            helpers = work / "clipboard-tools"
+            helpers.mkdir()
+            search_path = str(helpers)
+            if scenario.clipboard:
+                for name, body in (
+                    ("pbcopy", "exit 1"),
+                    ("wl-copy", "/bin/cat >> clipboard.bin"),
+                ):
+                    helper = helpers / name
+                    helper.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                    helper.chmod(0o700)
         if scenario.oversized_counts:
             for key, value in LARGE_COUNTS.items():
                 argv.extend(("--" + key.replace("_", "-"), str(value)))
@@ -533,7 +552,7 @@ def execute(
             command = [str(rust), *argv]
         environment = {
             "HOME": str(work / "home"),
-            "PATH": os.defpath,
+            "PATH": search_path,
             "LANG": "C.UTF-8",
             "TZ": "UTC",
             "TERM": "dumb",
@@ -562,6 +581,9 @@ def execute(
         }
         if scenario.destination and (work / scenario.destination).is_file():
             artifacts[scenario.destination] = (work / scenario.destination).read_bytes()
+        clipboard = work / "clipboard.bin"
+        if clipboard.is_file():
+            artifacts["clipboard.bin"] = clipboard.read_bytes()
         return Receipt(
             process.returncode,
             process.stdout,
@@ -581,7 +603,11 @@ def probe(scenario: Scenario, receipt: Receipt) -> list[str]:
             f"exit {receipt.status}, expected {scenario.expected_exit}. "
             f"stderr tail {receipt.stderr[-350:]!r}"
         )
-    expected_stdout = b"" if scenario.destination else scenario.output.encode()
+    expected_stdout = (
+        b""
+        if scenario.destination or scenario.clipboard is not None
+        else scenario.output.encode()
+    )
     if receipt.stdout != expected_stdout:
         problems.append(f"unexpected stdout: {receipt.stdout!r}")
     if scenario.destination:
@@ -590,6 +616,16 @@ def probe(scenario: Scenario, receipt: Receipt) -> list[str]:
             problems.append("output destination differs from the expected file bytes")
     if scenario.delivery_error and not receipt.stderr.endswith(scenario.delivery_error):
         problems.append("delivery failed without the expected final exception line")
+    if scenario.clipboard is not None:
+        expected_copy, notice = (
+            (scenario.output.encode(), b"copied to the clipboard")
+            if scenario.clipboard
+            else (None, b"no clipboard tool found; result not copied")
+        )
+        if receipt.artifacts.get("clipboard.bin") != expected_copy:
+            problems.append("clipboard did not receive the expected bytes exactly once")
+        if receipt.stderr.splitlines().count(notice) != 1:
+            problems.append("missing or repeated clipboard delivery notice")
     counts = Counter(exchange.path for exchange in receipt.exchanges)
     if scenario.unlisted_writer and counts["/v1/models"] != 0:
         problems.append(
@@ -860,6 +896,11 @@ def main() -> int:
         action="store_true",
         help="gate on scenario assertions and request bodies, while still reporting all raw differences",
     )
+    parser.add_argument(
+        "--check-artifact-structure",
+        action="store_true",
+        help="gate on outcomes, request bodies, and saved-artifact structure with explicit timing and receipt-identity allowances",
+    )
     parser.add_argument("--reference-python", type=Path, default=Path(sys.executable))
     parser.add_argument("--reference-project", type=Path, default=ROOT)
     parser.add_argument(
@@ -874,6 +915,8 @@ def main() -> int:
         help="new directory for captured synthetic artifacts and requests",
     )
     args = parser.parse_args()
+    if args.reference_only and args.check_artifact_structure:
+        parser.error("artifact comparison requires both implementations")
     if not args.reference_only and args.rust_bin is None:
         parser.error("supply the deslop binary built with --features parity-fixtures")
     rust = args.rust_bin.resolve() if args.rust_bin else None
@@ -881,7 +924,7 @@ def main() -> int:
         parser.error(f"missing executable {rust}")
     if args.receipt_dir:
         args.receipt_dir.mkdir(parents=True, exist_ok=False)
-    total = exact = errors = 0
+    total = exact = comparable = errors = 0
     with tempfile.TemporaryDirectory(prefix="deslop edit parity ") as folder:
         root = Path(folder)
         if rust is not None:
@@ -944,6 +987,22 @@ def main() -> int:
                 ):
                     print("    request bodies differ")
                     errors += 1
+                if args.check_artifact_structure:
+                    structured = compare_artifacts(
+                        receipts[0].artifacts,
+                        receipts[1].artifacts,
+                        legacy_stderr=receipts[0].stderr,
+                        native_stderr=receipts[1].stderr,
+                        concurrent=scenario.unit_words is not None,
+                        delivery_error=scenario.delivery_error,
+                    )
+                    if structured:
+                        errors += len(structured)
+                        for detail in structured:
+                            print(f"    artifact structure differs: {detail}")
+                    else:
+                        comparable += 1
+                        print("  saved-artifact structure matches")
                 differences = compare(*receipts)
                 if differences:
                     counts = Counter(difference.category for difference in differences)
@@ -954,9 +1013,15 @@ def main() -> int:
                     exact += 1
                     print("  exact match")
     print(f"{total} fixture cases, {errors} scenario assertion failures.")
+    if args.check_artifact_structure:
+        print(f"{comparable}/{total} cases matched saved-artifact structure.")
     if not args.reference_only:
         print(f"{exact}/{total} cases matched all observed bytes and exit statuses.")
-    require_exact = not args.reference_only and not args.check_outcomes
+    require_exact = (
+        not args.reference_only
+        and not args.check_outcomes
+        and not args.check_artifact_structure
+    )
     return int(errors > 0 or (require_exact and exact != total))
 
 
