@@ -32,7 +32,7 @@ Prints the same explanation as JSON. See [run records](../learn/run-records.md#e
 uv run python observe.py watch bench/20261202-140000-oc
 ```
 
-Opens the live watcher: every text with bars for parameters passing and writer calls that succeeded, and for the selected text the current round's tries, any rate-limit countdown, patience left per unit and the latest log. Its [keys](keys.md#run-watcher) select, follow and scroll. See [Watch runs live](../guides/watch-runs-live.md) and [run records](../learn/run-records.md#verdicts).
+Opens the live watcher. It shows each text's status and the details for the text you choose. Use the arrow keys to choose a text. Use **f** to follow the active text, **j** and **k** to scroll its details, or **q** to close the watcher. See [watcher keys](keys.md#run-watcher), [Watch runs live](../guides/watch-runs-live.md), and [run records](../learn/run-records.md#verdicts).
 
 ### `observe.py watch PATH`
 

@@ -1,33 +1,54 @@
 # deslopify-me
 
-deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Writer models propose edits. TypeSafe Jev judges each one with typed questions. Code decides which edit replaces the text.
+deslopify-me edits text that sounds formulaic. Writers suggest edits. The judge, TypeSafe Jev, checks whether the edits keep the same meaning and measures patterns in the writing.
 
-A result passes only when all 31 parameters reach their own floors, the meaning audit passes in both directions, and the assembled document passes final validation. A high mean never counts. When no edit can pass without changing the meaning, the original is kept.
+A parameter is one question about the text. A floor is the lowest score that a parameter accepts. To pass, the result must reach all 31 floors, pass the meaning checks in both directions, and pass the checks on the full document.
 
 **Documentation: [nicolas-found42.github.io/deslopify-me](https://nicolas-found42.github.io/deslopify-me/)**
 
-![The run screen: the best text as a word diff, its 31 parameters, and the writers at work](docs/assets/tui-run.svg)
+![The run screen shows the best text, parameter scores, and what the writers are doing](docs/assets/tui-run.svg)
 
 ## Start
 
-You need Python 3.11 or later, [uv](https://docs.astral.sh/uv/), and `OPENROUTER_API_KEY` exported in `~/.zshenv`. The judge runs on OpenRouter.
+Start with a short sample that you can share. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **s** to stop after the current round.
 
-```sh
-uv sync --locked
-uv run deslop.py                                  # the app: build a writer team, paste a text, run
-uv run deslop.py draft.md -o edited.md --budget 0.10
-```
-
-- [Quick start: the app](docs/quick-start/app.md) and [Quick start: the CLI](docs/quick-start/cli.md).
+- [Quick start for the app](docs/quick-start/app.md) shows how to install it, set your OpenRouter key, and run your first text.
+- [Quick start for the command line](docs/quick-start/cli.md) shows how to edit a file with a spending target.
 - [Learn](docs/learn/why.md) teaches the concepts in order: writers and the judge, parameters and floors, units, tries, the search, acceptance.
 - [Guides](docs/guides/academic-paper.md) each do one task, such as [checking an edit offline](docs/guides/check-an-edit-offline.md) or [finding out why a run did not pass](docs/guides/why-a-run-did-not-pass.md).
 - [Reference](docs/reference/cli.md) covers every option, key, parameter, outcome, event, provider and file.
 
-The floors are provisional policy choices, not validated guarantees. [Calibration](docs/learn/calibration.md) explains how they get evidence. deslopify-me does not check whether a source is true or who wrote it. Input text goes to the configured judge and writer providers, and run folders keep it.
+Read [Calibration](docs/learn/calibration.md) to see how the project tests the floors. For claims about the content itself, check the source facts separately.
+
+## Install a command you can run anywhere
+
+From the checkout on macOS or Linux, choose a new installation directory. The installer copies the source and creates a private environment with the locked runtime dependencies.
+
+```sh
+uv run --locked python tools/install.py "$HOME/.local/share/deslopify-me"
+export PATH="$HOME/.local/share/deslopify-me/bin:$PATH"
+deslop --help
+```
+
+Add the `export PATH` line to your shell profile to keep the commands available in new terminals. The installed app works independently of the checkout and saves new runs under `runs/` in the directory where you launch it. Existing checkout commands, including `uv run deslop.py` and `watch.command`, still use the checkout's run folder.
+
+| Checkout script | Installed command |
+|---|---|
+| `deslop.py` | `deslop` |
+| `observe.py` | `deslop-observe` |
+| `bench.py` | `deslop-bench` |
+| `calibration.py` | `deslop-calibrate` |
+| `make_battery.py` | `deslop-make-battery` |
+| `corpus_floors.py` | `deslop-corpus-floors` |
 
 ## Develop
 
 ```sh
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked ty check                         # evaluation, provider, path and install code
+uv run --locked python tools/check_install.py    # verify a fresh install outside the checkout
+uv run --locked pytest -q --cov                  # branch coverage report
 uv run --locked pytest -q                        # offline tests, with fake judges and writers
 uv run python docs/build.py check                # the docs checks: examples, coverage, cross-links, links, redirects
 uv run python docs/build.py build                # the site, into _site/
@@ -36,22 +57,19 @@ uv run python docs/screenshots.py                # regenerate the TUI screenshot
 
 The docs site is built from `docs/` and deployed to GitHub Pages from `main` by `.github/workflows/pages.yml`. The docs checks run in CI with the tests. After adding or renaming a page or heading, run `uv run python docs/build.py urls --write`; a URL that leaves the site needs a line in `docs/redirects.txt`. [docs/notes/](docs/notes/README.md) keeps the design notes and history behind the current behaviour.
 
-With an approved API budget, `uv run --locked python tests/live_academic.py runs/academic-probe` runs the opt-in live probes on synthetic passages. They cost money and retain raw answers.
+With an approved API budget, `uv run --locked python tools/live/live_academic.py runs/academic-probe` runs the opt-in live probes on synthetic passages. They cost money and retain raw answers.
 
 ## Code map
 
-| file | owns |
+| Location | Responsibility |
 |---|---|
-| `deslop.py` | the command line; opens the app |
-| `app.py`, `tui.py` | the Textual app and the run dashboard |
-| `runner.py` | starting a run, remembered settings |
-| `engine.py` | the search loop, the judge requests, writers, reports and events |
-| `evaluation.py` | typed evidence and the acceptance contract |
-| `battery.py`, `slop_candidates.py`, `make_battery.py` | the parameters, their floors and the versioned battery |
-| `preservation.py`, `spec.py`, `units.py` | protected material, the meaning audit, exact checks and unit splitting |
-| `providers.py` | providers, model listings and prices |
-| `observe.py`, `watch.py` | explaining a run from its events, and the live watcher |
-| `bench.py` | the benchmark |
-| `calibration.py`, `calibration_plan.py`, `corpus_floors.py` | calibration and proxy floors |
+| [src/](src/) | CLI and tool entry points, run settings and state, search engine, providers and reporting |
+| [src/ui/](src/ui/) | Textual setup, dashboard, help and run watcher |
+| [src/policy/](src/policy/) | Versioned battery and floors, evaluation, preservation and text units |
+| [src/benchmarks/](src/benchmarks/) | Benchmark CLI, corpus and shared lab helpers |
+| [src/calibration_tools/](src/calibration_tools/) | Calibration, policy generation and corpus-derived floors |
+| [tools/](tools/) | Source installation, installation checks, live probes and exploratory experiments |
+| [tests/](tests/) | Offline tests grouped by CLI, UI, runtime, policy, calibration and docs, with shared fakes and fixtures |
+| [data/provenance/](data/provenance/) | Dataset metadata for locally downloaded corpora |
 
-The legacy corpus and lab scripts (`corpus.py`, `lab_*.py`, `labkit.py`) remain exploratory tools. The five reference projects under [reference-projects/](reference-projects/README.md) are independent clones, not dependencies.
+The five [reference projects](reference-projects/README.md) are independent research clones.

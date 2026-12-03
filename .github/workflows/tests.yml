@@ -1,4 +1,4 @@
-name: Offline regression tests
+name: Developer checks
 
 on:
   pull_request:
@@ -22,5 +22,40 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: uv sync --locked
-      - run: uv run --locked pytest -q
+      - name: Offline tests
+        if: matrix.python-version == '3.11'
+        run: uv run --locked pytest -q
+      - name: Offline tests with branch coverage
+        if: matrix.python-version == '3.12'
+        run: uv run --locked pytest -q --cov --cov-report=term:skip-covered
       - run: uv run --locked python docs/build.py check
+
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked ty check
+      - run: uv run --locked python docs/build.py build --out _site
+
+  install:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: '3.12'
+          enable-cache: true
+      - run: uv run --locked python tools/check_install.py
+      - name: Finder and Ghostty launchers
+        if: runner.os == 'macOS'
+        run: uv run --locked pytest -q tests/cli/test_macos_launcher.py

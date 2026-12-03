@@ -1,20 +1,20 @@
-"""Reproduce the numbers quoted in docs/parameters/ by calling the project's own scorers. No API calls.
+"""Reproduce the numbers quoted in docs/notes/parameters/ by calling the project's own scorers. No API calls.
 
-Run from anywhere:   python3 -I docs/parameters/verify_examples.py
+Run from anywhere:   python3 -I docs/notes/parameters/verify_examples.py
 
-It imports `spec` from the repository root (the live code), not from the snapshot copies in the code-*.md files, so a failure here means
+It imports `spec` from src/policy (the live code), not from the snapshot copies in the code-*.md files, so a failure here means
 the documentation has drifted from the code.
 """
 import sys
 from pathlib import Path
 
-ROOT = next(p for p in Path(__file__).resolve().parents if (p / "spec.py").exists())
-sys.path.insert(0, str(ROOT))
-import spec  # noqa: E402
+ROOT = next(p for p in Path(__file__).resolve().parents if (p / "src/policy/spec.py").exists())
+sys.path.insert(0, str(ROOT / "src"))
+from policy import spec  # noqa: E402
 
 if "lex_stock" not in spec.COMPUTED:
     # The numbers below belong to the historical rubric-2.0 pages; rubric 3.0 merged lex_stock, lex_phrase and negpar_rx.
-    print("verify_examples.py checks the historical rubric-2.0 example; the current rubric is in docs/parameters/README.md.")
+    print("verify_examples.py checks the historical rubric-2.0 example; the current rubric is in docs/notes/parameters/README.md.")
     raise SystemExit(0)
 
 INPUT = ("In today's fast-paced digital landscape, it's worth noting that our Q3 rollout of the new billing system, which cut invoice errors "

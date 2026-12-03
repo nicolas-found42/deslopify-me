@@ -30,7 +30,7 @@ Writes the result to this file instead of stdout. Short form `-o`. A run that en
 uv run deslop.py draft.md --out-dir runs/my-draft
 ```
 
-Where the run files go. Default: `runs/<timestamp>/`. In the app it applies to the first run only, so a second run cannot overwrite the first. See [run records](../learn/run-records.md#the-run-folder).
+Choose a folder for the run files. If it already holds run files, choose a different folder. The app uses this path for its first run. Later runs use new folders under `runs/`. The default is `runs/<timestamp>/`, with a number added when two runs start in the same second. See [run records](../learn/run-records.md#the-run-folder).
 
 ### `--copy`
 
@@ -140,7 +140,7 @@ The dollars per million input and output tokens for a writer with no known price
 uv run deslop.py draft.md --escalate openrouter:deepseek/deepseek-v4-pro
 ```
 
-A stronger writer, `provider:model`, for the one-sentence edits of a unit that has gone two rounds without a new best. It is priced like [`--writers`](#--writers) and is not in the normal rotation. In the app, **Choose…** beside **escalate to** picks it. Default: none. See [escalation](../learn/search.md#escalation).
+Sets an optional fallback writer using `provider:model`. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, open **Writer team** and use **Choose writer** under **Fallback writer**. See [how the app uses a fallback writer](../learn/search.md#escalation).
 
 ### `--temp`
 

@@ -6,7 +6,7 @@ Writers fail in ordinary ways: a key is wrong, a balance runs out, a provider ra
 
 ## Writers and providers
 
-A writer is written `provider:model`, for example `groq:openai/gpt-oss-20b`. A bare model id is an OpenRouter model. Each [provider](../reference/providers.md) reads its key from the environment. [`--writers`](../reference/cli.md#--writers) sets the team on the command line; the app's left pane sets it on screen.
+A writer is written `provider:model`, for example `groq:openai/gpt-oss-20b`. A bare model id is an OpenRouter model. Each [provider](../reference/providers.md) reads its key from the environment. Open **Writer team** in Setup to see or change the team. At the command line, use [`--writers`](../reference/cli.md#--writers).
 
 The **writer team** is the list of writers. A model listed twice is two writers, so it writes two shares of every round's tries.
 

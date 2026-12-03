@@ -19,3 +19,7 @@ data/external/
 
 # The docs site build (docs/site.py build)
 _site/
+
+.ruff_cache/
+.coverage
+.coverage.*

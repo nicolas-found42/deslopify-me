@@ -27,7 +27,7 @@ These steps decide what to try, never what to accept. Every text they build stil
 
 ## The stages of a try
 
-A try passes four stages in order. It stops at the first one it fails. The run screen draws each try as a lane: `write`, `gates`, `meaning`, `score`, with ✘ where a rejected try stopped.
+Open **Writers at work** to follow a try. First, a writer or the app prepares the proposed text. Next, the app checks the content gates. The judge checks the meaning before it scores the parameters. If a try stops, its row shows the reason. Open **Try progress** to see how many tries reached each stage across the run.
 
 ## The content gates
 

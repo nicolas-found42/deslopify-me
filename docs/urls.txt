@@ -5,9 +5,9 @@
 quick-start/app/
 quick-start/app/#install
 quick-start/app/#open-the-app
-quick-start/app/#build-the-writer-team
 quick-start/app/#paste-the-text-and-start
 quick-start/app/#take-the-result
+quick-start/app/#build-the-writer-team
 quick-start/cli/
 quick-start/cli/#install
 quick-start/cli/#edit-a-file
@@ -173,6 +173,7 @@ reference/cli/#--tolerance
 reference/cli/#--threshold
 reference/keys/
 reference/keys/#setup-screen
+reference/keys/#app-help
 reference/keys/#setup-ctrl+r
 reference/keys/#setup-ctrl+n
 reference/keys/#setup-ctrl+t
@@ -187,8 +188,12 @@ reference/keys/#picker-space
 reference/keys/#picker-ctrl+s
 reference/keys/#picker-escape
 reference/keys/#run-screen
+reference/keys/#run-sections
+reference/keys/#run-overview
+reference/keys/#run-parts
 reference/keys/#run-stop
 reference/keys/#run-stop-now
+reference/keys/#run-read
 reference/keys/#run-view
 reference/keys/#run-right
 reference/keys/#run-left

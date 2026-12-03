@@ -35,7 +35,7 @@ Asking again in a new order measures stability. It is the same judge, so the rea
 
 ## Escalation
 
-A unit that has gone two rounds without a new best can send its one-sentence edits to a stronger writer. Name it with [`--escalate`](../reference/cli.md#--escalate), or in the app with **Choose…** beside **escalate to**, under the writer team, which opens the model picker.
+After a unit goes two rounds without a better text, the app can ask a fallback writer for a one-sentence edit. In Setup, open **Writer team** and use **Choose writer** under **Fallback writer**. At the command line, use [`--escalate`](../reference/cli.md#--escalate).
 
 The stronger writer sees only the flagged sentences, so it costs little. It is not in the normal rotation, so it never writes a whole-text try. Without one, the unit keeps its team.
 

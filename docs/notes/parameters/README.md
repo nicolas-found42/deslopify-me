@@ -2,7 +2,7 @@
 
 Every candidate text is graded on **31 mandatory parameters** (rubric 3.3, battery schema 3). Each was kept because it separates AI-style prose from human prose; [parameter-selection.md](../parameter-selection.md) has the evidence and the 27 removed in 3.1. A text passes only when every parameter clears its own floor, the preservation audit passes, and the assembled document passes final verification. A mean never authorizes acceptance.
 
-The definitions live in one place, [`slop_candidates.py`](../../slop_candidates.py). `make_battery.py` turns them into [`battery_deslop.json`](../../battery_deslop.json), which `battery.py` validates and hashes. The reference page checks each question and floor against the battery (`docs/build.py check`).
+The definitions live in one place, [`slop_candidates.py`](../../../src/policy/slop_candidates.py). `make_battery.py` turns them into [`battery_deslop.json`](../../../src/policy/resources/battery_deslop.json), which `battery.py` validates and hashes. The reference page checks each question and floor against the battery (`docs/build.py check`).
 
 ## How a parameter is asked
 

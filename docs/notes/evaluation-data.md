@@ -8,6 +8,8 @@ Downloaded corpora live in `data/external/` (git-ignored, checkout-local). Nothi
 | Meaning-audit and writer tests | AI text paired with expert human edits: realistic "acceptable rewrite" cases. Meaning-breaking cases are generated from them (dropped claim, changed number, reversed stance), as in the contrast set. | Pure style edits: some expert edits also correct facts, so a pair is not automatically meaning-equivalent. |
 | Writer benchmarks | Thousands of AI outputs to de-slop, across task types. | A pass/fail answer key. |
 
+The [DAIGT v4 metadata](../../data/provenance/daigt-v4.json) records the source dataset and its constituent licenses.
+
 ## Beemo
 
 - Source: <https://huggingface.co/datasets/toloka/beemo> (paper <https://arxiv.org/abs/2411.04032>), MIT licence, not gated.

@@ -1,14 +1,18 @@
 # Keys
 
-The keys of the app and of the run watcher. The footer of each screen shows the keys that work at that moment.
+The keys of the app and run watcher. Look at the bottom of the screen for the available actions.
 
 ## Setup screen
 
-The first screen of the app: the writer team on the left, the text and options on the right. See [Quick start: the app](../quick-start/app.md).
+Use Setup to enter your text and review the writer team before you start. Read the [app quick start](../quick-start/app.md) for the first run.
+
+### `f1` {#app-help}
+
+Opens **How to use the app** in Setup or during a run. In a help topic, press Escape to return to the topic list. Press Escape again to close help, or press F1 to close it directly. See [writers and the judge](../learn/writers-and-judge.md).
 
 ### `ctrl+r` {#setup-ctrl+r}
 
-Starts the run. The run does not start while a writer has no known price, the text is empty or a field is invalid; the screen lists what to fix. See [prices](../learn/writer-team.md#prices).
+Starts the run. If you must make a change before you can start, Setup lists what to fix. Common problems are missing keys, missing writer prices, and an empty text box. See [prices](../learn/writer-team.md#prices).
 
 ### `ctrl+n` {#setup-ctrl+n}
 
@@ -16,7 +20,7 @@ Opens the model picker to add writers, from anywhere on the screen. See [the wri
 
 ### `ctrl+t` {#setup-ctrl+t}
 
-Tests the team: each writer gets one tiny request, and the table shows which work and why the others do not. See [when a writer fails](../learn/writer-team.md#when-a-writer-fails).
+Sends one short request per distinct eligible model, including the fallback writer. The team table shows which writers answered. It gives the reason for each error. See [when a writer fails](../learn/writer-team.md#when-a-writer-fails).
 
 ### `ctrl+o` {#setup-ctrl+o}
 
@@ -32,7 +36,7 @@ Opens the model picker. See [the writer team](../learn/writer-team.md#writers-an
 
 ### `p` {#team-price}
 
-Sets the selected writer's price, in dollars per million input and output tokens, or `free`, or `skip`. See [prices](../learn/writer-team.md#prices).
+Sets the selected writer's price. Enter the price of one million input tokens and one million output tokens in dollars. You can also enter `free` for a free model or `skip` to omit writer cost from the app's total. See [prices](../learn/writer-team.md#prices).
 
 ### `delete`, `backspace`, `d` {#team-remove}
 
@@ -44,7 +48,7 @@ Tests the team, like [`ctrl+t`](#setup-ctrl+t). See [when a writer fails](../lea
 
 ## Model picker
 
-Lists each provider's live models, with context size and price. Typing filters the list; clicking a column title sorts by it. A ● marks a model already on the team, which you can add again.
+Lists each provider's models. Context size shows how much text a model can use at once. Type part of a model name to find it. Click a column title to sort the list. A dot (●) marks a model already on the team. You can add it again.
 
 ### `space` {#picker-space}
 
@@ -52,7 +56,7 @@ Marks or unmarks the highlighted model. See [the writer team](../learn/writer-te
 
 ### `ctrl+s` {#picker-ctrl+s}
 
-Adds the marked models, or the highlighted one when none is marked. `enter` on a row does the same. See [the writer team](../learn/writer-team.md#writers-and-providers).
+Adds the marked models. If you have no marked models, it adds the highlighted one. Enter on a model row does the same. See [the writer team](../learn/writer-team.md#writers-and-providers).
 
 ### `escape` {#picker-escape}
 
@@ -60,61 +64,79 @@ Closes the picker without adding. The same key cancels the price and save dialog
 
 ## Run screen
 
-The dashboard of a run in progress. See [tries](../learn/tries.md) for what it shows.
+Use ↑ and ↓ to scroll one row. Use Page Up and Page Down to scroll a screen. Home and End move to the first and last rows. You can also use the mouse wheel.
 
-### `s`, `q`, `escape` {#run-stop}
+On a small screen the overview shows the start and end of the selected text, its scores, and recent problems. An ellipsis (…) marks text that continues in a detail view. Click an underlined heading or press **g** to open a section. **Writers at work** lists every [try](../learn/tries.md). **Log** shows each event with its time since the run began. When you scroll down in Log, the list holds your place. Press Home to see new events.
 
-Stops after the round in progress: its tries finish and count. A second press stops now. After the run ends, goes back to the setup screen. See [stopping by hand](../learn/limits.md#stopping-by-hand).
+### `g` {#run-sections}
+
+Opens **Sections and keys**. Use ↑ and ↓ to choose a section or an action. Press Enter to open it, or click its name. Escape closes the menu. See [the stages of a try](../learn/tries.md#the-stages-of-a-try).
+
+### `escape` {#run-overview}
+
+Closes the menu or returns from a section to the overview. You can keep reading while the run continues. See [stopping by hand](../learn/limits.md#stopping-by-hand).
+
+### `left_square_bracket`, `right_square_bracket` {#run-parts}
+
+Use **[** and **]** to move to the previous or next [unit](../learn/units.md#units), including units beyond nine. A unit is a part of the text that the app edits on its own. The text view follows the unit you choose.
+
+### `s`, `q` {#run-stop}
+
+Asks the run to stop after this round. Its tries can finish. Press the key again to stop immediately. After the run ends, either key returns to setup. See [stopping by hand](../learn/limits.md#stopping-by-hand).
 
 ### `x` {#run-stop-now}
 
-Stops now: the tries in flight are dropped, and the report is written. See [stopping by hand](../learn/limits.md#stopping-by-hand).
+Stops the run now and writes the report. Work on unfinished tries stops. See [stopping by hand](../learn/limits.md#stopping-by-hand).
+
+### `t` {#run-read}
+
+Shows the [best text](../learn/search.md#the-best-text-and-the-archive) for the selected unit while the run is in progress. Use this key to read the wording without edit marks or return from a try. After the run ends, it opens **Run result**.
 
 ### `v` {#run-view}
 
-Cycles the text panel: the changes since the input, the latest winning edit alone, or the clean text. Struck-through words were cut, green words are new. See [the best text](../learn/search.md#the-best-text-and-the-archive).
+Changes the text view. You can also press it from **Run result** to return to the comparisons. The views show changes from your input, changes from the last edit, and the best text without marks. In a comparison, underlines mark added words and a line through a word marks a cut. The writer's explanation appears above the comparison when it is available. See [the best text](../learn/search.md#the-best-text-and-the-archive).
 
 ### `right` {#run-right}
 
-Shown as `→`. Spotlights the next try of the round in the text panel: live while it writes, then as a diff against its parent. Past the last try, it returns to the best text. See [a try](../learn/tries.md#a-try).
+Shows the next try in the text panel. The panel can show the new words as they arrive. After the writer finishes, it compares the try with the text that the writer started from. After the last try, it returns to the best text. See [a try](../learn/tries.md#a-try).
 
 ### `left` {#run-left}
 
-Shown as `←`. Spotlights the previous try. See [a try](../learn/tries.md#a-try).
+Shows the previous try. See [a try](../learn/tries.md#a-try).
 
 ### `0–9` {#run-digits}
 
-A digit shows that unit in detail. `0` follows the leading unit again and leaves any spotlighted try. See [units](../learn/units.md#units).
+Press a number from 1 to 9 to view that unit. Press `0` to leave the try view and let the app choose the unit again. See [units](../learn/units.md#units).
 
 ### `c` {#run-copy}
 
-After the run: copies the result to the clipboard. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
+Copies the result to the clipboard after the run. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
 
 ### `w` {#run-save}
 
-After the run: saves the result to a file you name. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
+Saves the result to a file you name after the run. The default is `deslopified.txt` in the app's current directory. Enter a full path to save somewhere else. If the file exists, choose a new name or confirm that you want to replace it. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
 
 ### `u` {#run-reuse}
 
-After the run: goes back to the setup screen with the result as the new text, ready for another run. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
+Returns to Setup with the result in the text box. You can start another run from that text. See [what a run returns](../learn/acceptance.md#what-a-run-returns).
 
 ### `b` {#run-back}
 
-After the run: goes back to the setup screen. See [run records](../learn/run-records.md).
+Returns to Setup after the run. See [run records](../learn/run-records.md).
 
 `TEXTUAL_ANIMATIONS=none` turns off the fading and blinking. See [`TEXTUAL_ANIMATIONS`](environment.md#TEXTUAL_ANIMATIONS).
 
 ## Run watcher
 
-[`observe.py watch`](tools.md#observe.py-watch) lists every text of a run or benchmark, with bars for parameters passing and writer calls that succeeded.
+[`observe.py watch`](tools.md#observe.py-watch) lists the texts in a run or benchmark. Press **Up** or **Down** to choose one. The watcher keeps your selection while it updates the list.
 
 ### `q` {#watch-q}
 
-Quits the watcher. See [run records](../learn/run-records.md#verdicts).
+Closes the watcher. The run continues. See [run records](../learn/run-records.md#verdicts).
 
 ### `f` {#watch-f}
 
-Follows the running text. See [run records](../learn/run-records.md#verdicts).
+Follows the active text again after you chose one with the arrow keys. See [run records](../learn/run-records.md#verdicts).
 
 ### `j` {#watch-j}
 
