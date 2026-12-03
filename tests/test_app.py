@@ -189,7 +189,6 @@ def test_invalid_number_focuses_the_field_instead_of_starting(tmp_path):
     async def scenario(app, pilot, calls):
         screen = app.screen
         screen.set_text(SOURCE)
-        screen.query_one('#budget').value = ''
         screen.query_one('#k').value = '0'
         await pilot.press('ctrl+r')
         await settle(pilot)
@@ -230,25 +229,22 @@ def test_deslop_opens_the_app_in_ghostty_unless_already_there_or_told_not_to(tmp
     assert not opened
 
 
-def test_stop_keys_and_the_limit_fields(tmp_path):
+def test_an_app_run_has_no_limits_and_ends_only_when_you_stop_it(tmp_path):
     async def scenario(app, pilot, calls):
         screen = app.screen
-        screen.query_one('#minutes').value = '2.5'
-        screen.query_one('#target').value = '0.85'
-        screen.query_one('#max_iters').value = '9'
-        screen.query_one('#budget').value = ''
-        collected = screen.collect()
-        assert (collected.time_limit, collected.target_grade, collected.max_iters, collected.budget) == (150.0, 0.85, 9, 0.0)
+        assert not screen.query('#budget') and not screen.query('#max_iters') and not screen.query('#minutes') and not screen.query('#patience')
         screen.query_one('#target').value = '3'
         assert screen.collect() is None  # out of range: refused, field focused
         screen.query_one('#target').value = ''
         screen.set_text(SOURCE)
         await pilot.press('ctrl+r')
         await settle(pilot, 1.5)
-        assert (calls[0][1].time_limit, calls[0][1].target_grade) == (150.0, None)
+        settings = calls[0][1]
+        cfg = settings.config()
+        assert settings.endless and cfg.endless
+        assert (cfg.budget, cfg.max_iters, cfg.time_limit) == (None, None, None)
 
-    drive(scenario, tmp_path)
-
+    drive(scenario, tmp_path, Settings(team=[Member('openrouter', 'deepseek/deepseek-v4-flash')], budget=0.5, max_iters=3, time_limit=60))
 
 def test_second_stop_press_stops_now(tmp_path):
     async def scenario(app, pilot, calls):
@@ -340,3 +336,68 @@ def test_setup_screen_scrolls_to_start_in_a_short_window(tmp_path):
             assert screen.get_widget_at(*start.region.center)[0] is start
 
     asyncio.run(go())
+
+
+async def pick_escalation(app, pilot, provider_row, model_row):
+    await pilot.click('#escalate-pick')
+    await settle(pilot)
+    picker = app.screen
+    assert isinstance(picker, ModelPicker) and picker.single
+    picker.query_one('#provider-list').highlighted = provider_row
+    await settle(pilot)
+    table = picker.query_one('#models')
+    picker.set_focus(table)
+    table.move_cursor(row=model_row)
+    await pilot.press('space')  # marking does nothing in a single choice
+    assert not picker.marked
+    await pilot.press('enter')
+    await settle(pilot)
+
+
+def test_the_escalation_writer_is_chosen_with_the_picker_and_reaches_the_run(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        assert 'off' in str(screen.query_one('#escalate-name').render())
+        await pick_escalation(app, pilot, 1, 1)  # groq, openai/gpt-oss-20b: Groq lists its price
+        assert app.screen is screen and screen.escalate.spec == 'groq:openai/gpt-oss-20b'
+        assert 'groq:openai/gpt-oss-20b' in str(screen.query_one('#escalate-name').render())
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot, 1.0)
+        assert len(calls) == 1
+
+    _, calls = drive(scenario, tmp_path)
+    assert calls[0][1].escalate.spec == 'groq:openai/gpt-oss-20b'
+    assert calls[0][1].config().escalate == 'groq:openai/gpt-oss-20b'
+    assert runner.load_settings().escalate.spec == 'groq:openai/gpt-oss-20b'
+
+
+def test_an_unpriced_escalation_writer_is_asked_for_its_price_and_can_be_cleared(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        await pick_escalation(app, pilot, 1, 0)  # groq, allam-2-7b: no price listed anywhere
+        assert isinstance(app.screen, PromptDialog)
+        app.screen.query_one('Input').value = '0.2, 0.4'
+        await pilot.press('enter')
+        await settle(pilot)
+        assert (screen.escalate.spec, screen.escalate.price_in, screen.escalate.price_out) == ('groq:allam-2-7b', 0.2, 0.4)
+        assert '0.2,0.4' in str(screen.query_one('#escalate-name').render())
+        await pilot.click('#escalate-clear')
+        await settle(pilot)
+        assert screen.escalate is None and screen.collect().escalate is None
+
+    drive(scenario, tmp_path)
+
+
+def test_an_unpriced_escalation_writer_is_reported_before_the_run(tmp_path):
+    async def scenario(app, pilot, calls):
+        screen = app.screen
+        await pick_escalation(app, pilot, 1, 0)
+        await pilot.press('escape')  # leave the price unset
+        await settle(pilot)
+        screen.set_text(SOURCE)
+        await pilot.press('ctrl+r')
+        await settle(pilot)
+        assert not calls and 'Escalation writer' in str(screen.query_one('#problems').render())
+
+    drive(scenario, tmp_path)

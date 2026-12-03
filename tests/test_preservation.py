@@ -114,7 +114,7 @@ def test_sentence_review_keeps_decimal_abbreviation_and_citation_context():
     source = 'Dr. Smith reported $33.989 billion (Smith et al., 2026). The trial may work.'
     assert preservation.assertions(source) == ['Dr. Smith reported $33.989 billion (Smith et al., 2026).', 'The trial may work.']
     _, questions = preservation.audit_request(source, source)
-    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'closing_1', 'document_relationships', 'document_scope'} == set(questions)
+    assert {'preserved_0', 'preserved_1', 'supported_0', 'supported_1', 'citation_0', 'attribution_0', 'quantity_0', 'modality_1', 'content_free_1', 'deletable_1', 'document_relationships', 'document_scope'} == set(questions)
 
 
 def test_outer_whitespace_and_paragraph_count_preserved():
@@ -344,14 +344,26 @@ def test_condition_modality_and_attribution_questions_share_the_filler_definitio
     assert state['original_passage_filler'][0]
 
 
-def test_a_closing_passage_judged_generic_aspiration_may_be_dropped_and_only_then():
-    source = 'Revenue grew 18%. Together, we can shape a brighter tomorrow.'
+def test_a_passage_both_waiver_judgments_call_empty_may_be_dropped_and_only_then():
+    source = 'In today\'s world, collaboration has never mattered more. Revenue grew 18%. Together, we can shape a brighter tomorrow.'
     _, questions = preservation.audit_request(source, 'Revenue grew 18%.')
-    assert 'closing_1' in questions and 'closing_0' not in questions
+    assert {'content_free_0', 'deletable_0', 'content_free_2', 'deletable_2'} <= set(questions)
+    assert 'content_free_1' not in questions  # a passage with a number always carries something
     answers = {k: .95 for k in questions}
-    answers.update(preserved_1=.2, closing_1=.9)
-    assert preservation.Audit(answers, tuple(questions)).accepted  # generic aspiration: its checks are waived
-    answers.update(closing_1=.4)
-    assert not preservation.Audit(answers, tuple(questions)).accepted  # not clearly generic: the passage must stay
-    answers.update(preserved_1=.95, preserved_0=.2, closing_1=.9)
-    assert not preservation.Audit(answers, tuple(questions)).accepted  # only the closing passage is waived
+    answers.update(preserved_0=.2, preserved_2=.2)
+    audit = preservation.Audit(answers, tuple(questions))
+    assert audit.accepted and audit.waived == [0, 2]  # anywhere in the text, not only the closing line
+    answers.update(deletable_2=.19)  # content-free wording around a claim a reader would lose: both judgments must agree
+    assert not preservation.Audit(answers, tuple(questions)).accepted
+    answers.update(deletable_2=.95, content_free_2=.6)
+    assert not preservation.Audit(answers, tuple(questions)).accepted
+    answers.update(content_free_2=.95, preserved_1=.2)
+    assert not preservation.Audit(answers, tuple(questions)).accepted  # the claim itself is never waived
+
+
+def test_waiver_judgments_see_the_source_alone():
+    source = 'In today\'s world, collaboration has never mattered more. Revenue grew 18%.'
+    requests = preservation.audit_requests(source, 'Revenue grew 18%.')
+    (state, questions), = [(st, q) for st, q in requests if any(k.startswith('content_free_') for k in q)]
+    assert set(questions) == {'content_free_0', 'deletable_0'} and 'rewrite' not in state and 'rewritten_passages' not in state
+

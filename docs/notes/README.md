@@ -6,6 +6,7 @@ These notes record why deslopify-me works the way it does: the measurements, the
 |---|---|
 | [acceptance-policy.md](acceptance-policy.md) | the mandatory acceptance contract and why a mean cannot approve a result |
 | [academic-safety.md](academic-safety.md) | meaning preservation in both profiles, and its limits |
+| [incomplete-runs.md](incomplete-runs.md) | why runs end INCOMPLETE, with measured causes and a ranked plan of fixes |
 | [parameter-selection.md](parameter-selection.md) | how the 31 parameters were chosen, the floors, and each diagnosis round |
 | [parameters/README.md](parameters/README.md) | how each parameter is asked, with the evidence for each design choice |
 | [calibration.md](calibration.md) | the calibration data contract and what its report measures |

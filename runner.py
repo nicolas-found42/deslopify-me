@@ -53,15 +53,21 @@ class Settings:
     allow: str = ""
     system: str | None = None
     battery: Path = battery.BATTERY_FILE
+    escalate: providers.Member | None = None  # a stronger writer for the one-sentence edits of a stalled unit
+    endless: bool = False  # the app's runs: only a stop request ends them (no patience, budget, round or time limit)
 
     def config(self) -> engine.Config:
         low, high = (float(x) for x in self.temp.split(","))
         specs = {m.spec: engine.writer_spec(m) for m in self.team}
-        return engine.Config(profile=self.profile, audience=self.audience, k=self.k, threshold=self.threshold, budget=self.budget or None, max_iters=self.max_iters or None,
-                             time_limit=self.time_limit or None, target_grade=self.target_grade, patience=self.patience,
+        escalate = engine.writer_spec(self.escalate) if self.escalate else None
+        limited = not self.endless
+        return engine.Config(profile=self.profile, audience=self.audience, k=self.k, threshold=self.threshold,
+                             budget=(self.budget or None) if limited else None, max_iters=(self.max_iters or None) if limited else None,
+                             time_limit=(self.time_limit or None) if limited else None, endless=self.endless, target_grade=self.target_grade, patience=self.patience,
                              polish=self.polish, tolerance=self.tolerance, writers=list(specs), temp_range=(low, high), jev_model=self.judge, unit_words=self.unit_words,
                              allow=frozenset(w.strip().lower() for w in self.allow.split(",") if w.strip()),
-                             model_concurrency={m: s.concurrency for m, s in specs.items() if s.concurrency},
+                             model_concurrency={m: s.concurrency for m, s in {**specs, **({self.escalate.spec: escalate} if escalate else {})}.items() if s.concurrency},
+                             escalate=self.escalate.spec if self.escalate else None,
                              copies=dict(Counter(m.spec for m in self.team)))
 
     def problems(self) -> list[str]:
@@ -74,6 +80,11 @@ class Settings:
                 out.append(m.problem() or "")
             elif providers.PROVIDERS[m.provider].key() is None:
                 out.append(f"{m.spec}: {providers.PROVIDERS[m.provider].env_hint} is not set.")
+        if self.escalate is not None:
+            if self.escalate.problem():
+                out.append(f"Escalation writer: {self.escalate.problem()}")
+            elif providers.PROVIDERS[self.escalate.provider].key() is None:
+                out.append(f"{self.escalate.spec}: {providers.PROVIDERS[self.escalate.provider].env_hint} is not set.")
         if JUDGE_KEY.key() is None:
             out.append(f"The Jev judge needs {JUDGE_KEY.env_hint}, which is not set.")
         try:
@@ -106,7 +117,9 @@ class Settings:
     def to_dict(self) -> dict:
         return {"settings_version": 2, "team": [{"provider": m.provider, "model": m.model, "price_in": m.price_in, "price_out": m.price_out, "unmetered": m.unmetered} for m in self.team],
                 "profile": self.profile, "audience": self.audience, "judge": self.judge, "budget": self.budget, "k": self.k, "patience": self.patience, "tolerance": self.tolerance,
-                "polish": self.polish, "max_iters": self.max_iters, "time_limit": self.time_limit, "target_grade": self.target_grade, "threshold": self.threshold, "unit_words": self.unit_words, "temp": self.temp, "allow": self.allow}
+                "polish": self.polish, "max_iters": self.max_iters, "time_limit": self.time_limit, "target_grade": self.target_grade, "threshold": self.threshold, "unit_words": self.unit_words, "temp": self.temp, "allow": self.allow,
+                "escalate": ({"provider": self.escalate.provider, "model": self.escalate.model, "price_in": self.escalate.price_in,
+                              "price_out": self.escalate.price_out, "unmetered": self.escalate.unmetered} if self.escalate else None)}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":
@@ -119,6 +132,10 @@ class Settings:
                 team.append(providers.Member(row["provider"], row["model"], num(row.get("price_in")), num(row.get("price_out")), bool(row.get("unmetered"))))
         if team:
             s.team = team
+        row = d.get("escalate")
+        if isinstance(row, dict) and row.get("provider") in providers.PROVIDERS and isinstance(row.get("model"), str) and row["model"]:
+            num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None  # noqa: E731
+            s.escalate = providers.Member(row["provider"], row["model"], num(row.get("price_in")), num(row.get("price_out")), bool(row.get("unmetered")))
         for name in ("profile", "audience", "judge", "temp", "allow"):
             if isinstance(d.get(name), str):
                 setattr(s, name, d[name])
@@ -202,7 +219,7 @@ def start(text: str, settings: Settings, out_dir: Path | None = None) -> Run:
     out_dir = out_dir or HERE / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "input.txt").write_text(text)
-    members = {m.spec: m for m in settings.team}
+    members = {m.spec: m for m in [*settings.team, *([settings.escalate] if settings.escalate else [])]}
     st = RunState(cfg={"profile": cfg.profile, "audience": cfg.audience, "writers": cfg.writers, "copies": cfg.copies, "jev_model": cfg.jev_model, "k": cfg.k, "budget": cfg.budget, "patience": cfg.patience,
                        "threshold": cfg.threshold, "polish": cfg.polish, "max_iters": cfg.max_iters, "time_limit": cfg.time_limit,
                        "target_grade": cfg.target_grade, "tolerance": 0}, out_dir=out_dir, source_text=text)

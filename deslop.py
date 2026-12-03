@@ -65,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--allow", default="", help="comma-separated terms allowed in context; shared by localization, judging and writer feedback (for example 'robust,landscape')")
     ap.add_argument("--writers", default=DEFAULT_WRITERS, help="comma-separated writer models, each `provider:model` (providers: " + ", ".join(providers.PROVIDERS) + "); a bare id is an OpenRouter model")
     ap.add_argument("--price", action="append", default=[], metavar="SPEC=IN,OUT", help="$ per million tokens for a writer whose price is unknown (SPEC=0.10,0.50), SPEC=free, or SPEC=skip to leave its spend out of the budget; repeatable")
+    ap.add_argument("--escalate", default="", metavar="SPEC", help="a stronger writer, `provider:model`, for the one-sentence edits of a unit that has stalled for two rounds; priced like --writers (default: none)")
     ap.add_argument("--system-file", type=Path, help="a writer system prompt to use instead of engine.SYSTEM_PROMPT (compare prompts with bench.py --system-file)")
     ap.add_argument("--jev-model", default=runner.DEFAULT_JUDGE)
     ap.add_argument("--battery", type=Path, default=battery.BATTERY_FILE, help="battery json (default battery_deslop.json)")
@@ -118,6 +119,8 @@ def settings_from_args(args: argparse.Namespace, base: Settings, defaults: argpa
     given = lambda name: getattr(args, name) != getattr(defaults, name)  # noqa: E731
     if given("writers") or args.price:
         s.team = providers.resolve_members([w.strip() for w in args.writers.split(",") if w.strip()], parse_prices(args.price))
+    if args.escalate.strip():
+        s.escalate = providers.resolve_members([args.escalate.strip()], parse_prices(args.price))[0]
     for name, attr in (("profile", "profile"), ("audience", "audience"), ("budget", "budget"), ("k", "k"), ("patience", "patience"), ("tolerance", "tolerance"), ("polish", "polish"), ("max_iters", "max_iters"),
                        ("threshold", "threshold"), ("unit_words", "unit_words"), ("temp", "temp"), ("allow", "allow"), ("jev_model", "judge"), ("battery", "battery"), ("target_grade", "target_grade")):
         if given(name):
