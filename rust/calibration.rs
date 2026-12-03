@@ -584,7 +584,7 @@ pub fn run(args: &[String]) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("{error}");
+            crate::arguments::print_stderr(format_args!("{error}"));
             1
         }
     }

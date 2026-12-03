@@ -318,8 +318,7 @@ struct Stats {
 }
 
 fn report_progress(message: impl AsRef<str>) {
-    println!("{}", message.as_ref());
-    let _ = io::stdout().flush();
+    crate::arguments::print_flushed_line(format_args!("{}", message.as_ref()));
 }
 
 fn run_score(args: &Value, data: &Path) -> Result<()> {
@@ -480,7 +479,7 @@ pub fn run(args: &[String]) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("{error}");
+            crate::arguments::print_stderr(format_args!("{error}"));
             1
         }
     }

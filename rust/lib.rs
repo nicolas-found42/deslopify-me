@@ -139,7 +139,7 @@ pub fn main_for(name: &str) -> i32 {
     if name != "observe"
         && let Err(error) = battery::active_policy()
     {
-        eprintln!("Invalid acceptance policy: {error}");
+        crate::arguments::print_stderr(format_args!("Invalid acceptance policy: {error}"));
         return 1;
     }
     let args: Vec<String> = std::env::args_os()

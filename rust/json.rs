@@ -148,9 +148,7 @@ fn quoted(output: &mut String, value: &str, ascii: bool, escaped: bool) {
         for ch in characters(value) {
             match ch {
                 Character::Text(ch) => quote_character(output, ch, ascii),
-                Character::Surrogate(byte) => {
-                    write!(output, "\\u{:04x}", 0xdc00 + byte as u32).unwrap()
-                }
+                Character::Surrogate(unit) => write!(output, "\\u{unit:04x}").unwrap(),
             }
         }
     } else {

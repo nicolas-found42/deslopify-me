@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -597,7 +597,7 @@ pub fn render_built(single: bool, summaries: &Map<String, Value>, width: usize) 
 }
 
 pub(super) fn print(single: bool, summaries: &Map<String, Value>) -> io::Result<()> {
-    let mut out = io::stdout();
+    let out = io::stdout();
     let terminal = match std::env::var("TTY_COMPATIBLE").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
@@ -630,5 +630,5 @@ pub(super) fn print(single: bool, summaries: &Map<String, Value>) -> io::Result<
         terminal && !dumb,
         no_color,
     );
-    out.write_all(&crate::arguments::encode(&formatted))
+    crate::arguments::write_report_stdout(&formatted)
 }

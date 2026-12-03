@@ -511,7 +511,106 @@ def checks(reference_project: Path) -> Iterable[Case]:
 Launcher = Callable[[Case], list[str | Path]]
 
 
-def run(launch: Launcher, case: Case, work: Path) -> Receipt:
+def checkout_stdio_checks(cases: list[Case], commands: Iterable[str]) -> Iterable[Case]:
+    for command in commands:
+        for codec in ("utf-8-sig", "utf-16", "utf-32be", "utf-7", "ascii"):
+            env = {"PYTHONIOENCODING": codec}
+            yield Case(command, f"checkout {codec} help", ("--help",), environment=env)
+            yield Case(
+                command,
+                f"checkout {codec} argument error",
+                ("--défaut",),
+                2,
+                environment=env,
+            )
+    if "deslop" in commands:
+        text = "参加者は24人です。\n"
+        options = ("--check-against", "original.txt", "-")
+        for codec in ("iso2022_jp", "utf-8-sig", "utf-16", "utf-32be"):
+            yield Case(
+                "deslop",
+                f"checkout {codec} stdin",
+                options,
+                files={"original.txt": text.encode()},
+                stdin=text.encode(codec),
+                environment={"PYTHONIOENCODING": codec},
+            )
+        for codec, payload, decoded in (
+            ("cp1252", b"The fee was \x8010.\n", "The fee was €10.\n"),
+            ("utf-8:replace", b"A\xff B\n", "A� B\n"),
+            ("utf-8:ignore", b"A\xff B\n", "A B\n"),
+            ("utf-8:backslashreplace", b"A\xff B\n", "A\\xff B\n"),
+            ("ascii:replace", b"A\xc3\xa9 B\n", "A�� B\n"),
+            ("ascii:surrogateescape", b"A\xc3\xa9 B\n", "Aé B\n"),
+        ):
+            yield Case(
+                "deslop",
+                f"checkout {codec} stdin",
+                options,
+                None,
+                files={"original.txt": decoded.encode()},
+                stdin=payload,
+                environment={"PYTHONIOENCODING": codec},
+            )
+        yield Case(
+            "deslop",
+            "checkout strict ASCII rejects valid UTF-8 stdin",
+            options,
+            2,
+            files={"original.txt": "Aé B\n".encode()},
+            stdin="Aé B\n".encode(),
+            environment={"PYTHONIOENCODING": "ascii"},
+        )
+        yield Case(
+            "deslop",
+            "checkout ISO-2022-JP stderr switches charsets for escaped characters",
+            ("--日本😋語",),
+            2,
+            environment={"PYTHONIOENCODING": "iso2022_jp"},
+        )
+        utf7_text = "参加者😋! café+ ~\\ 24人です。\n"
+        yield Case(
+            "deslop",
+            "checkout UTF-7 stdin with punctuation and a supplementary character",
+            options,
+            files={"original.txt": utf7_text.encode()},
+            stdin=utf7_text.encode("utf-7"),
+            environment={"PYTHONIOENCODING": "utf-7"},
+        )
+        yield Case(
+            "deslop",
+            "checkout UTF-7 stderr preserves a POSIX argument byte",
+            (os.fsdecode(b"--invalid-\xff"),),
+            2,
+            environment={"PYTHONIOENCODING": "utf-7"},
+        )
+        protected = "The marker is `\uffff\ue100\ue500\uffff\ue0ff`.\n"
+        for name, candidate, status in (
+            ("literal private-use tags", protected, 0),
+            ("distinct surrogate units", "The marker is `\ud800x\udc00\udcff`.\n", 1),
+        ):
+            yield Case(
+                "deslop",
+                f"checkout UTF-7 offline comparison with {name}",
+                options,
+                status,
+                files={"original.txt": protected.encode()},
+                stdin=candidate.encode("utf-7"),
+                environment={"PYTHONIOENCODING": "utf-7"},
+            )
+    if "deslop-corpus-floors" in commands:
+        floors = next(case for case in cases if case.name == "derive floors")
+        yield replace(
+            floors,
+            name="checkout utf-8-sig across incremental stdout",
+            args=(*floors.args, "--out", "proxy_floors.json"),
+            environment={"PYTHONIOENCODING": "utf-8-sig"},
+        )
+
+
+def run(
+    launch: Launcher, case: Case, work: Path, *, checkout: Path | None = None
+) -> Receipt:
     work.mkdir()
     for name, data in case.files.items():
         path = work / name
@@ -542,8 +641,14 @@ def run(launch: Launcher, case: Case, work: Path) -> Receipt:
                 reader, writer = os.pipe()
                 os.close(reader)
                 output = streams.enter_context(os.fdopen(writer, "wb"))
+            args = [*launch(case), *case.args]
+            executable = None
+            if checkout:
+                executable = args[0]
+                args[0] = checkout / COMMANDS[case.command]
             process = subprocess.run(
-                [*launch(case), *case.args],
+                args,
+                executable=executable,
                 cwd=work,
                 env=env,
                 stdout=output,
@@ -615,7 +720,12 @@ def differences(reference: Receipt, candidate: Receipt) -> Iterable[str]:
 
 
 def compare(
-    cases: list[Case], reference: Launcher, candidate: Launcher, work: Path
+    cases: list[Case],
+    reference: Launcher,
+    candidate: Launcher,
+    work: Path,
+    *,
+    checkout: Path | None = None,
 ) -> int:
     failures = 0
     for case in cases:
@@ -626,7 +736,7 @@ def compare(
                 raise ValueError(
                     f"reference exited {expected.status}, expected {case.status}: {expected.stderr!r}"
                 )
-            actual = run(candidate, case, work)
+            actual = run(candidate, case, work, checkout=checkout)
             mismatches = list(differences(expected, actual))
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             mismatches = [str(error)]
@@ -640,7 +750,11 @@ def compare(
 
 
 def compare_unencodable_input(
-    reference: Launcher, candidate: Launcher, work: Path
+    reference: Launcher,
+    candidate: Launcher,
+    work: Path,
+    *,
+    checkout: Path | None = None,
 ) -> int:
     options = ("-", "--out-dir", "run")
     existing = {"run/report.md": b"Existing run.\n"}
@@ -686,6 +800,38 @@ def compare_unencodable_input(
             b"The folder run already has run files. Use --out-dir with a different folder to keep the earlier run.\n",
         ),
     )
+    if checkout is not None:
+        invocations = tuple(
+            (
+                Case(
+                    "deslop",
+                    name,
+                    options,
+                    1,
+                    stdin=source,
+                    environment={"PYTHONIOENCODING": "utf-7"},
+                ),
+                empty_input,
+                line.encode("utf-7"),
+            )
+            for name, source, line in (
+                (
+                    "UTF-7 high surrogate",
+                    b"+2AA-",
+                    "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed\n",
+                ),
+                (
+                    "UTF-7 low surrogate after literal private-use tags",
+                    "X\uffff\ue100\udc01".encode("utf-7"),
+                    "UnicodeEncodeError: 'utf-8' codec can't encode character '\\udc01' in position 3: surrogates not allowed\n",
+                ),
+                (
+                    "UTF-7 consecutive isolated code units",
+                    "😀".encode("utf-7") + b"+2AA-+3AA-",
+                    "UnicodeEncodeError: 'utf-8' codec can't encode characters in position 1-2: surrogates not allowed\n",
+                ),
+            )
+        )
     failures = 0
     with serve(Scenario("unencodable-stdin", "", "")) as (base, fixture):
         environment = {
@@ -697,10 +843,10 @@ def compare_unencodable_input(
         }
         for case, files, line in invocations:
             fixture.reset()
-            case = replace(case, environment=environment)
+            case = replace(case, environment={**environment, **case.environment})
             try:
                 expected = run(reference, case, work)
-                actual = run(candidate, case, work)
+                actual = run(candidate, case, work, checkout=checkout)
                 if case.status == 1:
                     if not expected.stderr.startswith(
                         b"Traceback (most recent call last):\n"
@@ -711,7 +857,9 @@ def compare_unencodable_input(
                     expected = replace(
                         expected, stderr=expected.stderr.splitlines(keepends=True)[-1]
                     )
-                if expected != Receipt(case.status, b"", line, files, {}):
+                if case.status is None or expected != Receipt(
+                    case.status, b"", line, files, {}
+                ):
                     raise ValueError(f"unexpected Python receipt: {expected!r}")
                 mismatches = list(differences(expected, actual))
                 if fixture.exchanges or fixture.errors:
@@ -810,8 +958,34 @@ def main() -> int:
             if (status := closed_pipe_status.get((case.command, case.name))) is not None
         ]
         result = compare(cases, reference, candidate, root / "work")
+
+        def checkout_reference(case: Case) -> list[str | Path]:
+            return [
+                args.reference_python.absolute(),
+                "-sB",
+                source / COMMANDS[case.command],
+            ]
+
         if "deslop" in commands:
             result |= compare_unencodable_input(reference, candidate, root / "work")
+        (source.parent / "pyproject.toml").touch()
+        candidate_checkout = root / "candidate"
+        candidate_checkout.mkdir()
+        (candidate_checkout / "src").symlink_to(ROOT / "src", target_is_directory=True)
+        result |= compare(
+            list(checkout_stdio_checks(cases, commands)),
+            checkout_reference,
+            candidate,
+            root / "work",
+            checkout=candidate_checkout,
+        )
+        if "deslop" in commands:
+            result |= compare_unencodable_input(
+                checkout_reference,
+                candidate,
+                root / "work",
+                checkout=candidate_checkout,
+            )
         return result
 
 

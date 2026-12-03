@@ -1,9 +1,11 @@
 use super::InputText;
-use crate::arguments;
+use crate::arguments::{self, Character};
 use std::env;
 use std::ffi::{CStr, CString};
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
+use std::io;
+
+mod utf7;
 
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 const WINDOWS_1252: [Option<char>; 32] = [
@@ -93,6 +95,7 @@ impl Endian {
 }
 
 enum Codec {
+    Utf7,
     Utf8 { signature: bool },
     Utf16(Option<Endian>),
     Utf32(Option<Endian>),
@@ -142,10 +145,13 @@ impl Stdio {
         let mut output = Decoder {
             value: String::with_capacity(bytes.len()),
             mode: self.errors,
-            escape_literals: offline || self.errors == Errors::Surrogateescape,
-            surrogateescaped: false,
+            escape_literals: offline
+                || self.errors == Errors::Surrogateescape
+                || matches!(self.codec, Codec::Utf7),
+            has_surrogates: false,
         };
         match &self.codec {
+            Codec::Utf7 => utf7::decode(bytes, &mut output)?,
             Codec::Utf8 { signature } => {
                 let bytes = if *signature {
                     if UTF8_BOM.starts_with(bytes) {
@@ -181,7 +187,7 @@ impl Stdio {
         }
         if !offline
             && output.escape_literals
-            && !output.surrogateescaped
+            && !output.has_surrogates
             && output.value.contains('\u{ffff}')
         {
             output.value = String::from_utf8(arguments::encode(&output.value).into_owned())
@@ -189,57 +195,88 @@ impl Stdio {
         }
         Ok(InputText {
             value: output.value,
-            surrogateescaped: output.surrogateescaped,
+            has_surrogates: output.has_surrogates,
         })
     }
 
-    pub(super) fn finish_stdout(&self, text: &str, status: i32) -> i32 {
-        if matches!(self.codec, Codec::Utf8 { signature: false }) {
-            return arguments::finish_stdout(text.as_bytes(), status);
+    pub(super) fn stdout_bytes(
+        &self,
+        text: &str,
+        first: bool,
+        argument_text: bool,
+    ) -> Option<Vec<u8>> {
+        if !argument_text || !text.contains('\u{ffff}') {
+            return self.encode(text, libc::STDOUT_FILENO, self.errors, first);
         }
-        let Some(bytes) = self.encode(text, libc::STDOUT_FILENO, self.errors) else {
-            self.stderr_line("Cannot write standard output with the configured encoding.");
-            return 1;
-        };
-        arguments::finish_stdout(&bytes, status)
-    }
-
-    pub(super) fn write_stdout(&self, text: &str) -> io::Result<()> {
-        let mut stdout = io::stdout().lock();
-        if matches!(self.codec, Codec::Utf8 { signature: false }) {
-            return stdout.write_all(text.as_bytes());
+        if matches!(self.codec, Codec::Utf7) {
+            return Some(utf7::encode_characters(arguments::characters(text)));
         }
-        let bytes = self
-            .encode(text, libc::STDOUT_FILENO, self.errors)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Cannot write standard output with the configured encoding.",
-                )
-            })?;
-        stdout.write_all(&bytes)
+        let mut first = first;
+        let mut output = Vec::new();
+        let mut valid = String::new();
+        for ch in arguments::characters(text) {
+            match ch {
+                Character::Text(ch) => valid.push(ch),
+                Character::Surrogate(unit) => match self.errors {
+                    Errors::Strict => return None,
+                    Errors::Ignore => {}
+                    Errors::Replace => valid.push('?'),
+                    Errors::Backslash => write!(valid, r"\u{unit:04x}").unwrap(),
+                    Errors::Surrogateescape => {
+                        if matches!(self.codec, Codec::Utf16(_) | Codec::Utf32(_)) {
+                            return None;
+                        }
+                        let byte = arguments::surrogate_byte(unit)?;
+                        output.extend(self.encode(
+                            &valid,
+                            libc::STDOUT_FILENO,
+                            self.errors,
+                            first,
+                        )?);
+                        output.push(byte);
+                        valid.clear();
+                        first = false;
+                    }
+                },
+            }
+        }
+        output.extend(self.encode(&valid, libc::STDOUT_FILENO, self.errors, first)?);
+        Some(output)
     }
 
-    pub(super) fn stderr_line(&self, text: &str) {
-        let line = format!("{}\n", arguments::backslash_replace(text));
-        let bytes = self
-            .encode(&line, libc::STDERR_FILENO, Errors::Backslash)
-            .unwrap_or_else(|| line.into_bytes());
-        let _ = io::stderr().lock().write_all(&bytes);
+    pub(super) fn stderr_bytes(
+        &self,
+        text: &str,
+        first: bool,
+        argument_text: bool,
+    ) -> Option<Vec<u8>> {
+        if argument_text {
+            if matches!(self.codec, Codec::Utf7) {
+                return Some(utf7::encode_characters(arguments::characters(text)));
+            }
+            let text = arguments::backslash_replace(text);
+            return self.encode(&text, libc::STDERR_FILENO, Errors::Backslash, first);
+        }
+        self.encode(text, libc::STDERR_FILENO, Errors::Backslash, first)
     }
 
-    fn encode(&self, text: &str, fd: libc::c_int, errors: Errors) -> Option<Vec<u8>> {
+    pub(super) fn plain_utf8(&self) -> bool {
+        matches!(self.codec, Codec::Utf8 { signature: false })
+    }
+
+    fn encode(&self, text: &str, fd: libc::c_int, errors: Errors, first: bool) -> Option<Vec<u8>> {
         let mut bytes = Vec::with_capacity(text.len());
         match &self.codec {
+            Codec::Utf7 => return Some(utf7::encode(text)),
             Codec::Utf8 { signature } => {
-                if *signature && stream_offset(fd).is_none_or(|position| position == 0) {
+                if *signature && first && stream_offset(fd).is_none_or(|position| position == 0) {
                     bytes.extend_from_slice(UTF8_BOM);
                 }
                 bytes.extend_from_slice(text.as_bytes());
             }
             Codec::Utf16(endian) => {
                 let actual = endian.unwrap_or(Endian::NATIVE);
-                if endian.is_none() && stream_offset(fd) == Some(0) {
+                if endian.is_none() && first && stream_offset(fd) == Some(0) {
                     bytes.extend_from_slice(&actual.write_u16(0xfeff));
                 }
                 for unit in text.encode_utf16() {
@@ -248,7 +285,7 @@ impl Stdio {
             }
             Codec::Utf32(endian) => {
                 let actual = endian.unwrap_or(Endian::NATIVE);
-                if endian.is_none() && stream_offset(fd) == Some(0) {
+                if endian.is_none() && first && stream_offset(fd) == Some(0) {
                     bytes.extend_from_slice(&actual.write_u32(0xfeff));
                 }
                 for ch in text.chars() {
@@ -276,7 +313,17 @@ impl Stdio {
                         None | Some(libc::E2BIG) => {}
                         Some(libc::EILSEQ) => {
                             let ch = std::str::from_utf8(rest).ok()?.chars().next()?;
-                            unencodable(&mut bytes, ch, errors)?;
+                            let mut replacement = Vec::new();
+                            unencodable(&mut replacement, ch, errors)?;
+                            if !replacement.is_empty() {
+                                // Let iconv emit any shift back to ASCII before
+                                // writing the replacement and resume in its new state.
+                                let step = conversion.step(&replacement, &mut buffer);
+                                if step.failure.is_some() {
+                                    return None;
+                                }
+                                bytes.extend_from_slice(&buffer[..step.written]);
+                            }
                             rest = &rest[ch.len_utf8()..];
                         }
                         _ => return None,
@@ -300,6 +347,7 @@ impl Codec {
             .collect();
         match compact.as_str() {
             "" if name.is_empty() => Self::Utf8 { signature: false },
+            "utf7" | "u7" | "unicode11utf7" => Self::Utf7,
             "utf8" | "u8" | "utf" | "utf8ucs2" | "utf8ucs4" | "cp65001" => {
                 Self::Utf8 { signature: false }
             }
@@ -323,6 +371,7 @@ impl Codec {
                     "macroman" | "macintosh" => "MACINTOSH".into(),
                     "shiftjis" | "sjis" => "SHIFT_JIS".into(),
                     "eucjp" => "EUC-JP".into(),
+                    "iso2022jp" => "ISO-2022-JP".into(),
                     "euckr" => "EUC-KR".into(),
                     "latin9" | "l9" => "ISO-8859-15".into(),
                     name if name.starts_with("iso8859") && name.len() > 7 => {
@@ -473,7 +522,7 @@ struct Decoder {
     value: String,
     mode: Errors,
     escape_literals: bool,
-    surrogateescaped: bool,
+    has_surrogates: bool,
 }
 
 impl Decoder {
@@ -487,6 +536,11 @@ impl Decoder {
 
     fn character(&mut self, ch: char) {
         self.text(ch.encode_utf8(&mut [0; 4]));
+    }
+
+    fn surrogate(&mut self, unit: u16) {
+        arguments::append_surrogate(&mut self.value, unit);
+        self.has_surrogates = true;
     }
 
     /// Return the number of undecodable input bytes handled by the policy.
@@ -506,9 +560,8 @@ impl Decoder {
                     return Err(());
                 }
                 for byte in &bytes[..count] {
-                    arguments::append_surrogate(&mut self.value, *byte);
+                    self.surrogate(0xdc00 + u16::from(*byte));
                 }
-                self.surrogateescaped = true;
                 return Ok(count);
             }
         }
@@ -713,7 +766,7 @@ mod tests {
         ] {
             let input = style(spec).decode(bytes, true).unwrap();
             assert_eq!(input.value, expected, "{spec}");
-            assert!(!input.surrogateescaped, "{spec}");
+            assert!(!input.has_surrogates, "{spec}");
         }
     }
 
@@ -722,7 +775,7 @@ mod tests {
         let bytes = b"cat\xc3\xa9";
         assert!(style("ANSI_X3.4-1968").decode(bytes, true).is_err());
         let escaped = style("ascii:surrogateescape").decode(bytes, true).unwrap();
-        assert!(escaped.surrogateescaped);
+        assert!(escaped.has_surrogates);
         assert_eq!(
             arguments::backslash_replace(&escaped.value),
             r"cat\udcc3\udca9"
@@ -758,14 +811,72 @@ mod tests {
             ("utf-32le", &b"A\x00\x00\x00\n\x00\x00\x00"[..]),
         ] {
             assert_eq!(
-                style(codec).encode("A\n", -1, Errors::Strict).unwrap(),
+                style(codec)
+                    .encode("A\n", -1, Errors::Strict, true)
+                    .unwrap(),
                 bytes
             );
         }
         let expected: Vec<_> = "A\n".encode_utf16().flat_map(u16::to_ne_bytes).collect();
         assert_eq!(
-            style("utf-16").encode("A\n", -1, Errors::Strict).unwrap(),
+            style("utf-16")
+                .encode("A\n", -1, Errors::Strict, true)
+                .unwrap(),
             expected
+        );
+    }
+
+    #[test]
+    fn utf7_matches_python_shift_termination_and_bmp_pairs() {
+        let codec = style("utf-7");
+        for (text, expected) in [
+            ("\\~\0\x1b\x7f", "+AFwAfgAAABsAfw-"),
+            ("é!é-dé/a+🙂\n", "+AOk!+AOk--d+AOk-/a+-+2D3eQg\n"),
+            ("かな🍰+?", "+MEswatg833AAKw?"),
+        ] {
+            assert_eq!(
+                codec.stdout_bytes(text, true, false).unwrap(),
+                expected.as_bytes()
+            );
+            assert_eq!(codec.decode(expected.as_bytes(), true).unwrap().value, text);
+        }
+        assert!(codec.decode(b"+A!", true).is_err());
+        assert_eq!(
+            style("utf-7:backslashreplace")
+                .decode(b"+A!", true)
+                .unwrap()
+                .value,
+            r"\x2b\x41\x21"
+        );
+    }
+
+    #[test]
+    fn utf7_keeps_isolated_units_and_round_trips_literal_markers() {
+        let codec = style("utf-7");
+        let literal = "\u{ffff}\u{e100}\u{ffff}\u{e500}\u{ffff}\u{e0ff}";
+        let bytes = codec.stdout_bytes(literal, true, false).unwrap();
+        let input = codec.decode(&bytes, false).unwrap();
+        assert!(!input.has_surrogates);
+        assert_eq!(input.value, literal);
+
+        let input = codec.decode(b"+2AA-+3AA-+3P8-", false).unwrap();
+        assert!(input.has_surrogates);
+        assert_eq!(
+            arguments::characters(&input.value).collect::<Vec<_>>(),
+            [
+                Character::Surrogate(0xd800),
+                Character::Surrogate(0xdc00),
+                Character::Surrogate(0xdcff)
+            ]
+        );
+        assert!(
+            style("utf-8")
+                .stdout_bytes(&input.value, true, true)
+                .is_none()
+        );
+        assert_eq!(
+            codec.stdout_bytes(&input.value, true, true).unwrap(),
+            b"+2ADcANz/-"
         );
     }
 }

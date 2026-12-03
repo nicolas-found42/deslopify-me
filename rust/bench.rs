@@ -410,7 +410,7 @@ pub fn run(args: &[String]) -> i32 {
     match execute(&args) {
         Ok(()) => 0,
         Err(message) => {
-            eprintln!("{message}");
+            crate::arguments::print_stderr(format_args!("{message}"));
             1
         }
     }

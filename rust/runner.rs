@@ -618,14 +618,14 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
             .map_err(|error| engine::file_failure(&path, error).to_string())?;
     }
     if options["copy"] == true {
-        eprintln!(
+        crate::arguments::print_stderr(format_args!(
             "{}",
             if crate::clipboard::write(&output) {
                 "copied to the clipboard"
             } else {
                 "no clipboard tool found; result not copied"
             }
-        );
+        ));
     }
     Ok(true)
 }

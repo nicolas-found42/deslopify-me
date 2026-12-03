@@ -230,12 +230,11 @@ impl Parser {
     }
 
     fn error(&self, message: &str) -> i32 {
-        let message = arguments::backslash_replace(message);
-        eprintln!(
+        arguments::print_argument_stderr(format_args!(
             "{}\n{}: error: {message}",
             self.usage(width(), color_enabled()),
             self.prog
-        );
+        ));
         2
     }
 }
@@ -392,8 +391,8 @@ fn repr_characters(s: &str, characters: impl Iterator<Item = Character>) -> Stri
     for character in characters {
         let c = match character {
             Character::Text(c) => c,
-            Character::Surrogate(byte) => {
-                out.push_str(&format!("\\u{:04x}", 0xdc00 + u32::from(byte)));
+            Character::Surrogate(unit) => {
+                out.push_str(&format!("\\u{unit:04x}"));
                 continue;
             }
         };
@@ -658,10 +657,7 @@ fn store(
 ) -> Result<(), Outcome> {
     if action.kind == "Help" {
         let help = parser.help(width(), color_enabled());
-        return Err(Outcome::Exit(crate::arguments::finish_stdout(
-            help.as_bytes(),
-            0,
-        )));
+        return Err(Outcome::Exit(arguments::finish_help_stdout(&help)));
     }
     let value = if let Some(text) = argument {
         action.value(text).map_err(Outcome::Error)?

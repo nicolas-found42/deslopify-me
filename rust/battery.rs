@@ -954,7 +954,7 @@ pub fn make_main(args: &[String], workspace: &Path) -> i32 {
     match execute_make(&options, workspace) {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("make_battery.py: {error}");
+            crate::arguments::print_stderr(format_args!("make_battery.py: {error}"));
             1
         }
     }

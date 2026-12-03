@@ -231,7 +231,7 @@ pub fn run(args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 1,
         Err(error) => {
-            eprintln!("observe.py: {error}");
+            crate::arguments::print_stderr(format_args!("observe.py: {error}"));
             1
         }
     }
