@@ -1,7 +1,7 @@
 //! Setup widget geometry and default theme colors.
 
 use super::{Control, Fragment, Rows};
-use crate::ui::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, SURFACE, Style, rgb, width};
+use crate::ui::terminal::{BACKGROUND, Frame, LIGHT, SURFACE, Style, rgb, width};
 use crossterm::style::Color;
 use std::ops::Range;
 
@@ -40,20 +40,6 @@ pub(super) fn editor_height(screen_height: usize) -> usize {
         14..25 => 6,
         25..38 => DEFAULT_EDITOR_HEIGHT,
         _ => 17,
-    }
-}
-
-pub(super) fn mount_focus_scroll(sheet: usize, viewport: usize, rows: usize) -> usize {
-    // Focus is requested before the narrow sheet rearranges its heading and help
-    // button vertically. Center the old editor region, then clamp to the new sheet.
-    let help_width = width("How to use the app") + 2;
-    let title_height = text_lines("Text to edit", sheet.saturating_sub(help_width)).len();
-    let editor_end = title_height + DEFAULT_EDITOR_HEIGHT;
-    if editor_end <= viewport {
-        0
-    } else {
-        let delta = (title_height * 2 + DEFAULT_EDITOR_HEIGHT + 1).saturating_sub(viewport) / 2;
-        delta.min(title_height).min(rows.saturating_sub(viewport))
     }
 }
 
@@ -133,163 +119,14 @@ pub(in crate::ui) fn header(frame: &mut Frame, subtitle: &str) {
     }
 }
 
-pub(super) fn body_heading(
-    rows: &mut Rows,
-    sheet: usize,
-    screen_width: usize,
-    measured_width: usize,
-    provisional: bool,
-) {
-    let title = Fragment::new("Text to edit", 0, sheet, NORMAL.bold(), None);
-    let label_for_width = |columns| {
-        if columns < 46 {
-            "Help (F1)"
-        } else {
-            "How to use the app"
-        }
-    };
-    let label = label_for_width(screen_width);
-    let narrow = screen_width < 32;
-    let measured = label_for_width(measured_width);
-    let retained = !narrow && label != measured;
-    let button_width = (width(if retained { measured } else { label }) + 2).min(sheet);
-    let start = sheet - button_width;
-    let button = |x| small_button(label, x, button_width, Control::Help);
-    if narrow && !provisional {
-        rows.push(vec![title]);
-        rows.push(vec![button(0)]);
-    } else if retained || narrow {
-        for (i, text) in text_lines(&title.text, start).into_iter().enumerate() {
-            let mut row = vec![Fragment::new(text, 0, start, NORMAL.bold(), None)];
-            if i == 0 {
-                if retained {
-                    retained_button(&mut row, label, start, button_width, sheet, Control::Help);
-                } else {
-                    row.push(button(start));
-                }
-            }
-            rows.push(row);
-        }
-    } else {
-        rows.push(vec![
-            Fragment {
-                max: start,
-                ..title
-            },
-            button(start),
-        ]);
-    }
-}
-
-pub(super) fn text_tools(
-    rows: &mut Rows,
-    sheet: usize,
-    screen_width: usize,
-    measured_width: usize,
-    provisional: bool,
-) {
-    let labels_for_width = |columns| {
-        [
-            ("Load file", Control::Load),
-            (
-                if columns < 46 {
-                    "Paste"
-                } else {
-                    "Paste clipboard"
-                },
-                Control::Paste,
-            ),
-            (
-                if columns < 46 { "Clear" } else { "Clear text" },
-                Control::Clear,
-            ),
-        ]
-    };
-    let labels = labels_for_width(screen_width);
-    if screen_width < 32 && !provisional {
-        for (label, control) in labels {
-            let size = sheet.saturating_sub(1);
-            let padded_label = (width(label) + 2).min(size);
-            let left = (size - padded_label) / 2;
-            let right = size - padded_label - left;
-            let style = Style::new(LIGHT, SURFACE).underline();
-            rows.push(vec![
-                Fragment::new("", 0, left, style, Some(control)),
-                small_button(label, left, padded_label, control),
-                Fragment::new("", left + padded_label, right, style, Some(control)),
-            ]);
-        }
-    } else {
-        let mut x = 0;
-        let mut row = Vec::new();
-        for ((label, control), (measured, _)) in
-            labels.into_iter().zip(labels_for_width(measured_width))
-        {
-            let measured = width(measured) + 2;
-            if measured == width(label) + 2 {
-                row.push(small_button(
-                    label,
-                    x,
-                    measured.min(sheet.saturating_sub(x)),
-                    control,
-                ));
-            } else {
-                retained_button(&mut row, label, x, measured, sheet, control);
-            }
-            x += measured + 1;
-        }
-        rows.push(row);
-    }
-}
-
-fn retained_button(
-    row: &mut Vec<Fragment>,
-    label: &str,
-    x: usize,
-    measured: usize,
-    end: usize,
-    control: Control,
-) {
-    let background = Style::new(DEFAULT_FG, SURFACE);
-    let content = Style::new(LIGHT, SURFACE).underline();
-    let label_width = (width(label) + 2).min(measured);
-    let left = (measured - label_width) / 2;
-    let right = measured - left - label_width;
-    for (start, available, text, style) in [
-        (x, left, String::new(), background),
-        (x + left, label_width, format!(" {label} "), content),
-        (x + left + label_width, right, String::new(), background),
-    ] {
-        let available = available.min(end.saturating_sub(start));
-        if available > 0 {
-            row.push(Fragment::new(text, start, available, style, Some(control)));
-        }
-    }
-}
-
-fn centered_label(label: &str, available: usize) -> String {
-    let label = format!(" {label} ");
-    let left = available.saturating_sub(width(&label)) / 2;
-    let right = available.saturating_sub(width(&label) + left);
-    format!("{}{label}{}", " ".repeat(left), " ".repeat(right))
-}
-
-fn small_button(label: &str, x: usize, width: usize, control: Control) -> Fragment {
-    Fragment::new(
-        centered_label(label, width),
-        x,
-        width,
-        Style::new(LIGHT, SURFACE).underline(),
-        Some(control),
-    )
-}
-
 pub(super) fn start_button(
     rows: &mut Rows,
     sheet: usize,
     screen_width: usize,
     screen_height: usize,
+    focused: bool,
 ) {
+    let background = if focused { ACCENT } else { BUTTON_BG };
     let control = Some(Control::Start);
     let label = if screen_width < 25 {
         "Start run"
@@ -301,7 +138,7 @@ pub(super) fn start_button(
             bar.repeat(sheet),
             0,
             sheet,
-            Style::new(color, BUTTON_BG),
+            Style::new(color, background),
             control,
         )]
     };
@@ -312,12 +149,12 @@ pub(super) fn start_button(
     let label_width = width(&padded);
     let left = sheet.max(16).saturating_sub(label_width) / 2;
     rows.push(vec![
-        Fragment::new("", 0, sheet, Style::new(DEFAULT_FG, BUTTON_BG), control),
+        Fragment::new("", 0, sheet, Style::new(DEFAULT_FG, background), control),
         Fragment::new(
             padded,
             left,
             label_width.min(sheet.saturating_sub(left)),
-            Style::new(BUTTON_WHITE, BUTTON_BG).bold(),
+            Style::new(BUTTON_WHITE, background).bold(),
             None,
         ),
     ]);
@@ -392,40 +229,15 @@ pub(super) fn startup_relabels(
 ) -> Vec<(usize, Range<usize>)> {
     let mut dirty = vec![(0, 8..screen_width)];
     let bounds = left..left + sheet;
-    let shortcut_lines = text_lines("Tab moves between controls.", sheet).len();
-    let shortcuts_start = rows.len().saturating_sub(shortcut_lines + 1);
     for (index, row) in rows
         .iter()
         .take(screen_height.saturating_sub(1))
         .enumerate()
     {
         let y = index + 1;
-        if index == 0
-            || row.iter().any(|c| c.control == Some(Control::Start))
-            || index >= shortcuts_start && index + 1 < rows.len()
-        {
+        if index == 0 || row.iter().any(|c| c.control == Some(Control::Start)) {
             dirty.push((y, bounds.clone()));
             continue;
-        }
-        if row
-            .first()
-            .is_some_and(|c| c.control == Some(Control::Load))
-        {
-            if screen_width < 46 {
-                // The original labels reflow because the resize shortens two of the buttons.
-                dirty.push((y, bounds.clone()));
-            } else {
-                dirty.extend(
-                    row.iter()
-                        .filter(|c| {
-                            matches!(
-                                c.control,
-                                Some(Control::Load | Control::Paste | Control::Clear)
-                            )
-                        })
-                        .map(|c| (y, left + c.x..left + c.x + c.max)),
-                );
-            }
         }
         if row
             .first()

@@ -22,11 +22,6 @@ use std::{collections::HashMap, ops::Range};
 pub enum Control {
     #[default]
     Draft,
-    Help,
-    Load,
-    Paste,
-    Clear,
-    Readiness,
     Start,
     Writers,
     Team,
@@ -83,15 +78,11 @@ const PROBLEM_INK: Style = Style::on_canvas(rgb(209, 126, 146));
 // Provisional rendering starts from the current viewport and restores it afterward.
 #[derive(Clone, Copy, Default)]
 struct Viewport {
-    mounted: bool,
-    deferred_mount_scroll: usize,
     offset: usize,
     team_offset: usize,
     draft_offset: usize,
     draft_top: usize,
     draft_columns: usize,
-    previous_width: Option<usize>,
-    suspended_measurement_width: Option<usize>,
     scroll_to: Option<Control>,
 }
 
@@ -130,7 +121,6 @@ impl Setup {
         }
         Self {
             draft: Editor::new(text.to_owned()),
-            writers_open: team.is_empty(),
             team,
             fallback,
             viewport: Viewport {
@@ -145,6 +135,13 @@ impl Setup {
         self.draft = Editor::new(text);
         self.viewport.draft_offset = 0;
         self.draft_scrolled = false;
+        self.select(Control::Draft);
+    }
+
+    pub fn paste_draft(&mut self, text: &str) {
+        self.draft.insert(&crate::normalize_newlines(text));
+        self.draft_scrolled = false;
+        self.start_problem = None;
         self.select(Control::Draft);
     }
 
@@ -280,20 +277,6 @@ impl Setup {
         match control {
             Control::Writers => self.writers_open = !self.writers_open,
             Control::Providers => self.providers_open = !self.providers_open,
-            Control::Readiness => {
-                let (_, panel) = self.readiness();
-                match panel {
-                    Some(Control::Providers) => {
-                        self.writers_open = true;
-                        self.providers_open = true;
-                    }
-                    Some(Control::Writers) => self.writers_open = true,
-                    _ => {}
-                }
-                if let Some(panel) = panel {
-                    self.select(panel);
-                }
-            }
             _ => {}
         }
     }
@@ -341,48 +324,6 @@ impl Setup {
             problems.insert(0, "Type or paste text, or load a text file.".into());
         }
         problems
-    }
-
-    fn readiness(&self) -> (&'static str, Option<Control>) {
-        if self.draft.text.trim().is_empty() {
-            let message = if self.team.is_empty() {
-                "Add a writer (Ctrl+N), then paste your text to start."
-            } else {
-                "Paste to start. Your providers receive the text and may charge until it passes or you stop."
-            };
-            (message, None)
-        } else if self.team.is_empty() {
-            ("Add a writer in Writer team.", Some(Control::Writers))
-        } else if self.team.iter().any(|m| m.problem().is_some()) {
-            ("Set a writer price in Writer team.", Some(Control::Writers))
-        } else if providers::provider(providers::OPENROUTER)
-            .and_then(|p| p.key())
-            .is_none()
-        {
-            (
-                "Set the OpenRouter API key for the judge.",
-                Some(Control::Providers),
-            )
-        } else if self.team.iter().any(no_key) {
-            (
-                "Set the missing provider key in Writer team.",
-                Some(Control::Providers),
-            )
-        } else if self
-            .fallback
-            .as_ref()
-            .is_some_and(|m| m.problem().is_some() || no_key(m))
-        {
-            (
-                "Check the fallback writer in Writer team.",
-                Some(Control::Writers),
-            )
-        } else {
-            (
-                "Ready to start.\nModel services receive your text and may charge. No app spending cap. s stops after the round. x stops now.",
-                None,
-            )
-        }
     }
 
     pub fn pick_models(&mut self, models: Vec<ModelInfo>, single: bool) {
@@ -448,7 +389,7 @@ impl Setup {
     }
 
     pub(super) fn render_fallback_press(&mut self, frame: &mut Frame) {
-        self.render(frame, false);
+        self.render(frame);
         if let Some((_, row, columns)) = self
             .hits
             .iter()
@@ -458,10 +399,9 @@ impl Setup {
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame, suspended: bool) {
+    pub fn render(&mut self, frame: &mut Frame) {
         self.render_layout(
             frame,
-            suspended,
             frame.height,
             setup_layout::editor_height(frame.height),
             false,
@@ -471,13 +411,12 @@ impl Setup {
     pub fn initial_layout(&mut self, width: usize, height: usize) -> super::terminal::SetupMount {
         let tiny = height < 14;
         let editor_height = setup_layout::DEFAULT_EDITOR_HEIGHT;
-        let initial =
-            self.layout_snapshot(width, height, false, height.max(14), editor_height, true);
+        let initial = self.layout_snapshot(width, height, height.max(14), editor_height, true);
         let without_header =
-            tiny.then(|| self.layout_snapshot(width, height, false, height, editor_height, true));
+            tiny.then(|| self.layout_snapshot(width, height, height, editor_height, true));
         super::terminal::SetupMount {
             #[cfg(target_os = "linux")]
-            fallback: self.layout_snapshot(80, 25, false, 25, editor_height, false),
+            fallback: self.layout_snapshot(80, 25, 25, editor_height, false),
             initial,
             without_header,
         }
@@ -488,27 +427,20 @@ impl Setup {
         width: usize,
         height: usize,
         old_height: usize,
-        suspended: bool,
     ) -> Frame {
         self.layout_snapshot(
             width,
             height,
-            suspended,
             old_height,
             setup_layout::editor_height(old_height),
             false,
         )
     }
 
-    pub fn settle_initial_layout(&mut self) {
-        self.viewport.deferred_mount_scroll = 0;
-    }
-
     fn layout_snapshot(
         &mut self,
         width: usize,
         height: usize,
-        suspended: bool,
         style_height: usize,
         editor_height: usize,
         provisional: bool,
@@ -518,13 +450,7 @@ impl Setup {
         let hits = std::mem::take(&mut self.hits);
         let writer_hits = std::mem::take(&mut self.writer_hits);
         let mut frame = Frame::new(width, height);
-        self.render_layout(
-            &mut frame,
-            suspended,
-            style_height,
-            editor_height,
-            provisional,
-        );
+        self.render_layout(&mut frame, style_height, editor_height, provisional);
         (self.viewport, self.reveal_problems, self.refresh_validation) = state;
         (self.controls, self.hits, self.writer_hits) = (controls, hits, writer_hits);
         frame
@@ -533,20 +459,10 @@ impl Setup {
     fn render_layout(
         &mut self,
         frame: &mut Frame,
-        suspended: bool,
         style_height: usize,
         editor_height: usize,
         provisional: bool,
     ) {
-        if self.viewport.previous_width != Some(frame.width) {
-            self.viewport.suspended_measurement_width =
-                self.viewport.previous_width.filter(|_| suspended);
-            self.viewport.previous_width = Some(frame.width);
-        }
-        let mounted_scroll = std::mem::take(&mut self.viewport.deferred_mount_scroll);
-        if mounted_scroll > 0 {
-            self.viewport.offset = mounted_scroll;
-        }
         let heading = usize::from(style_height >= 14);
         frame.fill(0, 0, frame.width, frame.height, setup_layout::CANVAS);
         if heading == 1 {
@@ -569,27 +485,7 @@ impl Setup {
             Some(first..writer_refresh.as_ref()?.end)
         })
         .flatten();
-        if !self.viewport.mounted {
-            self.viewport.deferred_mount_scroll =
-                setup_layout::mount_focus_scroll(sheet, body_height, rows.len());
-            self.viewport.mounted = true;
-        }
         self.controls.clear();
-        for control in [
-            Control::Draft,
-            Control::Help,
-            Control::Load,
-            Control::Paste,
-            Control::Clear,
-        ] {
-            if rows
-                .iter()
-                .flatten()
-                .any(|item| item.control == Some(control))
-            {
-                self.controls.push(control);
-            }
-        }
         for control in rows.iter().flatten().filter_map(|item| item.control) {
             if !self.controls.contains(&control) {
                 self.controls.push(control);
@@ -726,12 +622,9 @@ impl Setup {
             + rows
                 .iter()
                 .position(|row| row.iter().any(|item| item.control == Some(Control::Draft)))
-                .unwrap_or(1 + usize::from(frame.width < 32));
+                .unwrap_or(1);
         self.viewport.draft_top = editor_top;
         let editor_end = editor_top + editor_height;
-        let tools_height = if frame.width < 32 { 3 } else { 1 };
-        let readiness = editor_end + 1 + tools_height + heading;
-        let readiness_height = setup_layout::text_lines(self.readiness().0, sheet).len();
         let visible_row = |row: usize| row.saturating_sub(self.viewport.offset).max(heading);
         let relabeled_regions =
             if frame.width >= 32 && editor_height == setup_layout::DEFAULT_EDITOR_HEIGHT {
@@ -744,7 +637,6 @@ impl Setup {
             occupied_rows: rows.len(),
             default_editor_rows: rows.len() - editor_height + setup_layout::DEFAULT_EDITOR_HEIGHT,
             relabeled_regions,
-            mounted_scroll: mounted_scroll > 0,
             sheet: left.min(frame.width)..(left + sheet).min(frame.width),
             editor: visible_row(editor_top)..visible_row(editor_end),
             outer_scrollbar: has_scrollbar,
@@ -764,7 +656,6 @@ impl Setup {
                     .is_none_or(|&byte| byte == b'\n'),
             draft: self.draft.text.clone(),
             count: visible_row(editor_end),
-            readiness: visible_row(readiness)..visible_row(readiness + readiness_height),
             price_refresh: writer_refresh
                 .map(|rows| {
                     let region = |range: Range<usize>, indent: usize| {
@@ -776,11 +667,6 @@ impl Setup {
                         )
                     };
                     vec![
-                        region(
-                            readiness.saturating_sub(heading)
-                                ..readiness.saturating_sub(heading) + readiness_height,
-                            0,
-                        ),
                         region(rows.team, 4.min(sheet.saturating_sub(1) / 2)),
                         region(rows.fallback, 4.min(sheet.saturating_sub(1) / 2)),
                     ]
@@ -802,18 +688,6 @@ impl Setup {
             return;
         }
         frame.widget_edges(y, left, left + sheet);
-        for item in row {
-            if matches!(
-                item.control,
-                Some(Control::Help | Control::Load | Control::Paste | Control::Clear)
-            ) {
-                if frame.width >= 32 || item.control == Some(Control::Help) {
-                    frame.widget_edges(y, left + item.x, left + item.x + item.max);
-                } else {
-                    frame.widget_boundary(left + sheet.saturating_sub(1), y);
-                }
-            }
-        }
         if row
             .first()
             .is_some_and(|fragment| matches!(fragment.control, Some(Control::Writers)))
@@ -834,11 +708,7 @@ impl Setup {
         provisional: bool,
     ) -> (Rows, Option<WriterRefresh>) {
         let mut rows = Vec::new();
-        let measured_width = self
-            .viewport
-            .suspended_measurement_width
-            .unwrap_or(screen_width);
-        setup_layout::body_heading(&mut rows, sheet, screen_width, measured_width, provisional);
+        line(&mut rows, "Text to edit", sheet, NORMAL.bold(), None);
         self.editor_rows(&mut rows, sheet, editor_height);
         let words = word_count(&self.draft.text);
         line(
@@ -852,27 +722,36 @@ impl Setup {
             NORMAL,
             None,
         );
-        setup_layout::text_tools(&mut rows, sheet, screen_width, measured_width, provisional);
-        if screen_height >= 14 || provisional {
-            rows.push(Vec::new());
-        }
-        let (readiness, panel) = self.readiness();
-        let style = panel.map_or(NORMAL, |_| NORMAL.underline());
-        for text in setup_layout::text_lines(readiness, sheet) {
-            line(
-                &mut rows,
-                text,
-                sheet,
-                style,
-                panel.map(|_| Control::Readiness),
-            );
-        }
+        rows.push(Vec::new());
+        let team_label = match self.team.len() {
+            0 => "Create writer team".to_owned(),
+            1 => "Writer team (1 writer)".to_owned(),
+            n => format!("Writer team ({n} writers)"),
+        };
+        setup_layout::collapse_row(
+            &mut rows,
+            sheet,
+            self.writers_open,
+            &team_label,
+            Control::Writers,
+            self.focus == Control::Writers,
+        );
+        let writer_refresh = self
+            .writers_open
+            .then(|| self.writer_rows(&mut rows, sheet));
+        rows.push(Vec::new());
         let button_height = if provisional {
             screen_height.max(14)
         } else {
             screen_height
         };
-        setup_layout::start_button(&mut rows, sheet, screen_width, button_height);
+        setup_layout::start_button(
+            &mut rows,
+            sheet,
+            screen_width,
+            button_height,
+            self.focus == Control::Start,
+        );
 
         let mut problems = self.start_problem.iter().cloned().collect::<Vec<_>>();
         if self.problems_open {
@@ -890,23 +769,6 @@ impl Setup {
             rows.push(padding());
         }
 
-        rows.push(Vec::new());
-        setup_layout::collapse_row(
-            &mut rows,
-            sheet,
-            self.writers_open,
-            "Writer team",
-            Control::Writers,
-            self.focus == Control::Writers,
-        );
-        let writer_refresh = self
-            .writers_open
-            .then(|| self.writer_rows(&mut rows, sheet));
-        rows.push(Vec::new());
-        for text in setup_layout::text_lines("Tab moves between controls.", sheet) {
-            line(&mut rows, text, sheet, NORMAL, None);
-        }
-        rows.push(Vec::new()); // bottom padding of the sheet
         (rows, writer_refresh)
     }
 
@@ -1503,6 +1365,31 @@ mod tests {
     }
 
     #[test]
+    fn main_menu_shows_the_editor_team_and_start_button() {
+        for (width, height) in [(120, 40), (80, 24), (30, 16), (24, 12)] {
+            let mut setup = Setup::new(json!({"team": []}), "");
+            let mut frame = Frame::new(width, height);
+            setup.render(&mut frame);
+            assert_eq!(
+                setup.controls,
+                [Control::Draft, Control::Writers, Control::Start]
+            );
+            for control in &setup.controls {
+                assert!(setup.hits.iter().any(|(hit, _, _)| hit == control));
+            }
+            setup.tab(false);
+            assert_eq!(setup.focus, Control::Writers);
+            setup.toggle(Control::Writers);
+            setup.render(&mut frame);
+            assert!(setup.controls.contains(&Control::Add));
+            setup.toggle(Control::Writers);
+            setup.render(&mut frame);
+            setup.tab(false);
+            assert_eq!(setup.focus, Control::Start);
+        }
+    }
+
+    #[test]
     fn provisional_layout_restores_scrolled_writer_team() {
         use crossterm::event::KeyModifiers;
 
@@ -1514,14 +1401,14 @@ mod tests {
         setup.select(Control::Team);
         setup.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
         let mut frame = Frame::new(80, 60);
-        setup.render(&mut frame, false);
+        setup.render(&mut frame);
         assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(5));
 
         setup.key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
         setup.initial_layout(frame.width, frame.height);
         assert_eq!(setup.viewport.team_offset, 5);
 
-        setup.render(&mut frame, false);
+        setup.render(&mut frame);
         assert_eq!(setup.viewport.team_offset, 0);
         assert_eq!(setup.writer_hits.first().map(|&(_, index)| index), Some(0));
     }

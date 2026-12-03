@@ -56,11 +56,13 @@ fn setup_edits_a_draft_and_restores_the_terminal_after_help() {
 }
 
 #[test]
-fn pasting_a_draft_checks_team_readiness_without_an_extra_keystroke() {
+fn start_run_checks_team_readiness_after_paste() {
     let work = Scratch::new("terminal");
     let (mut terminal, _) = launch(&work, &[]).unwrap();
     terminal.read_until("Text to edit", true);
     terminal.send(b"\x1b[200~A pasted draft.\x1b[201~");
+    terminal.read_until("A pasted draft.", true);
+    terminal.send(b"\x12");
     terminal.read_until("Run did not start", true);
     assert!(!work.0.join("runs").exists());
     terminal.send(b"\x11");

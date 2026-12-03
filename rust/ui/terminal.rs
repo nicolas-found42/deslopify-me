@@ -202,7 +202,6 @@ pub struct SetupGeometry {
     pub occupied_rows: usize,
     pub default_editor_rows: usize,
     pub relabeled_regions: Vec<(usize, Range<usize>)>,
-    pub mounted_scroll: bool,
     pub sheet: Range<usize>,
     pub editor: Range<usize>,
     pub outer_scrollbar: bool,
@@ -212,17 +211,10 @@ pub struct SetupGeometry {
     pub validation_update: bool,
     pub draft: String,
     pub count: usize,
-    pub readiness: Range<usize>,
     pub price_refresh: Vec<DamageRegion>,
 }
 
 impl SetupGeometry {
-    fn status_rows(&self, height: usize) -> impl Iterator<Item = usize> {
-        std::iter::once(self.count)
-            .chain(self.readiness.clone())
-            .filter(move |&row| row < height)
-    }
-
     fn sheet_columns(&self, width: usize) -> Range<usize> {
         self.sheet.start.saturating_sub(1)..(self.sheet.end + 1).min(width)
     }
@@ -825,12 +817,6 @@ impl Terminal {
             }
         } else if !self.started && frame.dashboard {
             batch.dashboard_mount(&frame);
-        } else if frame
-            .setup_geometry
-            .as_ref()
-            .is_some_and(|setup| setup.mounted_scroll)
-        {
-            batch.full_at(&frame, frame.cursor.or(self.previous.cursor));
         } else if self.previous.reading != frame.reading_geometry.as_ref().map(|pane| pane.footer) {
             match &frame.reading_geometry {
                 Some(pane)
@@ -1323,9 +1309,9 @@ impl PaintBatch {
         self.full_at(before, frame.cursor);
         let editor = DamageRegion::new(setup.sheet.clone(), setup.editor.clone());
         self.region(frame, &editor);
-        for row in setup.status_rows(frame.height) {
+        if setup.count < frame.height {
             self.output.push_str("\r\n");
-            self.widgets(frame, row, setup.sheet.clone());
+            self.widgets(frame, setup.count, setup.sheet.clone());
         }
         if !frame.notices.is_empty() {
             self.output.push_str("\r\n");
@@ -1356,12 +1342,6 @@ impl PaintBatch {
         with_header.rows[setup.top..].clone_from_slice(&initial.rows[..content]);
         with_header.empty_segments[setup.top..]
             .clone_from_slice(&initial.empty_segments[..content]);
-        if let Some(old) = &initial.setup_geometry
-            && let Some(start_border) = frame.rows.get(setup.readiness.end)
-            && let Some(row) = with_header.rows.get_mut(old.readiness.end + setup.top)
-        {
-            row.clone_from(start_border);
-        }
         if had_scrollbar
             && !initial
                 .setup_geometry
@@ -1826,8 +1806,7 @@ impl PaintBatch {
             self.output.push_str("\r\n");
         }
 
-        // A draft change refreshes the editor first, then the screen handles the
-        // TextArea.Changed message. A taller readiness label reflows the sheet.
+        // Validation messages can change the height of the sheet while typing.
         if before.occupied_rows != after.occupied_rows {
             for _ in 0..2 {
                 if after.top == 0 {
@@ -1837,12 +1816,9 @@ impl PaintBatch {
                 }
                 self.restore_cursor(frame.cursor);
             }
-        } else {
-            let mut updates = after.status_rows(frame.height).peekable();
-            if updates.peek().is_some() {
-                self.widget_rows(frame, updates, after.sheet.clone());
-                self.restore_cursor(frame.cursor);
-            }
+        } else if after.count < frame.height {
+            self.widgets(frame, after.count, after.sheet.clone());
+            self.restore_cursor(frame.cursor);
         }
     }
 

@@ -10,7 +10,7 @@ A parameter is one question about the text. A floor is the lowest score that a p
 
 ## Start
 
-Run `deslop`, add a writer with **Ctrl+N**, and paste a short sample. Pasting starts the run. The app remembers your team for the next draft. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **s** to stop after the current round.
+Run `deslop`, paste your text, open **Create writer team** to add a writer, then choose **Start run**. The app remembers your team for the next draft. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **s** to stop after the current round.
 
 - [Quick start for the app](docs/quick-start/app.md) shows how to install it, set your OpenRouter key, and run your first text.
 - [Quick start for the command line](docs/quick-start/cli.md) shows how to edit a file with your saved writer team.

@@ -567,7 +567,7 @@ mod terminal;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn saved_team_runs_on_paste_and_delivers_the_passing_edit() {
+fn saved_team_delivers_the_pasted_edit_after_start_run() {
     let work = Scratch::new("paste-run");
     let config = work.0.join("deslopify-me");
     fs::create_dir_all(&config).unwrap();
@@ -596,6 +596,10 @@ fn saved_team_runs_on_paste_and_delivers_the_passing_edit() {
     let (mut terminal, original) = terminal::Terminal::launch(&mut command).unwrap();
     terminal.read_until("Text to edit", true);
     terminal.send(format!("\x1b[200~{DIRTY}\x1b[201~").as_bytes());
+    terminal.read_until(DIRTY.trim(), true);
+    assert!(!work.0.join("run").exists());
+    // Move past the collapsed team creator and activate Start run.
+    terminal.send(b"\t\t\r");
     terminal.read_until("\x1b[?1049l", false);
     terminal.wait_for_exit();
     assert_eq!(terminal::terminal_flags(&terminal.slave).unwrap(), original);

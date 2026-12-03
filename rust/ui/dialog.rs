@@ -737,7 +737,7 @@ const TOPICS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const INTRO: &str = "Add a writer with Ctrl+N, then paste your draft to start. For a typed draft or a loaded file, press Ctrl+R. Your team and the checker receive your text and may charge until it passes or you stop. After the run, press t to read the result.\n\nChoose a topic. Use Tab and Enter, or click.";
+const INTRO: &str = "Paste your draft, create your writer team, then choose Start run or press Ctrl+R. Your team and the checker receive your text and may charge until it passes or you stop. After the run, press t to read the result.\n\nChoose a topic. Use Tab and Enter, or click.";
 
 #[derive(Default)]
 pub struct Guide {

@@ -165,14 +165,6 @@ impl<'a> App<'a> {
         }
     }
 
-    fn paste_draft(&mut self, text: &str) {
-        self.setup.select(Control::Draft);
-        self.setup.draft.insert(&crate::normalize_newlines(text));
-        if !self.setup.draft.text.trim().is_empty() {
-            self.start();
-        }
-    }
-
     fn tick(&mut self) {
         if let Some(checks) = &self.writer_checks {
             for (member, status) in checks.try_iter() {
@@ -231,7 +223,7 @@ impl<'a> App<'a> {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key, width, height),
             Event::Paste(text) if !text.is_empty() => match &mut self.layer {
-                Layer::None if !self.showing_run => self.paste_draft(&text),
+                Layer::None if !self.showing_run => self.setup.paste_draft(&text),
                 Layer::Prompt(prompt) => {
                     if let Some(editor) = prompt.focused_editor() {
                         editor.insert(edit::first_line(&text));
@@ -299,7 +291,7 @@ impl<'a> App<'a> {
         }
         match key.code {
             KeyCode::F(1) => self.layer = Layer::Guide(Guide::default()),
-            KeyCode::Char('o') if ctrl => self.activate(Control::Load),
+            KeyCode::Char('o') if ctrl => self.layer = Layer::Prompt(Prompt::open()),
             KeyCode::Char('n') if ctrl => self.activate(Control::Add),
             KeyCode::Char('t') if ctrl => self.activate(Control::Test),
             KeyCode::Char('r') if ctrl => self.start(),
@@ -342,7 +334,7 @@ impl<'a> App<'a> {
                     (!self.local_clipboard.is_empty()).then(|| self.local_clipboard.clone())
                 })
             {
-                self.paste_draft(&text);
+                self.setup.paste_draft(&text);
             }
             return true;
         }
@@ -487,23 +479,8 @@ impl<'a> App<'a> {
 
     fn activate(&mut self, control: Control) {
         match control {
-            Control::Help => self.layer = Layer::Guide(Guide::default()),
-            Control::Load => self.layer = Layer::Prompt(Prompt::open()),
-            Control::Paste => match clipboard::read() {
-                Some(text) if !text.is_empty() => {
-                    self.paste_draft(&text);
-                }
-                Some(_) => self.notify("The clipboard is empty.", Severity::Warning),
-                None => self.notify(
-                    "No clipboard tool found. Paste with your terminal's paste shortcut instead.",
-                    Severity::Warning,
-                ),
-            },
-            Control::Clear => self.setup.replace_draft(String::new()),
             Control::Start => self.start(),
-            Control::Writers | Control::Providers | Control::Readiness => {
-                self.setup.toggle(control)
-            }
+            Control::Writers | Control::Providers => self.setup.toggle(control),
             Control::Add | Control::PickFallback => {
                 let single = control == Control::PickFallback;
                 let models = if single {
@@ -813,12 +790,10 @@ impl<'a> App<'a> {
             );
             let setup = self.setup_height.is_none().then(|| {
                 self.setup_height = Some(height);
-                self.setup
-                    .render_with_style_height(width, height, height, false)
+                self.setup.render_with_style_height(width, height, height)
             });
             frame.dashboard(setup.as_ref());
         } else {
-            let suspended = !matches!(self.layer, Layer::None);
             if let Some(old_height) = self
                 .setup_height
                 .replace(height)
@@ -826,10 +801,10 @@ impl<'a> App<'a> {
             {
                 resized_setup = Some(
                     self.setup
-                        .render_with_style_height(width, height, old_height, suspended),
+                        .render_with_style_height(width, height, old_height),
                 );
             }
-            self.setup.render(&mut frame, suspended);
+            self.setup.render(&mut frame);
         }
         if !matches!(self.layer, Layer::None) {
             frame.cover_setup();
@@ -1062,9 +1037,6 @@ fn event_loop(app: &mut App<'_>) -> io::Result<()> {
             .needs_initial_layout(fallback_dimensions, dimensions)
             .then(|| app.setup.initial_layout(width, height));
         let frame = app.frame(width, height);
-        if initial_layout.is_some() {
-            app.setup.settle_initial_layout();
-        }
         terminal.draw(frame, initial_layout.as_ref())?;
         let poll = Duration::from_millis(90);
         let poll = terminal
