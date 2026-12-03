@@ -2,6 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use std::ops::Range;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -29,6 +30,7 @@ pub struct Editor {
     pub cursor: usize,
     anchor: Option<usize>,
     selecting_with_mouse: bool,
+    vertical_column: Option<usize>,
     history: History,
 }
 
@@ -77,16 +79,24 @@ impl Editor {
 
     pub fn visual_target(&self, columns: usize, row: usize, column: usize) -> usize {
         let lines = layout(&self.text, columns);
-        self.column(&lines[row.min(lines.len() - 1)], column)
+        self.column_in_row(&lines, row.min(lines.len() - 1), column)
     }
 
     pub fn input_target(&self, start: usize, column: usize) -> usize {
         self.column(&(start..self.text.len()), column)
     }
 
+    pub(super) fn move_page(&mut self, lines: &[Range<usize>], distance: isize) {
+        let (row, column) = locate(&self.text, lines, self.cursor);
+        let row = row.saturating_add_signed(distance).min(lines.len() - 1);
+        let target = self.column_in_row(lines, row, column);
+        self.move_to(target, false);
+    }
+
     pub fn select_all(&mut self) {
         self.anchor = Some(0);
         self.cursor = self.text.len();
+        self.vertical_column = None;
         self.history.checkpoint = true;
     }
 
@@ -127,6 +137,7 @@ impl Editor {
             return;
         }
         let before = self.cursor;
+        self.vertical_column = None;
         self.cursor = range.start + value.len();
         let removed = self.text[range.clone()].to_owned();
         let added = value.chars().count();
@@ -192,6 +203,7 @@ impl Editor {
             }
         }
         history.checkpoint = true;
+        self.vertical_column = None;
         to.push(changes);
         true
     }
@@ -258,6 +270,7 @@ impl Editor {
     }
 
     fn move_to(&mut self, cursor: usize, select: bool) {
+        self.vertical_column = None;
         self.history.checkpoint = true;
         if select {
             self.anchor.get_or_insert(self.cursor);
@@ -291,6 +304,7 @@ impl Editor {
                 let line = self.logical_line();
                 self.anchor = Some(line.start);
                 self.cursor = line.end;
+                self.vertical_column = None;
                 false
             }
             KeyCode::Char('a' | 'e') if ctrl => {
@@ -307,9 +321,9 @@ impl Editor {
                 let (row, _) = locate(&self.text, &lines, self.cursor);
                 self.move_to(
                     if event.code == KeyCode::Char('a') {
-                        lines[row].start
+                        self.visual_home(&lines[row])
                     } else {
-                        lines[row].end
+                        self.visual_end(&lines, row)
                     },
                     false,
                 );
@@ -403,6 +417,12 @@ impl Editor {
                 false
             }
             KeyCode::Home | KeyCode::End | KeyCode::Up | KeyCode::Down => {
+                if ctrl && matches!(event.code, KeyCode::Home | KeyCode::End) {
+                    return false;
+                }
+                if !multiline && matches!(event.code, KeyCode::Up | KeyCode::Down) {
+                    return false;
+                }
                 if !multiline && matches!(event.code, KeyCode::Home | KeyCode::End) {
                     let target = if event.code == KeyCode::Home {
                         0
@@ -415,22 +435,61 @@ impl Editor {
                 }
                 let layout = layout(&self.text, columns);
                 let (row, column) = locate(&self.text, &layout, self.cursor);
-                let range = &layout[row];
+                let vertical = matches!(event.code, KeyCode::Up | KeyCode::Down);
+                let goal = column.max(self.vertical_column.unwrap_or_default());
                 let cursor = match event.code {
                     KeyCode::Home if control => 0,
                     KeyCode::End if control => self.text.len(),
-                    KeyCode::Home => range.start,
-                    KeyCode::End => range.end,
-                    KeyCode::Up if row > 0 => self.column(&layout[row - 1], column),
+                    KeyCode::Home => self.visual_home(&layout[row]),
+                    KeyCode::End => self.visual_end(&layout, row),
+                    KeyCode::Up if row > 0 => self.column_in_row(&layout, row - 1, goal),
+                    KeyCode::Up => 0,
                     KeyCode::Down if row + 1 < layout.len() => {
-                        self.column(&layout[row + 1], column)
+                        self.column_in_row(&layout, row + 1, goal)
                     }
+                    KeyCode::Down => self.text.len(),
                     _ => self.cursor,
                 };
                 self.move_to(cursor, select);
+                self.vertical_column = vertical.then_some(goal);
                 false
             }
             _ => false,
+        }
+    }
+
+    fn column_in_row(&self, lines: &[Range<usize>], row: usize, goal: usize) -> usize {
+        self.column(&lines[row], goal)
+            .min(self.visual_end(lines, row))
+    }
+
+    fn visual_end(&self, lines: &[Range<usize>], row: usize) -> usize {
+        let range = &lines[row];
+        if lines
+            .get(row + 1)
+            .is_some_and(|next| next.start == range.end)
+        {
+            self.text[range.clone()]
+                .char_indices()
+                .next_back()
+                .map_or(range.start, |(offset, _)| range.start + offset)
+        } else {
+            range.end
+        }
+    }
+
+    fn visual_home(&self, range: &Range<usize>) -> usize {
+        if *range != self.logical_line() {
+            return range.start;
+        }
+        let indent = self.text[range.clone()]
+            .char_indices()
+            .find(|(_, character)| !crate::preservation::is_space(*character))
+            .map_or(range.start, |(offset, _)| range.start + offset);
+        if self.cursor == range.start || self.cursor > indent {
+            indent
+        } else {
+            range.start
         }
     }
 
@@ -450,7 +509,15 @@ impl Editor {
 fn word_boundaries(text: &str, starts_only: bool) -> impl Iterator<Item = usize> + '_ {
     let mut previous = None;
     text.char_indices().filter_map(move |(offset, character)| {
-        let next = character.is_alphanumeric() || character == '_';
+        // Python's regex word class is letters, numbers and underscore.
+        // Rust's Alphabetic property also includes combining marks.
+        static WORD: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"^[\p{L}\p{N}_]$").unwrap());
+        let next = if character.is_ascii() {
+            character.is_ascii_alphanumeric() || character == '_'
+        } else {
+            WORD.is_match(character.encode_utf8(&mut [0; 4]))
+        };
         let matched = previous.is_some_and(|prior| prior != next && (!starts_only || next));
         previous = Some(next);
         matched.then_some(offset)

@@ -1,7 +1,10 @@
 //! File, writer-price, and action dialogs.
 
 use super::edit::{Editor, input_start};
-use super::terminal::{BACKGROUND, DamageRegion, Frame, LIGHT, PromptMount, SURFACE, Style, width};
+use super::terminal::{
+    BACKGROUND, DamageRegion, Frame, GuideGeometry, LIGHT, MenuGeometry, PromptMount,
+    ReadingGeometry, SURFACE, Style, width,
+};
 use crate::observe::rich_wrap;
 use crate::providers::Member;
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
@@ -9,6 +12,7 @@ use crossterm::style::Color;
 use std::{
     io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 const ACCENT: Color = rgb(254, 166, 43);
@@ -16,6 +20,7 @@ const PROMPT_TEXT: Color = rgb(225, 225, 225);
 const INPUT_BG: Color = rgb(39, 39, 39);
 const COMPACT_INPUT_BG: Color = rgb(38, 38, 38);
 const PRIMARY_BG: Color = rgb(0, 83, 170);
+const CARET_INTERVAL: Duration = Duration::from_millis(500);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::Rgb { r, g, b }
@@ -42,7 +47,12 @@ pub struct Prompt {
     focus: usize,
     reading: bool,
     scroll: usize,
+    hint_scroll: usize,
     mounted: bool,
+    validation_changed: bool,
+    caret_next: Instant,
+    caret_reset: bool,
+    caret_visible: bool,
 }
 
 pub enum PromptAction {
@@ -53,7 +63,10 @@ pub enum PromptAction {
 
 impl Prompt {
     pub fn focused_editor(&mut self) -> Option<&mut Editor> {
-        (!self.reading && self.focus == 0).then_some(&mut self.value)
+        (!self.reading && self.focus == 0).then(|| {
+            self.restart_caret();
+            &mut self.value
+        })
     }
 
     pub fn open() -> Self {
@@ -119,9 +132,11 @@ impl Prompt {
         placeholder: &'static str,
         submit: &'static str,
     ) -> Self {
+        let mut value = Editor::at_end(value);
+        value.select_all();
         Self {
             kind,
-            value: Editor::new(value),
+            value,
             title,
             compact_title,
             hint: instructions.clone(),
@@ -131,39 +146,83 @@ impl Prompt {
             focus: 0,
             reading: false,
             scroll: 0,
+            hint_scroll: 0,
             mounted: false,
+            validation_changed: false,
+            caret_next: Instant::now() + CARET_INTERVAL,
+            caret_reset: true,
+            caret_visible: true,
         }
+    }
+
+    fn restart_caret(&mut self) {
+        self.caret_reset = true;
+        self.caret_visible = true;
     }
 
     pub fn error(&mut self, title: &'static str, message: &str) {
         self.compact_title = title;
         self.hint = format!("{message}\n{}", self.instructions);
+        self.hint_scroll = 0;
         self.focus = 0;
+        self.validation_changed = true;
+        self.restart_caret();
     }
 
-    pub fn key(&mut self, key: KeyEvent, width: usize) -> PromptAction {
+    pub fn key(&mut self, key: KeyEvent, width: usize, height: usize) -> PromptAction {
         if self.reading {
+            let viewport = height.min(30).saturating_sub(1);
             match key.code {
-                KeyCode::Esc | KeyCode::F(1) => self.reading = false,
+                KeyCode::Esc => {
+                    self.reading = false;
+                    self.restart_caret();
+                }
                 KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
                 KeyCode::Down => self.scroll = self.scroll.saturating_add(1),
+                KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(viewport),
+                KeyCode::PageDown => self.scroll = self.scroll.saturating_add(viewport),
                 KeyCode::Home => self.scroll = 0,
                 KeyCode::End => self.scroll = usize::MAX,
                 _ => {}
             }
             return PromptAction::None;
         }
-        let count = if width < 19 { 2 } else { 3 };
+        if self.focus == 0 {
+            self.restart_caret();
+        }
         match key.code {
             KeyCode::Esc => return PromptAction::Close,
             KeyCode::Enter if self.focus == 2 => return PromptAction::Close,
-            KeyCode::Enter => return PromptAction::Submit,
+            KeyCode::Enter if self.focus != 3 => return PromptAction::Submit,
             KeyCode::F(1) => {
                 self.reading = true;
                 self.scroll = 0;
             }
-            KeyCode::Tab => self.focus = (self.focus + 1) % count,
-            KeyCode::BackTab => self.focus = (self.focus + count - 1) % count,
+            KeyCode::Tab | KeyCode::BackTab => {
+                let focusable: Vec<_> = [0, 1, 2, 3]
+                    .into_iter()
+                    .filter(|&field| field != 2 || width >= 19)
+                    .filter(|&field| field != 3 || (height >= 6 && !self.hint.is_empty()))
+                    .collect();
+                let current = focusable
+                    .iter()
+                    .position(|&field| field == self.focus)
+                    .unwrap_or(0);
+                let step = if key.code == KeyCode::Tab {
+                    1
+                } else {
+                    focusable.len() - 1
+                };
+                self.focus = focusable[(current + step) % focusable.len()];
+                if self.focus == 0 {
+                    self.value.select_all();
+                    self.restart_caret();
+                }
+            }
+            KeyCode::Up if self.focus == 3 => self.hint_scroll = self.hint_scroll.saturating_sub(1),
+            KeyCode::Down if self.focus == 3 => {
+                self.hint_scroll = self.hint_scroll.saturating_add(1)
+            }
             _ if self.focus == 0 => {
                 self.value.handle(key, false, usize::MAX);
             }
@@ -175,8 +234,10 @@ impl Prompt {
     pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> PromptAction {
         if self.reading {
             let bottom = (height + height.min(30)) / 2;
-            if y + 1 == bottom {
+            let left = width.saturating_sub(78) / 2;
+            if y + 1 == bottom && (left..left + 9).contains(&x) {
                 self.reading = false;
+                self.restart_caret();
             }
             return PromptAction::None;
         }
@@ -244,7 +305,24 @@ impl Prompt {
         let start = input_start(&self.value, shown);
         let offset = x.saturating_sub(column + inset).min(shown);
         let target = self.value.input_target(start, offset);
-        self.value.pointer(kind, target)
+        let handled = self.value.pointer(kind, target);
+        if handled {
+            self.restart_caret();
+        }
+        handled
+    }
+
+    pub fn scroll_by(&mut self, distance: isize, x: usize, y: usize, width: usize, height: usize) {
+        if self.reading {
+            self.scroll = self.scroll.saturating_add_signed(distance);
+            return;
+        }
+        let g = self.geometry(width, height);
+        let start = g.title_row() + 1;
+        let column = g.left + g.inset();
+        if (start..start + g.help_rows).contains(&y) && (column..column + g.inner()).contains(&x) {
+            self.hint_scroll = self.hint_scroll.saturating_add_signed(distance);
+        }
     }
 
     fn geometry(&self, width: usize, height: usize) -> PromptGeometry {
@@ -310,9 +388,14 @@ impl Prompt {
     }
 
     pub fn render(&mut self, frame: &mut Frame) {
-        if self.reading {
-            render_reading(frame, self.title, &self.hint, &mut self.scroll);
-            return;
+        let now = Instant::now();
+        if self.focus == 0 && self.caret_next <= now {
+            // Textual consumes a reset at the next scheduled tick before it
+            // starts a new interval.
+            if !std::mem::take(&mut self.caret_reset) {
+                self.caret_visible = self.reading || !self.caret_visible;
+            }
+            self.caret_next = now + CARET_INTERVAL;
         }
         let g = self.geometry(frame.width, frame.height);
         if g.width == 0 || g.height == 0 {
@@ -327,6 +410,10 @@ impl Prompt {
             columns: g.left..g.left + g.width,
         };
         frame.modal_box(&box_area);
+        frame.prompt_bounds(box_area.clone());
+        if std::mem::take(&mut self.validation_changed) {
+            frame.prompt_refresh(box_area.clone());
+        }
         if !g.compact {
             let bar = |character: char| format!("█{}█", character.to_string().repeat(g.width - 2));
             frame.text(g.left, g.top, &bar('▀'), g.width, edge);
@@ -363,6 +450,9 @@ impl Prompt {
         frame.widget_boundary(x + inner, y);
         if g.compact && (title_w == 0 || title_w + 9 <= inner) {
             let column = if title_w == 0 { x } else { x + title_w + 2 };
+            if title_w > 0 {
+                frame.fill(x + title_w, y, 2, 1, edge.bold());
+            }
             let help = if g.width >= 16 && g.width < 19 {
                 "F1 Help Esc back"
             } else {
@@ -378,14 +468,23 @@ impl Prompt {
             frame.segment(column, y);
             frame.segment(column + width(help), y);
         }
-        for (i, text) in rich_wrap(&self.hint, inner)
+        let help = rich_wrap(&self.hint, inner);
+        let hint_style =
+            if matches!(self.kind, PromptKind::Price(_)) && self.hint != self.instructions {
+                Style::new(rgb(255, 107, 107), SURFACE)
+            } else {
+                ink
+            };
+        self.hint_scroll = self.hint_scroll.min(help.len().saturating_sub(g.help_rows));
+        for (i, text) in help
             .iter()
+            .skip(self.hint_scroll)
             .take(g.help_rows)
             .enumerate()
         {
             let row = y + i + 1;
             let text = text.trim_end();
-            frame.text(x, row, text, inner, ink);
+            frame.text(x, row, text, inner, hint_style);
             frame.segment(x, row);
             frame.segment(x + width(text), row);
             frame.widget_boundary(x, row);
@@ -397,6 +496,11 @@ impl Prompt {
         if cancel_w > 0 {
             self.render_button(frame, &g, x + submit_w + 1, cancel_w, cancel, false);
         }
+        if !g.compact {
+            for row in g.button_row() - 1..=g.button_row() + 1 {
+                frame.widget_boundary(x + inner, row);
+            }
+        }
         if !self.mounted {
             self.mounted = true;
             let mut unfocused = frame.clone();
@@ -407,20 +511,25 @@ impl Prompt {
                 g.button_row() - 1..g.button_row() + 2
             };
             let input_end = g.input_row() + if g.compact { 1 } else { 2 };
+            let mut buttons = vec![x..x + submit_w];
+            if cancel_w > 0 {
+                buttons.push(x + submit_w + 1..x + submit_w + 1 + cancel_w);
+            }
             frame.prompt_mount(PromptMount {
                 first: box_area,
-                second: vec![
-                    DamageRegion {
-                        rows: g.title_row()..input_end,
-                        columns: x..x + inner,
-                    },
-                    DamageRegion {
-                        rows: button_rows,
-                        columns: x..x + submit_w + usize::from(cancel_w > 0) + cancel_w,
-                    },
-                ],
+                input: DamageRegion {
+                    rows: g.title_row()..input_end,
+                    columns: x..x + inner,
+                },
+                buttons,
+                button_rows,
                 unfocused: Box::new(unfocused),
+                dashboard: matches!(self.kind, PromptKind::Save),
             });
+        }
+        if self.reading {
+            frame.dim_for_modal();
+            render_reading(frame, self.title, &self.hint, &mut self.scroll);
         }
     }
 
@@ -510,7 +619,8 @@ impl Prompt {
                 let selected = selected.start.max(start)..selected.end;
                 let index = inner_x + width(&self.value.text[start..selected.start]);
                 let take = inner_w.saturating_sub(index - inner_x);
-                let style = Style::new(LIGHT, rgb(0, 47, 84));
+                let selection = rgb(if g.compact { 44 } else { 45 }, 78, 116);
+                let style = Style::new(LIGHT, selection);
                 frame.text(index, y, &self.value.text[selected.clone()], take, style);
                 frame.segment(index, y);
                 frame.segment(index + width(&self.value.text[selected]).min(take), y);
@@ -523,10 +633,14 @@ impl Prompt {
             };
             let at_cursor = value[value_offset..].chars().next().unwrap_or(' ');
             let length = super::terminal::width(&at_cursor.to_string()).max(1);
-            let style = Style::new(BACKGROUND, LIGHT);
-            frame.text(inner_x + cursor, y, &at_cursor.to_string(), length, style);
-            frame.segment(inner_x + cursor, y);
-            frame.segment(inner_x + cursor + length, y);
+            frame.prompt_blink_at(self.caret_next);
+            if self.reading || self.caret_visible {
+                let style = Style::new(BACKGROUND, LIGHT);
+                frame.save_prompt_caret_underlay(inner_x + cursor, y, length);
+                frame.text(inner_x + cursor, y, &at_cursor.to_string(), length, style);
+                frame.segment(inner_x + cursor, y);
+                frame.segment(inner_x + cursor + length, y);
+            }
             frame.cursor_to(inner_x + cursor + usize::from(!g.compact), y);
         }
     }
@@ -570,16 +684,14 @@ impl Prompt {
             let padding = w.saturating_sub(label_width) / 2;
             frame.fill(x + padding, y, label_width.min(w), 1, style);
             frame.centered(x, y, title, w, style);
-            if w > 2 {
-                frame.segment(x + 1, y);
-                frame.segment(x + w - 1, y);
-            }
         }
         let top = if g.compact { y } else { y - 1 };
         let bottom = if g.compact { y } else { y + 1 };
         for row in top..=bottom {
             frame.widget_boundary(x, row);
             frame.widget_boundary(x + w, row);
+            frame.segment(x, row);
+            frame.segment(x + w, row);
         }
     }
 }
@@ -626,11 +738,13 @@ pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mu
     let base = Style::new(PROMPT_TEXT, SURFACE).bold();
     let background = Style::new(Color::Reset, SURFACE);
     let footer = Style::new(rgb(226, 226, 226), COMPACT_INPUT_BG);
-    frame.fill(left, top, w, h, background);
-    frame.modal_box(&DamageRegion {
+    let columns = left..left + w;
+    let box_region = DamageRegion {
         rows: top..top + h,
-        columns: left..left + w,
-    });
+        columns: columns.clone(),
+    };
+    frame.fill(left, top, w, h, background);
+    frame.modal_box(&box_region);
     let contents = format!("{title}\n\n{details}");
     let lines = rich_wrap(&contents, w);
     *scroll = (*scroll).min(lines.len().saturating_sub(h - 1));
@@ -649,6 +763,20 @@ pub fn render_reading(frame: &mut Frame, title: &str, details: &str, scroll: &mu
     if frame.width >= 21 {
         frame.text(left + 9, y, "  ↑↓ Scroll", w.saturating_sub(9), footer);
     }
+    frame.reading_geometry(ReadingGeometry {
+        frame: GuideGeometry {
+            box_region,
+            content_region: DamageRegion {
+                rows: top..top + lines.len().saturating_sub(*scroll).min(h - 1),
+                columns: columns.clone(),
+            },
+            footer_region: DamageRegion {
+                rows: y..y + 1,
+                columns,
+            },
+        },
+        footer_ink: footer,
+    });
 }
 
 pub struct Menu<A> {
@@ -657,6 +785,8 @@ pub struct Menu<A> {
     selected: usize,
     offset: usize,
     hits: Vec<(usize, usize)>,
+    reveal: bool,
+    detail_colors: Vec<Color>,
 }
 
 impl<A: Clone> Menu<A> {
@@ -667,7 +797,14 @@ impl<A: Clone> Menu<A> {
             selected,
             offset: 0,
             hits: Vec::new(),
+            reveal: true,
+            detail_colors: Vec::new(),
         }
+    }
+
+    pub fn with_detail_colors(mut self, colors: Vec<Color>) -> Self {
+        self.detail_colors = colors;
+        self
     }
 
     pub fn key(&mut self, key: KeyEvent, height: usize) -> Option<A> {
@@ -701,7 +838,25 @@ impl<A: Clone> Menu<A> {
             index = candidate;
         }
         self.selected = index;
+        self.reveal = true;
         None
+    }
+
+    pub fn scroll_by(&mut self, distance: isize) {
+        self.reveal = false;
+        self.offset = self.offset.saturating_add_signed(distance);
+    }
+
+    pub fn cancel_hit(&self, x: usize, y: usize, width: usize, height: usize) -> bool {
+        let (left, top, w, h) = menu_geometry(width, height);
+        if height < 6 || y != top + h - 1 {
+            return false;
+        }
+        let label = menu_keys(width);
+        let start = left
+            + w.saturating_sub(super::terminal::width(label) + 9) / 2
+            + super::terminal::width(label);
+        (start..start + 9).contains(&x)
     }
 
     pub fn click(&mut self, x: usize, y: usize, width: usize, height: usize) -> Option<A> {
@@ -746,14 +901,14 @@ impl<A: Clone> Menu<A> {
                 "─".repeat(w.saturating_sub(width(&label) + 5))
             );
             frame.text(left, top, &title, w, border);
-            frame.text(
-                left,
-                top + menu_h - 1,
-                &format!("╰{}╯", "─".repeat(w - 2)),
-                w,
-                border,
-            );
-            for y in top + 1..top + menu_h - 1 {
+            for offset in [1, 2, width(&label) + 4, w - 1] {
+                frame.segment(left + offset, top);
+            }
+            let bottom = top + menu_h - 1;
+            frame.text(left, bottom, &format!("╰{}╯", "─".repeat(w - 2)), w, border);
+            frame.segment(left + 1, bottom);
+            frame.segment(left + w - 1, bottom);
+            for y in top + 1..bottom {
                 frame.text(left, y, "│", 1, border);
                 frame.text(left + w - 1, y, "│", 1, border);
                 frame.segment(left + 1, y);
@@ -761,24 +916,37 @@ impl<A: Clone> Menu<A> {
             }
         }
 
-        let content_lines: Vec<(usize, String)> = self
+        let content_lines: Vec<(usize, String, Option<Color>)> = self
             .rows
             .iter()
             .enumerate()
             .flat_map(|(option, (label, _))| {
-                rich_wrap(label, body_w)
+                let (summary, detail) = self
+                    .detail_colors
+                    .get(option)
+                    .and_then(|&color| label.split_once('\n').map(|(a, b)| (a, Some((b, color)))))
+                    .unwrap_or((label, None));
+                rich_wrap(summary, body_w)
                     .into_iter()
-                    .map(move |line| (option, line))
+                    .map(move |line| (option, line, None))
+                    .chain(detail.into_iter().flat_map(move |(text, color)| {
+                        rich_wrap(text, body_w)
+                            .into_iter()
+                            .map(move |line| (option, line, Some(color)))
+                    }))
             })
             .collect();
-        let start = content_lines.partition_point(|(option, _)| *option < self.selected);
-        let end = content_lines.partition_point(|(option, _)| *option <= self.selected);
-        self.offset = self.offset.min(start).max(end.saturating_sub(body_height));
+        let start = content_lines.partition_point(|(option, _, _)| *option < self.selected);
+        let end = content_lines.partition_point(|(option, _, _)| *option <= self.selected);
+        if self.reveal {
+            self.offset = self.offset.min(start).max(end.saturating_sub(body_height));
+            self.reveal = false;
+        }
         self.offset = self
             .offset
             .min(content_lines.len().saturating_sub(body_height));
         self.hits.clear();
-        for (i, (option, text)) in content_lines
+        for (i, (option, text, color)) in content_lines
             .iter()
             .skip(self.offset)
             .take(body_height)
@@ -795,25 +963,53 @@ impl<A: Clone> Menu<A> {
                 normal
             };
             frame.fill(left + margin, y, body_w, 1, style);
-            frame.text(left + margin, y, text, body_w, style);
+            let text_style = if self.detail_colors.get(*option).is_some() {
+                style.bold()
+            } else {
+                style
+            };
+            frame.text(
+                left + margin,
+                y,
+                text,
+                body_w,
+                color.map_or(text_style, |fg| Style { fg, ..text_style }),
+            );
             frame.segment(left + margin, y);
+            frame.segment(left + margin + width(text).min(body_w), y);
             self.hits.push((y, *option));
         }
+        let footer_ink = Style::new(PROMPT_TEXT, SURFACE);
+        let columns = left..left + w;
         if bordered {
             let y = top + h - 1;
-            let label = if frame.width >= 36 {
-                "↑↓ Move  Enter Select  "
-            } else if frame.width >= 22 {
-                "↑↓  Enter  "
-            } else {
-                ""
-            };
-            let footer = Style::new(PROMPT_TEXT, SURFACE);
+            let label = menu_keys(frame.width);
             frame.fill(left, y, w, 1, Style::new(Color::Reset, SURFACE));
             let x = left + w.saturating_sub(width(label) + 9) / 2;
-            frame.text(x, y, label, w, footer);
-            frame.text(x + width(label), y, "Esc Close", w, footer.underline());
+            frame.text(x, y, label, w, footer_ink);
+            frame.text(x + width(label), y, "Esc Close", w, footer_ink.underline());
         }
+        frame.menu_geometry(MenuGeometry {
+            list: DamageRegion {
+                rows: top..top + menu_h,
+                columns: columns.clone(),
+            },
+            footer: bordered.then(|| DamageRegion {
+                rows: top + h - 1..top + h,
+                columns,
+            }),
+            footer_ink,
+        });
+    }
+}
+
+fn menu_keys(width: usize) -> &'static str {
+    if width >= 36 {
+        "↑↓ Move  Enter Select  "
+    } else if width >= 22 {
+        "↑↓  Enter  "
+    } else {
+        ""
     }
 }
 
@@ -824,7 +1020,8 @@ fn menu_geometry(width: usize, height: usize) -> (usize, usize, usize, usize) {
 }
 
 fn unquote(path: &str) -> &str {
-    path.trim().trim_matches(['\'', '"'])
+    path.trim_matches(crate::preservation::is_space)
+        .trim_matches(['\'', '"'])
 }
 
 pub fn prompt_path(path: &str) -> PathBuf {
@@ -858,10 +1055,34 @@ pub fn read_draft(path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyModifiers;
+
+    #[test]
+    fn typing_replaces_the_prefilled_price() {
+        let member = Member {
+            provider: "groq".into(),
+            model: "fixture-metered".into(),
+            price_in: Some(0.004),
+            price_out: Some(0.044),
+            unmetered: false,
+        };
+        let mut prompt = Prompt::price(&member);
+        assert_eq!(prompt.value.selected_text(), Some("0.004,0.044"));
+        prompt.key(
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE),
+            150,
+            40,
+        );
+        assert_eq!(prompt.value.text, "f");
+    }
 
     #[test]
     fn file_prompt_preserves_pathlib_error_cases() {
         assert_eq!(prompt_path("''"), PathBuf::from("."));
+        assert_eq!(
+            prompt_path("\u{1c} 'draft.txt' \u{1c}"),
+            PathBuf::from("draft.txt")
+        );
         assert_eq!(
             read_draft("''").unwrap_err(),
             "Cannot open this file. Is a directory. Check the file path and try again."

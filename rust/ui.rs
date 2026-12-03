@@ -34,7 +34,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use terminal::{Frame, LIGHT, PANEL, RED, Style, Terminal};
+use terminal::{DamageRegion, Frame, LIGHT, Style, Terminal, rgb};
 
 const TEST_PROMPT: &str = "CURRENT TEXT:\nIt is, truly, a robust and seamless tool.\n\nFOCUS FOR THIS ATTEMPT: Cut filler and stock words. Change nothing else.";
 
@@ -57,8 +57,14 @@ enum Replace {
 
 struct Notice {
     text: String,
-    error: bool,
+    severity: Severity,
     expires: Instant,
+}
+
+enum Severity {
+    Information,
+    Warning,
+    Error,
 }
 
 struct App<'a> {
@@ -70,11 +76,18 @@ struct App<'a> {
     showing_run: bool,
     has_finished: bool,
     delivery: Option<Result<bool, String>>,
-    notice: Option<Notice>,
+    notices: Vec<Notice>,
+    notice_hits: Vec<(usize, DamageRegion)>,
+    pending_notices: usize,
     local_clipboard: String,
     writer_checks: Option<Receiver<(Member, String)>>,
     judges: Option<Receiver<Vec<String>>>,
     running: bool,
+    setup_height: Option<usize>,
+    reused_result: bool,
+    picker_button_press: Option<Frame>,
+    picker_price: bool,
+    accepted_picker_price: bool,
 }
 
 impl<'a> App<'a> {
@@ -105,11 +118,18 @@ impl<'a> App<'a> {
             showing_run: false,
             has_finished: false,
             delivery: None,
-            notice: None,
+            notices: Vec::new(),
+            notice_hits: Vec::new(),
+            pending_notices: 0,
             local_clipboard: String::new(),
             writer_checks: None,
             judges,
             running: true,
+            setup_height: None,
+            reused_result: false,
+            picker_button_press: None,
+            picker_price: false,
+            accepted_picker_price: false,
         }
     }
 
@@ -125,8 +145,11 @@ impl<'a> App<'a> {
             let problems = self.setup.problems(&settings);
             self.setup.problems_open = !problems.is_empty();
             if !problems.is_empty() {
+                self.setup.refresh_validation = true;
                 if self.setup.draft.text.trim().is_empty() {
                     self.setup.select(Control::Draft);
+                } else {
+                    self.setup.reveal_problems = true;
                 }
                 return;
             }
@@ -151,7 +174,6 @@ impl<'a> App<'a> {
                 self.has_finished = false;
                 self.delivery = None;
                 self.setup.start_problem = None;
-                self.notice = None;
             }
             Err(message) => self.setup.start_problem = Some(message),
         }
@@ -182,13 +204,8 @@ impl<'a> App<'a> {
         if let Layer::Picker(picker) = &mut self.layer {
             picker.tick();
         }
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| Instant::now() >= notice.expires)
-        {
-            self.notice = None;
-        }
+        let now = Instant::now();
+        self.notices.retain(|notice| now < notice.expires);
         let Some(run) = self
             .last_run
             .as_mut()
@@ -203,21 +220,25 @@ impl<'a> App<'a> {
         let error = delivery.as_ref().err().cloned();
         self.delivery = Some(delivery);
         if let Some(error) = error {
-            self.notify(error, true);
+            self.notify(error, Severity::Error);
         } else if !self.dashboard.finish() {
-            self.notify("The run ended. Press t to view the result.", false);
+            self.notify(
+                "The run ended. Press t to view the result.",
+                Severity::Information,
+            );
         }
         if self.options["no_hold"] == true {
             self.running = false;
         }
     }
 
-    fn notify(&mut self, text: impl Into<String>, error: bool) {
-        self.notice = Some(Notice {
+    fn notify(&mut self, text: impl Into<String>, severity: Severity) {
+        self.notices.push(Notice {
             text: text.into(),
-            error,
-            expires: Instant::now() + Duration::from_secs(4),
+            severity,
+            expires: Instant::now() + Duration::from_secs(5),
         });
+        self.pending_notices += 1;
     }
 
     fn event(&mut self, event: Event, width: usize, height: usize) {
@@ -260,7 +281,7 @@ impl<'a> App<'a> {
                 return;
             }
             Layer::Prompt(prompt) => {
-                match prompt.key(key, width) {
+                match prompt.key(key, width, height) {
                     PromptAction::Submit => self.submit_prompt(),
                     PromptAction::Close => self.layer = Layer::None,
                     PromptAction::None => {}
@@ -316,8 +337,8 @@ impl<'a> App<'a> {
             KeyCode::Char('r') if ctrl => self.start(true),
             KeyCode::Tab => self.setup.tab(false),
             KeyCode::BackTab => self.setup.tab(true),
-            KeyCode::PageUp => self.setup.scroll(-(height.saturating_sub(2) as isize)),
-            KeyCode::PageDown => self.setup.scroll(height.saturating_sub(2) as isize),
+            KeyCode::PageUp => self.setup.page(-1, height),
+            KeyCode::PageDown => self.setup.page(1, height),
             KeyCode::Enter | KeyCode::Up | KeyCode::Down | KeyCode::Char(' ')
                 if matches!(self.setup.focus, Control::Field(0 | 3)) =>
             {
@@ -338,7 +359,7 @@ impl<'a> App<'a> {
                 self.activate(Control::Price)
             }
             KeyCode::Char('t') if self.setup.focus == Control::Team => self.activate(Control::Test),
-            _ => self.setup.key(key, width),
+            _ => self.setup.key(key),
         }
     }
 
@@ -382,24 +403,39 @@ impl<'a> App<'a> {
     fn mouse(&mut self, mouse: MouseEvent, width: usize, height: usize) {
         let x = mouse.column as usize;
         let y = mouse.row as usize;
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some((index, _)) = self
+                .notice_hits
+                .iter()
+                .find(|(_, area)| area.rows.contains(&y) && area.columns.contains(&x))
+        {
+            self.notices.remove(*index);
+            self.notice_hits.clear();
+            return;
+        }
         if matches!(
             mouse.kind,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
         ) {
             let distance = if mouse.kind == MouseEventKind::ScrollUp {
-                -3
+                -2
             } else {
-                3
+                2
             };
             match &mut self.layer {
                 Layer::None if self.showing_run => self.dashboard.scroll(distance),
-                Layer::None => self.setup.scroll(distance),
+                Layer::None => self.setup.scroll_at(distance, x, y, height),
+                Layer::Guide(guide) => guide.scroll_by(distance),
+                Layer::Prompt(prompt) => prompt.scroll_by(distance, x, y, width, height),
                 Layer::Picker(picker) => picker.scroll(distance, x, y),
-                _ => {}
+                Layer::Sections(menu) => menu.scroll_by(distance),
+                Layer::Replace(menu) => menu.scroll_by(distance),
+                Layer::Choices(_, menu) => menu.scroll_by(distance),
             }
+            return;
         }
         let editor_handled = match &mut self.layer {
-            Layer::None if !self.showing_run => self.setup.pointer(mouse.kind, x, y, width, height),
+            Layer::None if !self.showing_run => self.setup.pointer(mouse.kind, x, y, width),
             Layer::Prompt(prompt) => prompt.pointer(mouse.kind, x, y, width, height),
             Layer::Picker(picker) => picker.pointer(mouse.kind, x, y, width, height),
             _ => false,
@@ -427,18 +463,24 @@ impl<'a> App<'a> {
                 self.apply_picker(action, single);
             }
             Layer::Sections(menu) => {
-                if let Some(action) = menu.click(x, y, width, height) {
+                if menu.cancel_hit(x, y, width, height) {
+                    self.layer = Layer::None;
+                } else if let Some(action) = menu.click(x, y, width, height) {
                     self.layer = Layer::None;
                     self.action(action);
                 }
             }
             Layer::Replace(menu) => {
-                if let Some(action) = menu.click(x, y, width, height) {
+                if menu.cancel_hit(x, y, width, height) {
+                    self.layer = Layer::None;
+                } else if let Some(action) = menu.click(x, y, width, height) {
                     self.replace_action(action);
                 }
             }
             Layer::Choices(index, menu) => {
-                if let Some(selection) = menu.click(x, y, width, height) {
+                if menu.cancel_hit(x, y, width, height) {
+                    self.layer = Layer::None;
+                } else if let Some(selection) = menu.click(x, y, width, height) {
                     self.setup.choose(*index, selection);
                     self.layer = Layer::None;
                 }
@@ -447,7 +489,17 @@ impl<'a> App<'a> {
             Layer::None => {
                 if let Some(control) = self.setup.click(x, y) {
                     if !matches!(control, Control::Draft | Control::Team) {
+                        if control == Control::PickFallback {
+                            let mut pressed = Frame::new(width, height);
+                            self.setup.render_fallback_press(&mut pressed);
+                            self.picker_button_press = Some(pressed);
+                        }
                         self.activate(control);
+                        if control == Control::PickFallback
+                            && let Layer::Picker(picker) = &mut self.layer
+                        {
+                            picker.opened_by_pointer();
+                        }
                     }
                 }
             }
@@ -468,6 +520,7 @@ impl<'a> App<'a> {
                         .is_some_and(|member| member.problem().is_some())
                 {
                     self.activate(Control::PriceFallback);
+                    self.picker_price = matches!(self.layer, Layer::Prompt(_));
                 }
             }
             PickerAction::None => {}
@@ -483,10 +536,10 @@ impl<'a> App<'a> {
                     self.setup.draft.insert(&text);
                     self.setup.select(Control::Draft);
                 }
-                Some(_) => self.notify("The clipboard is empty.", true),
+                Some(_) => self.notify("The clipboard is empty.", Severity::Warning),
                 None => self.notify(
                     "No clipboard tool found. Paste with your terminal's paste shortcut instead.",
-                    true,
+                    Severity::Warning,
                 ),
             },
             Control::Clear => self.setup.replace_draft(String::new()),
@@ -514,7 +567,7 @@ impl<'a> App<'a> {
                     {
                         self.layer = Layer::Prompt(Prompt::price(member));
                     } else {
-                        self.notify(setup::price_text(member), false);
+                        self.notify(setup::price_text(member), Severity::Information);
                     }
                 }
             }
@@ -564,7 +617,7 @@ impl<'a> App<'a> {
 
     fn test_team(&mut self) {
         if self.setup.team.is_empty() && self.setup.fallback.is_none() {
-            self.notify("Add a writer first.", true);
+            self.notify("Add a writer first.", Severity::Warning);
             return;
         }
         self.setup.writers_open = true;
@@ -632,11 +685,11 @@ impl<'a> App<'a> {
             Action::Copy if !alive => {
                 let result = run.output();
                 if clipboard::write(&result) {
-                    self.notify("Result copied to the clipboard.", false);
+                    self.notify("Result copied to the clipboard.", Severity::Information);
                 } else {
                     let _ = terminal_copy(&result);
                     self.local_clipboard = result;
-                    self.notify("The app asked the terminal to copy the result. If paste fails, press w to save it.", true);
+                    self.notify("The app asked the terminal to copy the result. If paste fails, press w to save it.", Severity::Warning);
                 }
             }
             Action::Save if !alive => {
@@ -645,11 +698,10 @@ impl<'a> App<'a> {
             Action::Reuse if !alive => {
                 self.setup.replace_draft(run.output());
                 self.showing_run = false;
-                self.notice = None;
+                self.reused_result = true;
             }
             Action::Back if !alive => {
                 self.showing_run = false;
-                self.notice = None;
             }
             _ => self.dashboard.apply(action, &run.state, alive),
         }
@@ -668,7 +720,10 @@ impl<'a> App<'a> {
                 Err(message) => prompt.error("File did not open", &message),
             },
             PromptKind::Save => {
-                let target = prompt.value.text.trim();
+                let target = prompt
+                    .value
+                    .text
+                    .trim_matches(crate::preservation::is_space);
                 if target.is_empty() {
                     self.layer = Layer::None;
                 } else {
@@ -679,6 +734,8 @@ impl<'a> App<'a> {
             PromptKind::Price(spec) => match providers::parse_price(&prompt.value.text) {
                 Ok(price) => {
                     self.setup.price(spec, price);
+                    self.accepted_picker_price = self.picker_price;
+                    self.picker_price = false;
                     self.layer = Layer::None;
                 }
                 Err(_) => prompt.error(
@@ -715,7 +772,7 @@ impl<'a> App<'a> {
             Ok(expanded) => expanded,
             Err(reason) => {
                 let name = path.display().to_string();
-                self.notify(format!("Could not save {name}. {reason}"), true);
+                self.notify(format!("Could not save {name}. {reason}"), Severity::Error);
                 self.layer = Layer::Prompt(Prompt::save(&run_dir, name));
                 return;
             }
@@ -795,17 +852,21 @@ impl<'a> App<'a> {
                     dialog::reason(&error)
                 };
                 let name = path.display().to_string();
-                self.notify(format!("Could not save {name}. {reason}"), true);
+                self.notify(format!("Could not save {name}. {reason}"), Severity::Error);
                 self.layer = Layer::Prompt(Prompt::save(&run_dir, name));
             }
             return;
         }
         self.layer = Layer::None;
-        self.notify(format!("Saved to {}", path.display()), false);
+        self.notify(
+            format!("Saved to {}", path.display()),
+            Severity::Information,
+        );
     }
 
     fn frame(&mut self, width: usize, height: usize) -> Frame {
         let mut frame = Frame::new(width, height);
+        let mut resized_setup = None;
         if let Some(run) = self.last_run.as_ref().filter(|_| self.showing_run) {
             self.dashboard.render(
                 &mut frame,
@@ -813,8 +874,25 @@ impl<'a> App<'a> {
                 run.alive(),
                 &run.output(),
             );
+            let setup = self.setup_height.is_none().then(|| {
+                self.setup_height = Some(height);
+                self.setup
+                    .render_with_style_height(width, height, height, false)
+            });
+            frame.dashboard(setup.as_ref());
         } else {
-            self.setup.render(&mut frame);
+            let suspended = !matches!(self.layer, Layer::None);
+            if let Some(old_height) = self
+                .setup_height
+                .replace(height)
+                .filter(|&old| old != height)
+            {
+                resized_setup = Some(
+                    self.setup
+                        .render_with_style_height(width, height, old_height, suspended),
+                );
+            }
+            self.setup.render(&mut frame, suspended);
         }
         if !matches!(self.layer, Layer::None) {
             frame.cover_setup();
@@ -829,18 +907,84 @@ impl<'a> App<'a> {
             Layer::Replace(menu) => menu.render(&mut frame),
             Layer::Choices(_, menu) => menu.render(&mut frame),
         }
-        if let Some(notice) = &self.notice {
-            let style = Style::new(if notice.error { RED } else { LIGHT }, PANEL);
-            let w = width.min(61);
-            let x = width.saturating_sub(w);
-            let lines = terminal::wrap(&notice.text, w.saturating_sub(2));
-            let y = height.saturating_sub(lines.len() + 2);
-            frame.fill(x, y, w, lines.len(), style);
-            for (i, line) in lines.iter().enumerate() {
-                frame.text(x + 1, y + i, line, w.saturating_sub(2), style);
-            }
+        if let Some(before_resize) = resized_setup {
+            frame.resize_underlay(before_resize);
         }
+        if let Some(pressed) = self.picker_button_press.take() {
+            frame.picker_setup_press(pressed);
+        }
+        if matches!(self.layer, Layer::Prompt(_)) && self.picker_price {
+            frame.mark_picker_price();
+        } else {
+            self.picker_price = false;
+        }
+        if std::mem::take(&mut self.accepted_picker_price) {
+            frame.mark_accepted_picker_price();
+        }
+        let pending = std::mem::take(&mut self.pending_notices);
+        if std::mem::take(&mut self.reused_result) {
+            frame.mark_reused_result();
+        } else if pending > 0 && matches!(self.layer, Layer::None) {
+            let mut underlay = frame.clone();
+            Self::paint_notices(
+                &mut underlay,
+                &self.notices[..self.notices.len().saturating_sub(pending)],
+            );
+            frame.before_notices(underlay);
+        }
+        self.notice_hits = Self::paint_notices(&mut frame, &self.notices);
         frame
+    }
+
+    fn paint_notices(frame: &mut Frame, notices: &[Notice]) -> Vec<(usize, DamageRegion)> {
+        use crossterm::style::Color;
+
+        let mut hits = Vec::new();
+        let width = 60.min(frame.width.saturating_sub(2) / 2);
+        if width < 4 {
+            return hits;
+        }
+        let x = frame.width - width - 2;
+        let content_width = width - 3;
+        let background = rgb(52, 63, 73);
+        let fill = Style::new(Color::Reset, background);
+        let text = Style::new(LIGHT, background);
+        let mut bottom = frame.height.saturating_sub(1);
+        for (index, notice) in notices.iter().enumerate().rev() {
+            if bottom == 0 {
+                break;
+            }
+            let lines = crate::observe::rich_wrap(&notice.text, content_width);
+            let height = lines.len() + 2;
+            let top = bottom.saturating_sub(height);
+            let clip = height.saturating_sub(bottom);
+            let area = DamageRegion {
+                columns: x..x + width,
+                rows: top..bottom,
+            };
+            frame.modal_box(&area);
+            frame.fill(x, top, width, bottom - top, fill);
+            let color = match notice.severity {
+                Severity::Information => rgb(78, 191, 113),
+                Severity::Warning => rgb(255, 166, 43),
+                Severity::Error => rgb(186, 60, 91),
+            };
+            for row in top..bottom {
+                frame.text(x, row, "▌", 1, Style::new(color, background));
+                frame.segment(x + width, row);
+                if let Some(line) = (row - top + clip)
+                    .checked_sub(1)
+                    .and_then(|line| lines.get(line))
+                {
+                    frame.segment(x + width - 1, row);
+                    frame.text(x + 2, row, line.trim_end(), content_width, text);
+                }
+            }
+            frame.notice_geometry(area.clone());
+            hits.push((index, area));
+            bottom = top.saturating_sub(1);
+        }
+        hits
     }
 }
 
@@ -988,25 +1132,53 @@ pub fn run(settings: Value, text: &str, options: &Value) -> i32 {
 
 fn event_loop(app: &mut App<'_>) -> io::Result<()> {
     let mut terminal = Terminal::open()?;
-    let mut dimensions = crossterm::terminal::size()?;
+    let terminal_size = |(width, height): (u16, u16)| {
+        (
+            if width == 0 { 80 } else { width },
+            if height == 0 { 24 } else { height },
+        )
+    };
+    let reported_size = crossterm::terminal::size().unwrap_or_default();
+    let fallback_dimensions = reported_size.0 == 0 || reported_size.1 == 0;
+    let mut dimensions = terminal_size(reported_size);
     while app.running {
         app.tick();
         if !app.running {
             break;
         }
-        terminal.draw(app.frame(dimensions.0 as usize, dimensions.1 as usize))?;
-        if event::poll(Duration::from_millis(90))? {
-            let event = event::read()?;
-            if let Event::Resize(width, height) = event {
-                dimensions = (width, height);
-            }
-            app.event(event, dimensions.0 as usize, dimensions.1 as usize);
-            while app.running && event::poll(Duration::ZERO)? {
+        let (width, height) = (usize::from(dimensions.0), usize::from(dimensions.1));
+        let initial_layout = terminal
+            .needs_initial_layout(fallback_dimensions, dimensions)
+            .then(|| app.setup.initial_layout(width, height));
+        let frame = app.frame(width, height);
+        if initial_layout.is_some() {
+            app.setup.settle_initial_layout();
+        }
+        terminal.draw(frame, initial_layout.as_ref())?;
+        let poll = Duration::from_millis(90);
+        let poll = terminal
+            .time_until_refresh()
+            .map_or(poll, |blink| blink.min(poll));
+        if event::poll(poll)? {
+            loop {
                 let event = event::read()?;
                 if let Event::Resize(width, height) = event {
-                    dimensions = (width, height);
+                    dimensions = terminal_size((width, height));
                 }
-                app.event(event, dimensions.0 as usize, dimensions.1 as usize);
+                let width = usize::from(dimensions.0);
+                let height = usize::from(dimensions.1);
+                if !app.showing_run
+                    && matches!(app.layer, Layer::None)
+                    && app.setup.focus == Control::Draft
+                    && matches!(event, Event::Key(key) if key.kind != KeyEventKind::Release && (key.code == KeyCode::F(1) || key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('n' | 'o'))))
+                    && terminal.reveal_setup_caret_before_modal()
+                {
+                    terminal.draw(app.frame(width, height), None)?;
+                }
+                app.event(event, width, height);
+                if !app.running || !event::poll(Duration::ZERO)? {
+                    break;
+                }
             }
         }
     }

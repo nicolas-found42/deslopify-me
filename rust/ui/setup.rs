@@ -138,6 +138,13 @@ impl Fragment {
 
 type Rows = Vec<Vec<Fragment>>;
 
+struct WriterRefresh {
+    team: Range<usize>,
+    fallback: Range<usize>,
+}
+
+const FOCUSED_WRITER_SURFACE: crossterm::style::Color = rgb(39, 39, 39);
+
 const PROBLEM_INK: Style = Style::new(
     crossterm::style::Color::Rgb {
         r: 209,
@@ -146,12 +153,6 @@ const PROBLEM_INK: Style = Style::new(
     },
     BACKGROUND,
 );
-
-pub(super) fn visible_draft_columns(screen_width: usize) -> usize {
-    setup_layout::sheet_width(screen_width)
-        .saturating_sub(5)
-        .max(1)
-}
 
 pub struct Setup {
     pub draft: Editor,
@@ -170,11 +171,18 @@ pub struct Setup {
     settings_open: bool,
     providers_open: bool,
     pub problems_open: bool,
+    pub reveal_problems: bool,
+    pub refresh_validation: bool,
     pub start_problem: Option<String>,
     offset: usize,
     mounted: bool,
     deferred_mount_scroll: usize,
+    previous_width: Option<usize>,
+    suspended_measurement_width: Option<usize>,
     draft_offset: usize,
+    draft_scrolled: bool,
+    draft_top: usize,
+    draft_columns: usize,
     scroll_to: Option<Control>,
     hits: Vec<(Control, usize, Range<usize>)>,
     controls: Vec<Control>,
@@ -228,11 +236,18 @@ impl Setup {
             settings_open: false,
             providers_open: false,
             problems_open: false,
+            reveal_problems: false,
+            refresh_validation: false,
             start_problem: None,
             offset: 0,
             mounted: false,
             deferred_mount_scroll: 0,
+            previous_width: None,
+            suspended_measurement_width: None,
             draft_offset: 0,
+            draft_scrolled: false,
+            draft_top: 0,
+            draft_columns: 1,
             scroll_to: None,
             hits: Vec::new(),
             controls: Vec::new(),
@@ -242,6 +257,7 @@ impl Setup {
     pub fn replace_draft(&mut self, text: String) {
         self.draft = Editor::new(text);
         self.draft_offset = 0;
+        self.draft_scrolled = false;
         self.select(Control::Draft);
     }
 
@@ -250,8 +266,44 @@ impl Setup {
         self.scroll_to = None;
     }
 
+    pub fn scroll_at(&mut self, amount: isize, x: usize, y: usize, height: usize) {
+        if self.hit(x, y) == Some(Control::Draft) {
+            let rows = layout(&self.draft.text, self.draft_columns).len();
+            let viewport = setup_layout::editor_height(height).saturating_sub(2);
+            let offset = self
+                .draft_offset
+                .saturating_add_signed(amount)
+                .min(rows.saturating_sub(viewport));
+            if offset != self.draft_offset {
+                self.draft_offset = offset;
+                self.draft_scrolled = true;
+                return;
+            }
+        }
+        self.scroll(amount);
+    }
+
+    pub fn page(&mut self, direction: isize, height: usize) {
+        if self.focus != Control::Draft {
+            self.scroll(direction * height.saturating_sub(usize::from(height >= 14)) as isize);
+            return;
+        }
+        let viewport = setup_layout::editor_height(height).saturating_sub(2);
+        let lines = layout(&self.draft.text, self.draft_columns);
+        let distance = direction * viewport as isize;
+        self.draft_offset = self
+            .draft_offset
+            .saturating_add_signed(distance)
+            .min(lines.len().saturating_sub(viewport));
+        self.draft.move_page(&lines, distance);
+        self.draft_scrolled = false;
+    }
+
     pub fn select(&mut self, control: Control) {
-        if control != self.focus && let Control::Field(index) = control && !matches!(index, 0 | 3) {
+        if control != self.focus
+            && let Control::Field(index) = control
+            && !matches!(index, 0 | 3)
+        {
             self.fields[index].select_all();
         }
         self.focus = control;
@@ -277,15 +329,18 @@ impl Setup {
     }
 
     fn hit(&self, x: usize, y: usize) -> Option<Control> {
-        self.hits.iter().rev().find_map(|(control, row, span)| {
-            (*row == y && span.contains(&x)).then_some(*control)
-        })
+        self.hits
+            .iter()
+            .rev()
+            .find_map(|(control, row, span)| (*row == y && span.contains(&x)).then_some(*control))
     }
 
-    pub fn pointer(&mut self, kind: MouseEventKind, x: usize, y: usize, width: usize, height: usize) -> bool {
+    pub fn pointer(&mut self, kind: MouseEventKind, x: usize, y: usize, width: usize) -> bool {
         let down = kind == MouseEventKind::Down(MouseButton::Left);
         let control = if down {
-            let Some(control) = self.hit(x, y) else { return false };
+            let Some(control) = self.hit(x, y) else {
+                return false;
+            };
             control
         } else {
             self.focus
@@ -293,12 +348,18 @@ impl Setup {
         let target = match control {
             Control::Draft => {
                 let left = setup_layout::sheet_left(width) + 2;
-                let first_row = usize::from(height >= 14) + usize::from(width < 32) + 2;
+                let first_row = self.draft_top + 1;
                 let row = (y + self.offset).saturating_sub(first_row) + self.draft_offset;
-                self.draft.visual_target(visible_draft_columns(width), row, x.saturating_sub(left))
+                self.draft
+                    .visual_target(self.draft_columns, row, x.saturating_sub(left))
             }
             Control::Field(i) if !matches!(i, 0 | 3) => {
-                let Some((_, _, span)) = self.hits.iter().rev().find(|(field, _, _)| *field == control) else {
+                let Some((_, _, span)) = self
+                    .hits
+                    .iter()
+                    .rev()
+                    .find(|(field, _, _)| *field == control)
+                else {
                     return false;
                 };
                 self.fields[i].input_target(0, x.saturating_sub(span.start))
@@ -309,8 +370,17 @@ impl Setup {
             self.focus = control;
             self.scroll_to = None;
         }
-        self.focused_editor()
-            .is_some_and(|(editor, _)| editor.pointer(kind, target))
+        match control {
+            Control::Draft => {
+                let handled = self.draft.pointer(kind, target);
+                if handled {
+                    self.draft_scrolled = false;
+                }
+                handled
+            }
+            Control::Field(i) => self.fields[i].pointer(kind, target),
+            _ => false,
+        }
     }
 
     pub fn click(&mut self, x: usize, y: usize) -> Option<Control> {
@@ -326,7 +396,10 @@ impl Setup {
 
     pub fn focused_editor(&mut self) -> Option<(&mut Editor, bool)> {
         match self.focus {
-            Control::Draft => Some((&mut self.draft, true)),
+            Control::Draft => {
+                self.draft_scrolled = false;
+                Some((&mut self.draft, true))
+            }
             Control::Field(index) if !matches!(index, 0 | 3) => {
                 self.fields.get_mut(index).map(|field| (field, false))
             }
@@ -370,11 +443,16 @@ impl Setup {
         }
     }
 
-    pub fn key(&mut self, event: KeyEvent, width: usize) {
+    pub fn key(&mut self, event: KeyEvent) {
         match self.focus {
             Control::Draft => {
-                if self.draft.handle(event, true, visible_draft_columns(width)) {
+                let before = self.draft.cursor;
+                if self.draft.handle(event, true, self.draft_columns) {
                     self.start_problem = None;
+                    self.draft_scrolled = false;
+                }
+                if before != self.draft.cursor {
+                    self.draft_scrolled = false;
                 }
             }
             Control::Team => match event.code {
@@ -448,16 +526,14 @@ impl Setup {
             ),
             (6, 0, "Enter a whole number of 0 or more for polish rounds."),
         ] {
-            let entry = self.fields[i].text.trim();
-            let value = if entry.is_empty() {
-                Some(0)
-            } else {
-                entry.parse::<u64>().ok()
-            };
-            let value = value
-                .filter(|&n| n >= minimum)
+            let entry = self.fields[i]
+                .text
+                .trim_matches(crate::preservation::is_space);
+            let entry = if entry.is_empty() { "0" } else { entry };
+            let value = crate::cli::python_int(entry)
+                .filter(|value| runner::count(value).is_some_and(|count| count >= minimum))
                 .ok_or_else(|| (i, message.to_owned()))?;
-            settings[FIELDS[i].key] = json!(value);
+            settings[FIELDS[i].key] = value;
         }
         let target = self.fields[7].text.trim();
         settings["target_grade"] = if target.is_empty() {
@@ -609,12 +685,130 @@ impl Setup {
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame) {
+    pub(super) fn render_fallback_press(&mut self, frame: &mut Frame) {
+        self.render(frame, false);
+        if let Some((_, row, columns)) = self
+            .hits
+            .iter()
+            .find(|(control, _, _)| *control == Control::PickFallback)
+        {
+            frame.press_fallback_button(*row, columns.clone());
+        }
+    }
+
+    pub fn render(&mut self, frame: &mut Frame, suspended: bool) {
+        self.render_layout(
+            frame,
+            suspended,
+            frame.height,
+            setup_layout::editor_height(frame.height),
+            false,
+        );
+    }
+
+    pub fn initial_layout(&mut self, width: usize, height: usize) -> super::terminal::SetupMount {
+        let tiny = height < 14;
+        let editor_height = setup_layout::DEFAULT_EDITOR_HEIGHT;
+        let initial =
+            self.layout_snapshot(width, height, false, height.max(14), editor_height, true);
+        let without_header =
+            tiny.then(|| self.layout_snapshot(width, height, false, height, editor_height, true));
+        super::terminal::SetupMount {
+            #[cfg(target_os = "linux")]
+            fallback: self.layout_snapshot(80, 25, false, 25, editor_height, false),
+            initial,
+            without_header,
+        }
+    }
+
+    pub fn render_with_style_height(
+        &mut self,
+        width: usize,
+        height: usize,
+        old_height: usize,
+        suspended: bool,
+    ) -> Frame {
+        self.layout_snapshot(
+            width,
+            height,
+            suspended,
+            old_height,
+            setup_layout::editor_height(old_height),
+            false,
+        )
+    }
+
+    pub fn settle_initial_layout(&mut self) {
+        self.deferred_mount_scroll = 0;
+    }
+
+    fn layout_snapshot(
+        &mut self,
+        width: usize,
+        height: usize,
+        suspended: bool,
+        style_height: usize,
+        editor_height: usize,
+        provisional: bool,
+    ) -> Frame {
+        let state = (
+            self.mounted,
+            self.deferred_mount_scroll,
+            self.offset,
+            self.draft_offset,
+            self.draft_top,
+            self.draft_columns,
+            self.previous_width,
+            self.suspended_measurement_width,
+            self.scroll_to,
+            self.reveal_problems,
+            self.refresh_validation,
+        );
+        let controls = std::mem::take(&mut self.controls);
+        let hits = std::mem::take(&mut self.hits);
+        let writer_hits = std::mem::take(&mut self.writer_hits);
+        let mut frame = Frame::new(width, height);
+        self.render_layout(
+            &mut frame,
+            suspended,
+            style_height,
+            editor_height,
+            provisional,
+        );
+        (
+            self.mounted,
+            self.deferred_mount_scroll,
+            self.offset,
+            self.draft_offset,
+            self.draft_top,
+            self.draft_columns,
+            self.previous_width,
+            self.suspended_measurement_width,
+            self.scroll_to,
+            self.reveal_problems,
+            self.refresh_validation,
+        ) = state;
+        (self.controls, self.hits, self.writer_hits) = (controls, hits, writer_hits);
+        frame
+    }
+
+    fn render_layout(
+        &mut self,
+        frame: &mut Frame,
+        suspended: bool,
+        style_height: usize,
+        editor_height: usize,
+        provisional: bool,
+    ) {
+        if self.previous_width != Some(frame.width) {
+            self.suspended_measurement_width = self.previous_width.filter(|_| suspended);
+            self.previous_width = Some(frame.width);
+        }
         let mounted_scroll = std::mem::take(&mut self.deferred_mount_scroll);
         if mounted_scroll > 0 {
             self.offset = mounted_scroll;
         }
-        let heading = usize::from(frame.height >= 14);
+        let heading = usize::from(style_height >= 14);
         frame.fill(0, 0, frame.width, frame.height, setup_layout::CANVAS);
         if heading == 1 {
             setup_layout::header(frame, "Set up a run");
@@ -622,7 +816,24 @@ impl Setup {
         let sheet = setup_layout::sheet_width(frame.width);
         let left = setup_layout::sheet_left(frame.width);
         let body_height = frame.height.saturating_sub(heading);
-        let rows = self.rows(sheet, frame.width, frame.height);
+        let (rows, writer_refresh) =
+            self.rows(sheet, frame.width, style_height, editor_height, provisional);
+        let focused_writer_scope = matches!(
+            self.focus,
+            Control::PickFallback | Control::PriceFallback | Control::ClearFallback
+        )
+        .then(|| {
+            let first = rows.iter().position(|row| {
+                row.first()
+                    .is_some_and(|fragment| fragment.control == Some(Control::Writers))
+            })?;
+            let end = rows.iter().position(|row| {
+                row.first()
+                    .is_some_and(|fragment| fragment.control == Some(Control::Settings))
+            })?;
+            Some(first..end)
+        })
+        .flatten();
         if !self.mounted {
             self.deferred_mount_scroll =
                 setup_layout::mount_focus_scroll(sheet, body_height, rows.len());
@@ -659,11 +870,35 @@ impl Setup {
                 .min(start)
                 .max((start + 1).saturating_sub(body_height));
         }
+        if std::mem::take(&mut self.reveal_problems) {
+            let problem_row =
+                |row: &Vec<Fragment>| row.iter().any(|item| item.style == PROBLEM_INK.bold());
+            if let Some(start) = rows.iter().position(problem_row) {
+                let end = rows.iter().rposition(problem_row).unwrap_or(start) + 1;
+                let visible_end = end.min(start + body_height);
+                self.offset = self
+                    .offset
+                    .min(start)
+                    .max(visible_end.saturating_sub(body_height));
+            }
+        }
         self.offset = self.offset.min(rows.len().saturating_sub(body_height));
         self.hits.clear();
         self.writer_hits.clear();
         for (index, row) in rows.iter().skip(self.offset).take(body_height).enumerate() {
             let y = index + heading;
+            let writer_focus = focused_writer_scope
+                .as_ref()
+                .filter(|scope| scope.contains(&(index + self.offset)));
+            if writer_focus.is_some() {
+                frame.fill(
+                    left,
+                    y,
+                    sheet,
+                    1,
+                    Style::new(crossterm::style::Color::Reset, FOCUSED_WRITER_SURFACE),
+                );
+            }
             self.mark_setup_widgets(frame, row, left, sheet, y);
             for item in row {
                 let column = left + item.x;
@@ -678,9 +913,6 @@ impl Setup {
                             | Control::Price
                             | Control::Remove
                             | Control::Test
-                            | Control::PickFallback
-                            | Control::PriceFallback
-                            | Control::ClearFallback
                             | Control::Providers
                             | Control::Field(_)
                     );
@@ -689,10 +921,20 @@ impl Setup {
                         bg: FOCUS,
                         ..item.style
                     }
+                } else if writer_focus.is_some()
+                    && (item.style.bg == BACKGROUND
+                        || row
+                            .first()
+                            .is_some_and(|f| f.control == Some(Control::Writers)))
+                {
+                    Style {
+                        bg: FOCUSED_WRITER_SURFACE,
+                        ..item.style
+                    }
                 } else {
                     item.style
                 };
-                if style.bg != BACKGROUND {
+                if item.style.bg != BACKGROUND || focused {
                     frame.fill(column, y, item.max, 1, style);
                 }
                 frame.text(column, y, &item.text, item.max, style);
@@ -706,6 +948,16 @@ impl Setup {
                     self.writer_hits.push((y, index));
                 }
             }
+            if let Some(scope) = writer_focus {
+                frame.segment(left + 1, y);
+                frame.segment(left + sheet.saturating_sub(1), y);
+                if index + self.offset > scope.start + 1 {
+                    let content = left + 4.min(sheet.saturating_sub(1) / 2);
+                    frame.segment(content, y);
+                    frame.widget_boundary(content, y);
+                    frame.widget_boundary(left + sheet.saturating_sub(1), y);
+                }
+            }
             frame.segment(left.saturating_sub(1), y);
             frame.segment(left + sheet + 1, y);
             if self.offset + index + 1 < rows.len() {
@@ -715,6 +967,9 @@ impl Setup {
             for item in row.iter().filter(|fragment| fragment.max > 0) {
                 frame.segment(left + item.x, y);
                 frame.segment(left + item.x + item.max, y);
+                if writer_focus.is_some() && item.style.bg == BACKGROUND && !item.text.is_empty() {
+                    frame.segment(left + item.x + width(&item.text).min(item.max), y);
+                }
                 if item.control == Some(Control::Draft) && item.style == setup_layout::EDITOR_MARGIN
                 {
                     frame.segment(left + sheet.saturating_sub(2), y);
@@ -728,24 +983,27 @@ impl Setup {
                 frame.widget_boundary(frame.width.saturating_sub(1), y);
             }
         }
-        let editor_top = heading + 1 + usize::from(frame.width < 32);
-        let editor_end = editor_top + setup_layout::editor_height(frame.height);
+        let editor_top = heading
+            + rows
+                .iter()
+                .position(|row| row.iter().any(|item| item.control == Some(Control::Draft)))
+                .unwrap_or(1 + usize::from(frame.width < 32));
+        self.draft_top = editor_top;
+        let editor_end = editor_top + editor_height;
         let tools_height = if frame.width < 32 { 3 } else { 1 };
         let readiness = editor_end + 1 + tools_height + heading;
         let readiness_height = setup_layout::text_lines(self.readiness().0, sheet).len();
         let visible_row = |row: usize| row.saturating_sub(self.offset).max(heading);
-        let relabeled_regions = if frame.width >= 32
-            && setup_layout::editor_height(frame.height) == setup_layout::DEFAULT_EDITOR_HEIGHT
-        {
-            setup_layout::startup_relabels(&rows, left, sheet, frame.width, frame.height)
-        } else {
-            Vec::new()
-        };
+        let relabeled_regions =
+            if frame.width >= 32 && editor_height == setup_layout::DEFAULT_EDITOR_HEIGHT {
+                setup_layout::startup_relabels(&rows, left, sheet, frame.width, frame.height)
+            } else {
+                Vec::new()
+            };
         frame.setup_geometry(SetupGeometry {
             top: heading,
             occupied_rows: rows.len(),
-            default_editor_rows: rows.len() - setup_layout::editor_height(frame.height)
-                + setup_layout::DEFAULT_EDITOR_HEIGHT,
+            default_editor_rows: rows.len() - editor_height + setup_layout::DEFAULT_EDITOR_HEIGHT,
             relabeled_regions,
             mounted_scroll: mounted_scroll > 0,
             sheet: left.min(frame.width)..(left + sheet).min(frame.width),
@@ -757,6 +1015,7 @@ impl Setup {
             } else {
                 setup_layout::EDITOR_CURRENT_LINE
             },
+            validation_update: std::mem::take(&mut self.refresh_validation),
             caret_at_line_end: !self.draft.text.is_empty()
                 && self
                     .draft
@@ -767,6 +1026,26 @@ impl Setup {
             draft: self.draft.text.clone(),
             count: visible_row(editor_end),
             readiness: visible_row(readiness)..visible_row(readiness + readiness_height),
+            price_refresh: writer_refresh
+                .map(|rows| {
+                    let region =
+                        |range: Range<usize>, indent: usize| super::terminal::DamageRegion {
+                            rows: visible_row(heading + range.start)
+                                ..visible_row(heading + range.end).min(frame.height),
+                            columns: left + indent
+                                ..(left + sheet - usize::from(indent > 0)).min(frame.width),
+                        };
+                    vec![
+                        region(
+                            readiness.saturating_sub(heading)
+                                ..readiness.saturating_sub(heading) + readiness_height,
+                            0,
+                        ),
+                        region(rows.team, 4.min(sheet.saturating_sub(1) / 2)),
+                        region(rows.fallback, 4.min(sheet.saturating_sub(1) / 2)),
+                    ]
+                })
+                .unwrap_or_default(),
         });
     }
 
@@ -803,15 +1082,23 @@ impl Setup {
         }) {
             frame.widget_boundary(left + 1, y);
             if let Some(label) = row.iter().find(|item| item.x == 2 && !item.text.is_empty()) {
-                frame.widget_boundary(left + 3 + label.max, y);
+                frame.widget_boundary(left + (3 + label.max).min(sheet.saturating_sub(1)), y);
             }
         }
     }
 
-    fn rows(&mut self, sheet: usize, screen_width: usize, screen_height: usize) -> Rows {
+    fn rows(
+        &mut self,
+        sheet: usize,
+        screen_width: usize,
+        screen_height: usize,
+        editor_height: usize,
+        provisional: bool,
+    ) -> (Rows, Option<WriterRefresh>) {
         let mut rows = Vec::new();
-        setup_layout::body_heading(&mut rows, sheet, screen_width);
-        self.editor_rows(&mut rows, sheet, screen_height);
+        let measured_width = self.suspended_measurement_width.unwrap_or(screen_width);
+        setup_layout::body_heading(&mut rows, sheet, screen_width, measured_width, provisional);
+        self.editor_rows(&mut rows, sheet, editor_height);
         let words = word_count(&self.draft.text);
         line(
             &mut rows,
@@ -824,8 +1111,8 @@ impl Setup {
             NORMAL,
             None,
         );
-        setup_layout::text_tools(&mut rows, sheet, screen_width);
-        if screen_height >= 14 {
+        setup_layout::text_tools(&mut rows, sheet, screen_width, measured_width, provisional);
+        if screen_height >= 14 || provisional {
             rows.push(Vec::new());
         }
         let (readiness, panel) = self.readiness();
@@ -839,7 +1126,12 @@ impl Setup {
                 panel.map(|_| Control::Readiness),
             );
         }
-        setup_layout::start_button(&mut rows, sheet, screen_width, screen_height);
+        let button_height = if provisional {
+            screen_height.max(14)
+        } else {
+            screen_height
+        };
+        setup_layout::start_button(&mut rows, sheet, screen_width, button_height);
 
         let mut problems = self.start_problem.iter().cloned().collect::<Vec<_>>();
         if self.problems_open
@@ -849,13 +1141,14 @@ impl Setup {
         }
         if !problems.is_empty() {
             let warning = PROBLEM_INK.bold();
-            rows.push(Vec::new());
+            let padding = || vec![Fragment::new("", 0, sheet, setup_layout::CANVAS, None)];
+            rows.push(padding());
             wrapped(&mut rows, "Run did not start", sheet, warning, None);
             line(&mut rows, "", 0, PROBLEM_INK, None);
             for problem in problems {
                 wrapped(&mut rows, &format!("• {problem}"), sheet, warning, None);
             }
-            rows.push(Vec::new());
+            rows.push(padding());
         }
 
         rows.push(Vec::new());
@@ -867,9 +1160,9 @@ impl Setup {
             Control::Writers,
             self.focus == Control::Writers,
         );
-        if self.writers_open {
-            self.writer_rows(&mut rows, sheet);
-        }
+        let writer_refresh = self
+            .writers_open
+            .then(|| self.writer_rows(&mut rows, sheet));
         setup_layout::collapse_row(
             &mut rows,
             sheet,
@@ -886,17 +1179,24 @@ impl Setup {
             line(&mut rows, text, sheet, NORMAL, None);
         }
         rows.push(Vec::new()); // bottom padding of the sheet
-        rows
+        (rows, writer_refresh)
     }
 
-    fn editor_rows(&mut self, rows: &mut Rows, sheet: usize, screen_height: usize) {
+    fn editor_rows(&mut self, rows: &mut Rows, sheet: usize, editor_height: usize) {
         if sheet < 2 {
-            rows.extend(
-                std::iter::repeat_with(Vec::new).take(setup_layout::editor_height(screen_height)),
-            );
+            rows.extend(std::iter::repeat_with(Vec::new).take(editor_height));
             return;
         }
-        let inner = sheet.saturating_sub(4);
+        let viewport = editor_height.saturating_sub(2);
+        let mut inner = sheet.saturating_sub(4);
+        self.draft_columns = inner.saturating_sub(1).max(1);
+        let mut content_rows = layout(&self.draft.text, self.draft_columns);
+        let has_scrollbar = inner >= 3 && content_rows.len() > viewport;
+        if has_scrollbar {
+            inner -= 2;
+            self.draft_columns = inner.saturating_sub(1).max(1);
+            content_rows = layout(&self.draft.text, self.draft_columns);
+        }
         let focused = self.focus == Control::Draft;
         let border = setup_layout::editor_border(focused, SURFACE);
         let side = setup_layout::editor_border(focused, BACKGROUND);
@@ -913,15 +1213,17 @@ impl Setup {
         let placeholder = self.draft.text.is_empty();
         let placeholder_rows =
             placeholder.then(|| setup_layout::text_lines("Type or paste your text here.", inner));
-        let content_rows = layout(&self.draft.text, inner.saturating_sub(1));
         let (cursor_row, cursor_column) = if placeholder {
             (0, 0)
         } else {
             locate(&self.draft.text, &content_rows, self.draft.cursor)
         };
-        let visible = setup_layout::editor_height(screen_height) - 2;
+        let visible = viewport;
         self.draft_offset = if placeholder {
             0
+        } else if self.draft_scrolled {
+            self.draft_offset
+                .min(content_rows.len().saturating_sub(visible))
         } else {
             self.draft_offset
                 .min(cursor_row)
@@ -934,6 +1236,9 @@ impl Setup {
             .find('\n')
             .map_or(self.draft.text.len(), |end| self.draft.cursor + end);
         let selection = self.draft.selection();
+        let mut scrollbar = has_scrollbar.then(|| {
+            setup_layout::scrollbar_cells(visible, content_rows.len(), self.draft_offset, SURFACE)
+        });
         for number in self.draft_offset..self.draft_offset + visible {
             let mut row = vec![
                 Fragment::new("▊", 0, 1, side.reverse(), control),
@@ -1015,12 +1320,21 @@ impl Setup {
                     ));
                 }
             }
+            if let Some((glyph, style)) = scrollbar.as_mut().and_then(Iterator::next) {
+                row.push(Fragment::new(
+                    glyph.to_string().repeat(2),
+                    2 + inner,
+                    2,
+                    style,
+                    None,
+                ));
+            }
             rows.push(row);
         }
         rows.push(edge("▁"));
     }
 
-    fn writer_rows(&mut self, rows: &mut Rows, w: usize) {
+    fn writer_rows(&mut self, rows: &mut Rows, w: usize) -> WriterRefresh {
         let first = rows.len();
         let indent = 4.min(w.saturating_sub(1) / 2);
         let w = w - indent;
@@ -1029,9 +1343,10 @@ impl Setup {
             rows,
             "Writers propose edits. The judge checks the edits.",
             w,
-            NORMAL,
+            Style::new(rgb(226, 226, 226), BACKGROUND),
             None,
         );
+        let team_start = rows.len();
         let n = self.team.len();
         if n > 0 {
             line(
@@ -1069,25 +1384,53 @@ impl Setup {
                 truncate(short)
             }
         };
-        let width = self
+        let name_width = self
             .team
             .iter()
             .map(|member| width(&display_name(member)))
             .max()
             .unwrap_or(0)
             .max(6);
-        let status_x = width + 3;
+        let state_of = |member: &Member| {
+            if no_key(member) {
+                ("Key needed", true)
+            } else if member.problem().is_some() {
+                ("Price needed", true)
+            } else {
+                (
+                    self.writer_status
+                        .get(&member.spec())
+                        .map_or("Untested", |status| {
+                            status.lines().next().unwrap_or("Untested")
+                        }),
+                    false,
+                )
+            }
+        };
+        let state_width = self
+            .team
+            .iter()
+            .map(state_of)
+            .map(|(state, _)| width(state).min(status_width))
+            .max()
+            .unwrap_or(0)
+            .max(6);
+        let table_width = w.saturating_sub(1);
         let header = if focused {
             rgb(45, 55, 64)
         } else {
             rgb(36, 47, 56)
         };
         let style = Style::new(LIGHT, header).bold();
-        rows.push(vec![
-            Fragment::new("", 0, w, style, Some(Control::Team)),
-            Fragment::new("Writer", 1, w.saturating_sub(1), style, None),
-            Fragment::new("Status", status_x, w.saturating_sub(status_x), style, None),
-        ]);
+        rows.push(writer_cells(
+            [
+                ("Writer", name_width, style),
+                ("Status", state_width, style),
+            ],
+            table_width,
+            style,
+            None,
+        ));
         const VISIBLE_ROWS: usize = 11;
         self.team_offset = self
             .team_offset
@@ -1101,18 +1444,7 @@ impl Setup {
             .skip(self.team_offset)
             .take(VISIBLE_ROWS)
         {
-            let (status, warn) = if no_key(member) {
-                ("Key needed", true)
-            } else if member.problem().is_some() {
-                ("Price needed", true)
-            } else {
-                (
-                    self.writer_status
-                        .get(&member.spec())
-                        .map_or("Untested", |s| s.lines().next().unwrap_or("Untested")),
-                    false,
-                )
-            };
+            let (status, warn) = state_of(member);
             let selected = i == self.team_row;
             let style = if selected && focused {
                 Style::new(rgb(221, 237, 249), rgb(1, 120, 212)).bold()
@@ -1135,33 +1467,39 @@ impl Setup {
             } else {
                 style
             };
-            rows.push(vec![
-                Fragment::new("", 0, w, style, Some(Control::Team)).writer_row(i),
-                Fragment::new(
-                    display_name(member),
-                    1,
-                    width.min(w.saturating_sub(1)),
-                    style,
-                    None,
-                ),
-                Fragment::new(
-                    super::picker::ellipsis(status, status_width),
-                    status_x,
-                    status_width.min(w.saturating_sub(status_x)),
-                    state_style,
-                    None,
-                ),
-            ]);
+            let model = display_name(member);
+            let state = super::picker::ellipsis(status, status_width);
+            rows.push(writer_cells(
+                [
+                    (&model, name_width, style),
+                    (&state, state_width, state_style),
+                ],
+                table_width,
+                style,
+                Some(i),
+            ));
         }
         for _ in n..2 {
-            line(rows, "", w, Style::new(LIGHT, SURFACE), Some(Control::Team));
+            line(
+                rows,
+                "",
+                table_width,
+                Style::new(LIGHT, SURFACE),
+                Some(Control::Team),
+            );
         }
         rows.push(Vec::new());
         if let Some(member) = self.team.get(self.team_row) {
             let detail = member_details(member, self.writer_status.get(&member.spec()));
             let (spec, rest) = detail.split_once('\n').unwrap_or((&detail, ""));
             wrapped(rows, spec, w, NORMAL.bold(), None);
-            wrapped(rows, rest, w, NORMAL, None);
+            wrapped(
+                rows,
+                rest,
+                w,
+                Style::new(rgb(196, 197, 181), BACKGROUND),
+                None,
+            );
         } else {
             line(
                 rows,
@@ -1172,6 +1510,7 @@ impl Setup {
             );
         }
         rows.push(Vec::new());
+        let team_end = rows.len();
         writer_buttons(
             rows,
             &[
@@ -1194,29 +1533,40 @@ impl Setup {
             rows,
             "A team test sends sample text to each writer model, including the optional fallback writer. Your provider can charge for each call.",
             w,
-            NORMAL,
+            Style::new(rgb(226, 226, 226), BACKGROUND),
             None,
         );
         rows.push(Vec::new());
-        line(rows, "Fallback writer (optional)", w, NORMAL.bold(), None);
+        line(
+            rows,
+            "Fallback writer (optional)",
+            w,
+            Style::new(rgb(254, 166, 43), BACKGROUND).bold(),
+            None,
+        );
         wrapped(
             rows,
             "The app can use this writer for one-sentence edits after a unit goes two rounds without a better text.",
             w,
-            NORMAL,
+            Style::new(rgb(226, 226, 226), BACKGROUND),
             None,
         );
+        let fallback_start = rows.len();
         if let Some(member) = &self.fallback {
+            let details = member_details(member, self.writer_status.get(&member.spec()));
+            let (spec, pricing) = details.split_once('\n').unwrap_or((&details, ""));
+            wrapped(rows, spec, w, NORMAL.bold(), None);
             wrapped(
                 rows,
-                &member_details(member, self.writer_status.get(&member.spec())),
+                pricing,
                 w,
-                NORMAL,
+                Style::new(rgb(196, 197, 181), BACKGROUND),
                 None,
             );
         } else {
             line(rows, "Off", w, NORMAL, None);
         }
+        let fallback_end = rows.len();
         buttons(
             rows,
             &[
@@ -1227,7 +1577,10 @@ impl Setup {
             w,
             29,
             self.fallback.is_some(),
+            self.focus,
         );
+        let provider_border = Style::new(BACKGROUND, SURFACE);
+        line(rows, "▔".repeat(w), w, provider_border, None);
         line(
             rows,
             collapse(self.providers_open, "Providers and API keys"),
@@ -1285,8 +1638,19 @@ impl Setup {
                 wrapped(rows, billing, w, NORMAL, None);
             }
         }
+        line(
+            rows,
+            "",
+            w,
+            Style::new(crossterm::style::Color::Reset, SURFACE),
+            None,
+        );
         for fragment in rows[first..].iter_mut().flatten() {
             fragment.x += indent;
+        }
+        WriterRefresh {
+            team: team_start..team_end,
+            fallback: fallback_start..fallback_end,
         }
     }
 
@@ -1422,22 +1786,56 @@ fn collapse(expanded: bool, title: &str) -> String {
     format!("    {} {title}", if expanded { "▼" } else { "▶" })
 }
 
+fn writer_cells(
+    cells: [(&str, usize, Style); 2],
+    width_limit: usize,
+    style: Style,
+    index: Option<usize>,
+) -> Vec<Fragment> {
+    let control = Some(Control::Team);
+    let mut spans = Vec::new();
+    let mut x = 0;
+    for (label, cell_width, ink) in cells {
+        let cell_width = cell_width.min(width_limit.saturating_sub(x).saturating_sub(2));
+        let text = super::picker::ellipsis(label, cell_width);
+        let spaces = " ".repeat(cell_width.saturating_sub(width(&text)) + 1);
+        let length = (cell_width + 2).min(width_limit.saturating_sub(x));
+        let mut fragment = Fragment::new(format!(" {text}{spaces}"), x, length, ink, control);
+        if let Some(index) = index {
+            fragment = fragment.writer_row(index);
+        }
+        spans.push(fragment);
+        x += length;
+    }
+    let mut padding = Fragment::new("", x, width_limit.saturating_sub(x), style, control);
+    if let Some(index) = index {
+        padding = padding.writer_row(index);
+    }
+    spans.push(padding);
+    spans
+}
+
 fn writer_buttons(rows: &mut Rows, items: &[(&str, Control, bool)], width: usize, columns: usize) {
+    let available = width.saturating_sub(columns);
     for (index, group) in items.chunks(columns).enumerate() {
         if index > 0 {
             rows.push(Vec::new());
         }
         let mut row = Vec::new();
         for (column, &(label, control, enabled)) in group.iter().enumerate() {
-            let x = column * width / columns;
-            let button_width = (column + 1) * width / columns - x;
-            let fg = if enabled { LIGHT } else { rgb(113, 113, 113) };
-            let bg = if control == Control::Add {
-                rgb(0, 83, 170)
+            let x = column * available / columns + column;
+            let button_width = (column + 1) * available / columns - x + column;
+            let primary = control == Control::Add;
+            let fg = if !enabled {
+                rgb(113, 113, 113)
+            } else if primary {
+                rgb(255, 255, 255)
             } else {
-                rgb(39, 39, 39)
+                LIGHT
             };
-            let label = super::picker::ellipsis(label, button_width);
+            let bg = if primary { rgb(0, 83, 170) } else { SURFACE };
+            let label = super::picker::ellipsis(&format!(" {label} "), button_width);
+            let label_width = super::terminal::width(&label);
             row.push(Fragment::new(
                 "",
                 x,
@@ -1445,11 +1843,11 @@ fn writer_buttons(rows: &mut Rows, items: &[(&str, Control, bool)], width: usize
                 Style::new(Color::Reset, bg),
                 enabled.then_some(control),
             ));
-            let start = x + button_width.saturating_sub(super::terminal::width(&label)) / 2;
+            let start = x + button_width.saturating_sub(label_width) / 2;
             row.push(Fragment::new(
                 label,
                 start,
-                x + button_width - start,
+                label_width,
                 Style::new(fg, bg).bold(),
                 enabled.then_some(control),
             ));
@@ -1464,39 +1862,47 @@ fn buttons(
     width: usize,
     horizontal_at: usize,
     has_fallback: bool,
+    focus: Control,
 ) {
-    let style = NORMAL.underline();
-    let enabled = |control| control == Control::PickFallback || has_fallback;
-    if width < horizontal_at {
-        for &(label, control) in items {
-            line(
-                rows,
-                label,
-                width,
-                style,
-                enabled(control).then_some(control),
-            );
+    let vertical = width < horizontal_at;
+    let mut x = 0;
+    let mut row = Vec::new();
+    for &(label, control) in items {
+        let enabled = control == Control::PickFallback || has_fallback;
+        let bg = if focus == control {
+            rgb(39, 39, 39)
+        } else {
+            SURFACE
+        };
+        let fg = if enabled { LIGHT } else { rgb(121, 121, 121) };
+        let style = Style::new(fg, bg).bold();
+        let style = if focus == control {
+            style.reverse()
+        } else {
+            style
+        };
+        let label = format!(" {label} ");
+        let columns = super::terminal::width(&label);
+        row.push(Fragment::new(
+            label,
+            x,
+            columns.min(width.saturating_sub(x)),
+            style,
+            enabled.then_some(control),
+        ));
+        if vertical {
+            rows.push(std::mem::take(&mut row));
+        } else {
+            x += columns + 1;
         }
-    } else {
-        let mut x = 0;
-        let mut row = Vec::new();
-        for &(label, control) in items {
-            let w = super::terminal::width(label);
-            row.push(Fragment::new(
-                label,
-                x,
-                w,
-                style,
-                enabled(control).then_some(control),
-            ));
-            x += w + 3;
-        }
+    }
+    if !row.is_empty() {
         rows.push(row);
     }
 }
 
 #[cfg(test)]
-mod writer_team_tests {
+mod tests {
     use super::*;
 
     fn writer(in_price: f64, out_price: f64) -> Member {
@@ -1535,5 +1941,23 @@ mod writer_team_tests {
         assert_eq!(general_price(0.0001), "0.0001");
         assert_eq!(general_price(0.000001), "1e-06");
         assert_eq!(general_price(1_234_567.0), "1.23457e+06");
+    }
+
+    #[test]
+    fn settings_counts_preserve_python_decimal_input() {
+        let huge = "123456789012345678901234567890";
+        let mut setup = Setup::new(json!({"k": huge, "unit_words": 220, "polish": 0}), "");
+        assert_eq!(setup.fields[4].text, huge);
+        setup.fields[5].text = "\u{1c} +٢_٥ \u{1c}".to_owned();
+        setup.fields[6].text = "-٠".to_owned();
+        let settings = setup.collect().unwrap();
+        assert_eq!(settings["k"], huge);
+        assert_eq!(settings["unit_words"], 25);
+        assert_eq!(settings["polish"], 0);
+
+        setup.fields[6].text = format!("-{huge}");
+        assert_eq!(setup.collect().unwrap_err().0, 6);
+        setup.fields[6].text = "".to_owned();
+        assert_eq!(setup.collect().unwrap()["polish"], 0);
     }
 }

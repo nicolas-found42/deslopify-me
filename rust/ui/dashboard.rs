@@ -37,9 +37,7 @@ fn parameter_name<'a>(id: &str, label: &'a str) -> &'a str {
 
 use super::dialog::Menu;
 use super::policy::{Parameter, parameters as active_parameters};
-use super::terminal::{
-    BACKGROUND, Frame, GREEN, LIGHT, MUTED, NORMAL, RED, Style, YELLOW, width, wrap,
-};
+use super::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, Style, width, wrap};
 use crate::preservation::word_count;
 use crate::{
     engine::{Candidate, RunState, Snapshot},
@@ -51,7 +49,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{SystemTime, UNIX_EPOCH};
-use unicode_width::UnicodeWidthChar;
 
 const RICH_WHITE: Color = Color::Rgb {
     r: 196,
@@ -168,6 +165,8 @@ pub struct Dashboard {
     scroll: usize,
     hits: Vec<(usize, Range<usize>, Action)>,
     log_rows: Vec<Option<LogLocation>>,
+    viewport: (usize, usize),
+    scrollbar_visible: bool,
 }
 
 impl Dashboard {
@@ -184,6 +183,13 @@ impl Dashboard {
         self.section = (section != Section::Overview).then_some(section);
         self.scroll = 0;
         self.log_rows.clear();
+    }
+
+    fn reveal_text(&mut self) {
+        let (width, height) = self.viewport;
+        if self.section.is_some() || self.scroll != 0 || width < 110 || height < 44 {
+            self.open(Section::Text);
+        }
     }
 
     pub fn scroll(&mut self, count: isize) {
@@ -227,14 +233,14 @@ impl Dashboard {
                 let delta = if key == '[' { n - 1 } else { 1 };
                 state.set_view(Some((current + delta) % n));
                 state.set_spotlight(None);
-                self.open(Section::Text);
+                self.reveal_text();
             }
             KeyCode::Char(digit) if digit.is_ascii_digit() => {
                 let n = digit.to_digit(10).unwrap_or_default() as usize;
                 if n <= snapshot.units.len() {
                     state.set_view(n.checked_sub(1));
                     state.set_spotlight(None);
-                    self.open(Section::Text);
+                    self.reveal_text();
                 }
             }
             _ => {}
@@ -249,7 +255,7 @@ impl Dashboard {
             Action::Unit(index) if index < snapshot.units.len() => {
                 state.set_view(Some(index));
                 state.set_spotlight(None);
-                self.open(Section::Text);
+                self.reveal_text();
             }
             Action::Best if alive => {
                 state.set_spotlight(None);
@@ -269,7 +275,7 @@ impl Dashboard {
                     state.set_spotlight(None);
                 }
                 state.set_diff_mode(mode);
-                self.open(Section::Text);
+                self.reveal_text();
             }
             Action::Spotlight(step) if !snapshot.cands.is_empty() => {
                 let current = snapshot
@@ -279,7 +285,7 @@ impl Dashboard {
                 let next = (current as isize + step).rem_euclid(snapshot.cands.len() as isize + 1)
                     as usize;
                 state.set_spotlight(next.checked_sub(1));
-                self.open(Section::Text);
+                self.reveal_text();
             }
             Action::Stop if alive && !snapshot.stop_requested => {
                 state.request_stop();
@@ -367,6 +373,7 @@ impl Dashboard {
         }
         let width = frame.width.saturating_sub(1);
         let available = foot.saturating_sub(header);
+        self.viewport = (frame.width, available);
         self.hits.clear();
         for y in header..foot {
             frame.fill(width, y, 1, 1, Style::new(Color::Reset, BACKGROUND));
@@ -383,7 +390,7 @@ impl Dashboard {
                 width.saturating_sub(4)
             };
             lines.extend(
-                log_content(st, inner, false)
+                log_content(st, inner, PanelMode::default())
                     .into_iter()
                     .map(|(_, anchor)| anchor),
             );
@@ -398,101 +405,45 @@ impl Dashboard {
             }
             self.log_rows = lines;
         }
-        let (top, columns) = if let Some(section) = self.section {
-            (
-                Vec::new(),
-                vec![(width, panel(section, st, result, width, false, alive))],
-            )
-        } else if width < 28 || available < 6 {
-            (Vec::new(), vec![(width, compact(st, width, alive))])
-        } else {
-            let short = available < 36 || width < 110;
-            let mut top = if short {
-                compact(st, width, alive)
-            } else {
-                let mut rows = Vec::new();
-                summary(&mut rows, st, width, true);
-                if let Some((_, action)) = rows.first_mut() {
-                    *action = Some(Action::Section(Section::Summary));
-                }
-                rows
-            };
-            let fit = available >= 36 && (width >= 190 || (st.units.len() > 1 && width >= 160));
-            if st.units.len() > 1 {
-                let mut cards = panel(Section::Units, st, result, width, true, alive);
-                if fit && cards.len() > available / 5 {
-                    cards.truncate(available / 5 - 1);
-                    cards.push((
-                        text(
-                            format!("All {} parts ↗", st.units.len()),
-                            NORMAL.underline(),
-                        ),
-                        Some(Action::Section(Section::Units)),
-                    ));
-                }
-                top.extend(cards);
-            }
-            push(&mut top, "", NORMAL);
-            let block_height = available.saturating_sub(top.len() + 1);
-            let tracks = overview_tracks(width);
-            let anchor_outcomes = tracks.len() == 3 && available < 48;
-            let columns = tracks
-                .into_iter()
-                .map(|(w, sections)| {
-                    let mut blocks: Vec<_> = sections
-                        .iter()
-                        .map(|&section| (section, panel(section, st, result, w, true, alive)))
-                        .collect();
-                    let n_panels = blocks.len();
-                    let mut pad = 0;
-                    if fit {
-                        pad = fit_panels(
-                            &mut blocks,
-                            st,
-                            w,
-                            block_height.saturating_sub(n_panels.saturating_sub(1)),
-                        );
-                    }
-                    let mut column = Vec::new();
-                    for (section, block) in blocks {
-                        if !column.is_empty() {
-                            push(&mut column, "", NORMAL);
-                        }
-                        if anchor_outcomes && section == Section::Funnel {
-                            for _ in 0..pad {
-                                push(&mut column, "", NORMAL);
-                            }
-                        }
-                        column.extend(block);
-                    }
-                    (w, column)
-                })
-                .collect();
-            (top, columns)
-        };
-        let max_height = top.len()
-            + columns
-                .iter()
-                .map(|(_, column)| column.len())
-                .max()
-                .unwrap_or(0);
+        let grids = dashboard_flow(st, result, width, available, self.section, alive);
+        let max_height = grids.iter().map(DashboardGrid::height).sum::<usize>();
         self.scroll = self.scroll.min(max_height.saturating_sub(available));
-        for (row, entry) in top.iter().skip(self.scroll).take(available).enumerate() {
-            self.draw_line(frame, header + row, 0, width, entry);
+        self.scrollbar_visible =
+            max_height > available || (max_height == available && self.scrollbar_visible);
+        if self.scrollbar_visible && max_height == available {
+            let track = Style::new(LIGHT, Color::Rgb { r: 0, g: 0, b: 0 });
+            frame.fill(width, header, 1, available, track);
+        } else {
+            super::setup::setup_layout::scrollbar(
+                frame,
+                header,
+                available,
+                max_height,
+                self.scroll,
+            );
         }
-        let rows_above = top.len().saturating_sub(self.scroll);
-        let skip = self.scroll.saturating_sub(top.len());
-        let mut left = 0;
-        for (w, rows) in columns {
-            for (row, entry) in rows
-                .iter()
-                .skip(skip)
-                .take(available.saturating_sub(rows_above))
-                .enumerate()
-            {
-                self.draw_line(frame, header + rows_above + row, left, w, entry);
+        let mut offset = 0;
+        for grid in grids {
+            let height = grid.height();
+            let visible = self.scroll.saturating_sub(offset)
+                ..height.min(self.scroll.saturating_add(available).saturating_sub(offset));
+            let mut left = 0;
+            let tracks = grid.columns.len();
+            for (index, (w, rows)) in grid.columns.into_iter().enumerate() {
+                for item in visible.clone() {
+                    let y = header + offset + item - self.scroll;
+                    if let Some(entry) = rows.get(item) {
+                        self.draw_line(frame, y, left, w, entry);
+                        if index + 1 < tracks {
+                            frame.segment(left + w, y);
+                        }
+                    } else {
+                        frame.segment(left, y);
+                    }
+                }
+                left += w + grid.gap;
             }
-            left += w + 2;
+            offset += height;
         }
         if frame.height > 0 {
             self.footer(frame, st, alive, foot);
@@ -514,17 +465,32 @@ impl Dashboard {
             if remaining == 0 {
                 break;
             }
-            frame.text(x, y, segment, remaining, *style);
-            frame.segment(x, y);
+            if segment.is_empty() {
+                if w >= 28 && (!self.scrollbar_visible || self.section.is_none()) {
+                    frame.empty_segment(x, y, *style);
+                }
+            } else {
+                frame.text(x, y, segment, remaining, *style);
+                frame.segment(x, y);
+            }
             let len = width(segment);
-            if self.section == Some(Section::Result) && style.underline {
-                let action = match segment.as_str() {
-                    "c Copy result" => Some(Action::Copy),
-                    "w Save result" => Some(Action::Save),
-                    "u Use result as input" => Some(Action::Reuse),
-                    "b Back to setup" => Some(Action::Back),
-                    "v Compare text" => Some(Action::Compare),
-                    "Run summary and reason" => Some(Action::Section(Section::Summary)),
+            if style.fg == RICH_LINK && style.underline {
+                let action = match (self.section, segment.trim()) {
+                    (Some(Section::Result), "c Copy result") => Some(Action::Copy),
+                    (Some(Section::Result), "w Save result" | "w" | "Save result") => {
+                        Some(Action::Save)
+                    }
+                    (Some(Section::Result), "u Use result as input") => Some(Action::Reuse),
+                    (Some(Section::Result), "b Back to setup") => Some(Action::Back),
+                    (Some(Section::Result), "v Compare text") => Some(Action::Compare),
+                    (
+                        Some(Section::Result),
+                        "Run summary and reason" | "Run" | "summary and reason",
+                    ) => Some(Action::Section(Section::Summary)),
+                    (
+                        _,
+                        "t Read best text" | "Read best text" | "t View result" | "View result",
+                    ) => Some(Action::Best),
                     _ => None,
                 };
                 if let Some(action) = action {
@@ -532,6 +498,9 @@ impl Dashboard {
                 }
             }
             x += len;
+        }
+        if x < left + w && (w < 28 || self.section.is_none()) {
+            frame.segment(x, y);
         }
         if let Some(action) = action {
             self.hits.push((y, left..left + w, *action));
@@ -647,6 +616,215 @@ fn add_wrapped(rows: &mut Panel, value: &str, columns: usize, style: Style) {
     }
 }
 
+struct DashboardGrid {
+    columns: Vec<(usize, Panel)>,
+    gap: usize,
+}
+
+impl DashboardGrid {
+    fn single(width: usize, rows: Panel) -> Self {
+        Self {
+            columns: vec![(width, rows)],
+            gap: 0,
+        }
+    }
+
+    fn height(&self) -> usize {
+        self.columns
+            .iter()
+            .map(|(_, rows)| rows.len())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+fn dashboard_flow(
+    st: &Snapshot,
+    result: &str,
+    width: usize,
+    height: usize,
+    section: Option<Section>,
+    alive: bool,
+) -> Vec<DashboardGrid> {
+    if section == Some(Section::Units) && st.units.len() > 1 {
+        let mut instruction = Vec::new();
+        push_rich(
+            &mut instruction,
+            &text(
+                "A unit is a part of your text. Select a unit or press [ or ] to switch.",
+                Style::new(GREY_78, BACKGROUND),
+            ),
+            width,
+        );
+        return vec![
+            DashboardGrid::single(width, instruction),
+            unit_cards(st, width, None),
+        ];
+    }
+    if let Some(section) = section.filter(|s| *s != Section::Units) {
+        let rows = panel(section, st, result, width, PanelMode::default(), alive);
+        return vec![DashboardGrid::single(width, rows)];
+    }
+    if width < 28 || height < 6 {
+        return vec![DashboardGrid::single(width, compact(st, width, height))];
+    }
+    let multipart = st.units.len() > 1;
+    let short = height < 36 || width < 110;
+    let mut top = if short {
+        compact(st, width, height)
+    } else {
+        let mut rows = Vec::new();
+        summary(&mut rows, st, width, true);
+        if let Some((_, action)) = rows.first_mut() {
+            *action = Some(Action::Section(Section::Summary));
+        }
+        rows
+    };
+    let roomy = width >= 200 && height >= 48;
+    let full_scorecard =
+        (200..335).contains(&width) && height >= 36 && !selected_scores(st).is_empty();
+    let only_exceptions = !roomy && !full_scorecard;
+    let tracks = overview_tracks(width);
+    let fit_available = height >= 36 && (width >= 190 || (multipart && width >= 160));
+    let anchor_outcomes = tracks.len() == 3 && height < 48;
+    let blocks = |pad_content| {
+        tracks
+            .iter()
+            .map(|&(w, sections)| {
+                let mode = PanelMode {
+                    overview: true,
+                    only_exceptions,
+                    pad_content,
+                };
+                let blocks = sections
+                    .iter()
+                    .map(|&section| (section, panel(section, st, result, w, mode, alive)))
+                    .collect::<Vec<_>>();
+                (w, blocks)
+            })
+            .collect::<Vec<_>>()
+    };
+    let natural_blocks = blocks(true);
+    let natural_height = natural_blocks
+        .iter()
+        .map(|(_, blocks)| {
+            blocks.iter().map(|(_, panel)| panel.len()).sum::<usize>()
+                + blocks.len().saturating_sub(1)
+        })
+        .max()
+        .unwrap_or(0);
+    let blank = |short| {
+        if short {
+            (Vec::new(), None)
+        } else {
+            (text("", NORMAL), None)
+        }
+    };
+    let mut register = multipart.then(|| part_register(st, width));
+    let space_for_cards = height.saturating_sub(top.len() + natural_height + 2);
+    let mut cards = None;
+    if multipart && space_for_cards >= 7 && !(fit_available && anchor_outcomes) {
+        let baseline = unit_cards(st, width, Some(1));
+        if baseline.height() <= space_for_cards {
+            let groups = st.units.len().div_ceil(baseline.columns.len());
+            let extra = (space_for_cards - baseline.height()) / groups;
+            cards = Some(if extra > 0 {
+                unit_cards(st, width, Some(1 + extra))
+            } else {
+                baseline
+            });
+        }
+    }
+    let part_height = cards
+        .as_ref()
+        .or(register.as_ref())
+        .map_or(0, |area| area.height() + 1);
+    let needs_fit =
+        fit_available && (anchor_outcomes || top.len() + natural_height + part_height + 1 > height);
+
+    if needs_fit {
+        let mut grids = vec![DashboardGrid::single(width, top)];
+        let mut top_height = grids[0].height();
+        if let Some(mut register) = register.take() {
+            let limit = height / 5;
+            if register.height() > limit {
+                for (_, rows) in &mut register.columns {
+                    rows.truncate(limit.saturating_sub(1));
+                }
+                grids.push(register);
+                let mut all = Vec::new();
+                for row in rich_rows(
+                    &text(
+                        format!("All {} parts ↗", st.units.len()),
+                        Style::new(RICH_LINK, BACKGROUND).underline(),
+                    ),
+                    width,
+                ) {
+                    all.push((row, Some(Action::Section(Section::Units))));
+                }
+                grids.push(DashboardGrid::single(width, all));
+            } else {
+                grids.push(register);
+            }
+            top_height = grids.iter().map(DashboardGrid::height).sum();
+        }
+        grids.push(DashboardGrid::single(width, vec![blank(false)]));
+        let available = height.saturating_sub(top_height + 2).max(1);
+        grids.push(dashboard_columns(
+            blocks(false),
+            st,
+            Some(available),
+            anchor_outcomes,
+        ));
+        return grids;
+    }
+    top.push(blank(short));
+    let summary = DashboardGrid::single(width, top);
+    let details = dashboard_columns(natural_blocks, st, None, false);
+    let separator = || DashboardGrid::single(width, vec![blank(false)]);
+    if let Some(cards) = cards {
+        vec![summary, details, separator(), cards]
+    } else if let Some(register) = register {
+        if height >= 36 && st.units.len() <= 4 {
+            vec![summary, register, separator(), details]
+        } else {
+            vec![summary, details, separator(), register]
+        }
+    } else {
+        vec![summary, details]
+    }
+}
+
+fn dashboard_columns(
+    columns: Vec<(usize, Vec<(Section, Panel)>)>,
+    st: &Snapshot,
+    available: Option<usize>,
+    anchor_outcomes: bool,
+) -> DashboardGrid {
+    let columns = columns
+        .into_iter()
+        .map(|(w, mut blocks)| {
+            let dividers = blocks.len().saturating_sub(1);
+            let mut rest = available.map_or(0, |h| {
+                fit_panels(&mut blocks, st, w, h.saturating_sub(dividers))
+            });
+            let mut column = Vec::new();
+            for (section, block) in blocks {
+                if !column.is_empty() {
+                    column.push((Vec::new(), None));
+                }
+                if anchor_outcomes && section == Section::Funnel {
+                    column.resize_with(column.len() + rest, || (Vec::new(), None));
+                    rest = 0;
+                }
+                column.extend(block);
+            }
+            (w, column)
+        })
+        .collect();
+    DashboardGrid { columns, gap: 2 }
+}
+
 fn overview_tracks(w: usize) -> Vec<(usize, &'static [Section])> {
     use Section::{Funnel, Lanes, Log, Parameters, Text, Writers};
     if w >= 335 {
@@ -682,6 +860,13 @@ fn overview_tracks(w: usize) -> Vec<(usize, &'static [Section])> {
 }
 
 fn fit_panels(panels: &mut [(Section, Panel)], st: &Snapshot, w: usize, room: usize) -> usize {
+    if panels.iter().map(|(_, rows)| rows.len()).sum::<usize>() > room {
+        for (section, rows) in panels.iter_mut() {
+            if *section == Section::Lanes && rows.len() > room / 2 {
+                *rows = activity_statuses(st, w);
+            }
+        }
+    }
     let mut sizes: Vec<_> = panels.iter().map(|(_, rows)| rows.len().min(4)).collect();
     let mut left = room.saturating_sub(sizes.iter().sum());
     let mut order: Vec<_> = (0..sizes.len()).collect();
@@ -705,14 +890,120 @@ fn fit_panels(panels: &mut [(Section, Panel)], st: &Snapshot, w: usize, room: us
             _ => section.label().into(),
         };
         rows.truncate(size.saturating_sub(1));
-        for line in wrap(&format!("{label} ↗"), w).into_iter().take(1) {
-            rows.push((
-                text(line, NORMAL.underline()),
-                Some(Action::Section(*section)),
-            ));
+        for line in rich_rows(
+            &text(
+                format!("{label} ↗"),
+                Style::new(RICH_LINK, BACKGROUND).underline(),
+            ),
+            w,
+        ) {
+            rows.push((line, Some(Action::Section(*section))));
         }
     }
     left
+}
+
+fn activity_statuses(st: &Snapshot, width: usize) -> Panel {
+    let mut groups = indexmap::IndexMap::<_, Vec<_>>::new();
+    for cand in &st.cands {
+        let status = if in_progress(&cand.status) && cand.ended.is_some() {
+            "Stopped"
+        } else {
+            try_status(&cand.status)
+        };
+        groups.entry(status).or_default().push(cand.k + 1);
+    }
+    let mut rows = Vec::new();
+    let title = format!(
+        "Writers at work · Round {} · {} tries",
+        st.iteration,
+        st.cands.len()
+    );
+    push_rich(
+        &mut rows,
+        &text(title, Style::new(RICH_WHITE, BACKGROUND).bold()),
+        width,
+    );
+    for (status, mut ids) in groups {
+        let color = match status {
+            "Rejected" | "Error" => RICH_BAD,
+            "Scored" => RICH_GOOD,
+            _ => FACT_BLUE,
+        };
+        let line = vec![
+            (
+                format!("{:>2} {}", ids.len(), status.to_lowercase()),
+                Style::new(color, BACKGROUND).bold(),
+            ),
+            (
+                format!(" · tries {}", ranges(&mut ids)),
+                Style::new(GREY_82, BACKGROUND).bold(),
+            ),
+        ];
+        push_rich(&mut rows, &line, width);
+    }
+    for line in rich_rows(
+        &text(
+            "All tries and writer activity ↗",
+            Style::new(RICH_LINK, BACKGROUND).underline(),
+        ),
+        width,
+    ) {
+        rows.push((line, Some(Action::Section(Section::Lanes))));
+    }
+    rows
+}
+
+fn panel_title(section: Section, label: &str, bordered: bool) -> (Line, Style) {
+    let ink = match section {
+        Section::Text => RICH_CYAN,
+        Section::Summary if bordered => RICH_CYAN,
+        Section::Log | Section::Parameters if bordered => GREY_50,
+        Section::Summary | Section::Log | Section::Parameters => LIGHT,
+        _ => RICH_WHITE,
+    };
+    let base = Style::new(ink, BACKGROUND).bold();
+    let split = match section {
+        Section::Parameters => label
+            .rsplit_once("   ")
+            .map(|(label, pass)| (label, format!("   {pass}"))),
+        Section::Lanes => label
+            .rsplit_once(" · Round ")
+            .map(|(label, round)| (label, format!(" · Round {round}"))),
+        _ => None,
+    };
+    let mut line = if let Some((label, detail)) = split {
+        let color = if bordered && section == Section::Lanes {
+            RICH_WHITE
+        } else if section == Section::Parameters
+            && detail
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(3)
+                .any(|parts| parts[1] == "of" && parts[0] == parts[2])
+        {
+            RICH_GOOD
+        } else {
+            GREY_82
+        };
+        vec![
+            (label.into(), base),
+            (detail, Style::new(color, BACKGROUND).bold()),
+        ]
+    } else {
+        text(label, base)
+    };
+    if section == Section::Text && !bordered {
+        line[0].1.fg = RICH_WHITE;
+    }
+    (line, base)
+}
+
+#[derive(Clone, Copy, Default)]
+struct PanelMode {
+    overview: bool,
+    only_exceptions: bool,
+    pad_content: bool,
 }
 
 fn panel(
@@ -720,9 +1011,10 @@ fn panel(
     st: &Snapshot,
     result: &str,
     w: usize,
-    overview: bool,
+    mode: PanelMode,
     alive: bool,
 ) -> Panel {
+    let overview = mode.overview;
     let narrow = w < 28;
     let inner = if overview || narrow {
         w
@@ -732,35 +1024,57 @@ fn panel(
     let mut rows = Vec::new();
     match section {
         Section::Summary => summary(&mut rows, st, inner, overview),
-        Section::Units => units(&mut rows, st, inner, overview),
-        Section::Text => draft(&mut rows, st, inner, overview),
-        Section::Parameters => parameters(&mut rows, st, inner, overview && w < 105),
-        Section::Lanes => lanes(&mut rows, st, inner, overview),
+        Section::Units | Section::Overview => {}
+        Section::Text => draft(&mut rows, st, inner, mode),
+        Section::Parameters => parameters(&mut rows, st, inner, mode, overview || narrow),
+        Section::Lanes => lanes(&mut rows, st, inner, mode),
         Section::Funnel => funnel(&mut rows, st, inner, overview),
-        Section::Writers => writers(&mut rows, st, inner, overview),
-        Section::Log => logs(&mut rows, st, inner, overview),
+        Section::Writers => writers(&mut rows, st, inner, mode),
+        Section::Log => logs(&mut rows, st, inner, mode),
         Section::Result => returned(&mut rows, st, result, inner, alive),
-        Section::Overview => {}
     }
     let label = panel_label(section, st);
-    if overview || narrow {
-        let mut header = text(&label, NORMAL.bold().underline());
-        let rule = w.saturating_sub(width(&label) + 2);
-        if overview && rule > 3 {
-            header.push(("  ".into(), NORMAL));
-            header.push((
-                "─".repeat(rule),
-                Style::new(
-                    crossterm::style::Color::Rgb {
-                        r: 65,
-                        g: 74,
-                        b: 81,
-                    },
-                    BACKGROUND,
-                ),
-            ));
+    let (mut title, mut base) = panel_title(section, &label, !overview && !narrow);
+    if section == Section::Text {
+        if let Some(candidate) = st.spotlight.and_then(|index| st.cands.get(index)) {
+            base.fg = writer_color(st, &candidate.model);
+            title[0].1 = base;
+        } else if let Some((_, unit)) = current_unit(st) {
+            let name = unit["name"].as_str().unwrap_or_default();
+            base.fg = unit_ink(st, name);
+            if let Some((part, mode)) = label.rsplit_once(" · ") {
+                title = vec![
+                    (format!("{part} · "), base),
+                    (mode.into(), Style::new(RICH_WHITE, BACKGROUND).bold()),
+                ];
+            }
         }
-        rows.insert(0, (header, Some(Action::Section(section))));
+    }
+    if overview || narrow {
+        if overview {
+            for (_, style) in &mut title {
+                style.underline = true;
+            }
+            let rule = w.saturating_sub(width(&label) + 2);
+            if rule > 3 {
+                title.push(("  ".into(), base));
+                title.push((
+                    "─".repeat(rule),
+                    Style::new(
+                        Color::Rgb {
+                            r: 65,
+                            g: 74,
+                            b: 81,
+                        },
+                        BACKGROUND,
+                    )
+                    .bold(),
+                ));
+            }
+        }
+        for line in rich_rows(&title, w).into_iter().rev() {
+            rows.insert(0, (line, Some(Action::Section(section))));
+        }
         return rows;
     }
     let foreground = match section {
@@ -769,23 +1083,38 @@ fn panel(
         Section::Result if st.outcome_code == "NO_EDITABLE_CONTENT" => RICH_WHITE,
         Section::Result => RICH_WARN,
         Section::Lanes | Section::Funnel => ACCENT,
+        Section::Text => match st.spotlight.and_then(|index| st.cands.get(index)) {
+            Some(candidate) => writer_color(st, &candidate.model),
+            None if recent_draft(st) => RICH_GOOD,
+            None => current_unit(st)
+                .and_then(|(_, unit)| unit["name"].as_str())
+                .map_or(RICH_CYAN, |name| unit_ink(st, name)),
+        },
         Section::Parameters | Section::Log => GREY_50,
         _ => RICH_CYAN,
     };
     let border = Style::new(foreground, BACKGROUND);
-    let title_style = Style::new(RICH_WHITE, BACKGROUND).bold();
     let mut top = Vec::new();
     if width(&label) <= w - 6 {
-        let title = format!(" {label} ");
-        let fill = w.saturating_sub(4 + width(&title));
+        let fill = w.saturating_sub(6 + width(&label));
         top.push(("╭─".into(), border));
-        top.push((title, title_style));
+        if title.len() == 1 && (section != Section::Text || st.spotlight.is_some()) {
+            top.push((format!(" {} ", title[0].0), title[0].1));
+        } else if section == Section::Text && title.len() == 1 && st.spotlight.is_none() {
+            top.push((" ".into(), base));
+            top.extend(title);
+            top.push((" ".into(), base));
+        } else {
+            title[0].0.insert(0, ' ');
+            title.push((" ".into(), base));
+            top.extend(title);
+        }
         top.push(("─".repeat(fill), border));
         top.push(("─╮".into(), border));
     } else {
         top.push((format!("╭{}╮", "─".repeat(w - 2)), border));
-        for title in wrap(&label, inner).into_iter().rev() {
-            rows.insert(0, (text(title, title_style), None));
+        for line in rich_rows(&title, inner).into_iter().rev() {
+            rows.insert(0, (line, None));
         }
     }
     let mut bordered = vec![(top, Some(Action::Section(section)))];
@@ -805,75 +1134,761 @@ fn panel(
     bordered
 }
 
-fn compact(st: &Snapshot, w: usize, alive: bool) -> Panel {
-    let mut rows = Vec::new();
-    let (status, ink) = status(st);
-    let color = Style::new(ink, BACKGROUND);
-    push(
-        &mut rows,
-        format!("{}  ·  Round {}", status, st.iteration),
-        color.bold(),
-    );
-    let label = if alive {
-        activity(st)
-    } else {
-        outcome(st).to_owned()
+const INSERTED: Color = Color::Rgb {
+    r: 178,
+    g: 219,
+    b: 190,
+};
+const DELETED: Color = Color::Rgb {
+    r: 226,
+    g: 168,
+    b: 172,
+};
+const SPOTLIGHT_BG: Color = Color::Rgb {
+    r: 38,
+    g: 38,
+    b: 48,
+};
+const LANES_LINK: Color = Color::Rgb {
+    r: 183,
+    g: 187,
+    b: 255,
+};
+const RECENT: Color = Color::Rgb {
+    r: 21,
+    g: 21,
+    b: 21,
+};
+
+const RUN_HELP: &str = "Writers propose edits. The judge checks meaning before it scores an edit.";
+const SCORE_INK: Color = Color::Rgb {
+    r: 228,
+    g: 228,
+    b: 228,
+};
+const GREY_78: Color = Color::Rgb {
+    r: 198,
+    g: 198,
+    b: 198,
+};
+const GREY_70: Color = Color::Rgb {
+    r: 178,
+    g: 178,
+    b: 178,
+};
+const GREY_74: Color = Color::Rgb {
+    r: 188,
+    g: 188,
+    b: 188,
+};
+
+const GREY_82: Color = Color::Rgb {
+    r: 208,
+    g: 208,
+    b: 208,
+};
+const FACT_BLUE: Color = Color::Rgb {
+    r: 180,
+    g: 214,
+    b: 231,
+};
+
+fn run_title(st: &Snapshot, linked: bool) -> Line {
+    let (status, color) = status(st);
+    let style = |color| {
+        let mut style = Style::new(color, BACKGROUND).bold();
+        style.underline = linked;
+        style
     };
-    add_wrapped(&mut rows, &label, w, NORMAL);
-    let mut draft_rows = Vec::new();
-    draft(&mut draft_rows, st, w, true);
-    let budget = 5;
-    if draft_rows.len() > budget {
-        let end = draft_rows.split_off(draft_rows.len() - 2);
-        draft_rows.truncate(budget - 3);
-        draft_rows.push((text("…", NORMAL), None));
-        draft_rows.extend(end);
+    let mut title = text(status, style(color));
+    if st.iteration > 0 {
+        title.push((format!("  ·  Round {}", st.iteration), style(RICH_WHITE)));
+        let maximum = &st.cfg["max_iters"];
+        if let Some(wide) = crate::json::wide_count(maximum) {
+            title.push((format!(" of {wide}"), style(GREY_82)));
+        } else if let Some(maximum) = maximum.as_u64().filter(|&n| n > 0) {
+            title.push((format!(" of {maximum}"), style(GREY_82)));
+        }
     }
-    rows.push((
-        text("Text and changes", NORMAL.underline().bold()),
-        Some(Action::Section(Section::Text)),
-    ));
-    rows.extend(draft_rows);
-    let values = selected_scores(st);
-    let (passing, needed) = score_count(st, &values);
-    rows.push((
-        text(
-            format!("Parameters · {passing}/{needed} pass"),
-            NORMAL.underline().bold(),
-        ),
-        Some(Action::Section(Section::Parameters)),
-    ));
-    if let Some(try_) = st.cands.last() {
-        let label = format!(
-            "Try {} · {} · {}",
-            try_.k + 1,
-            providers::short(&try_.model),
-            try_status(&try_.status)
-        );
-        rows.push((text(label, NORMAL), Some(Action::Section(Section::Lanes))));
+    title
+}
+
+fn run_totals(st: &Snapshot) -> Vec<(&'static str, String)> {
+    let mut totals = vec![
+        ("Elapsed", mmss(st.elapsed)),
+        ("Spent", format!("${:.3}", st.cost_jev + st.cost_gen)),
+    ];
+    if let Some(budget) = st.cfg["budget"].as_f64().filter(|&n| n != 0.0) {
+        totals.push(("Budget", format!("${budget:.2}")));
     }
-    if let Some((at, message, _)) = st.logq.back() {
-        rows.push((
-            text(format!("Log · {} {message}", mmss(*at)), NORMAL.underline()),
-            Some(Action::Section(Section::Log)),
+    totals
+}
+
+fn line_width(line: &Line) -> usize {
+    line.iter().map(|(s, _)| width(s)).sum()
+}
+
+/// Wrap styled spans on word boundaries and retain each word's trailing spaces.
+fn rich_rows(parts: &Line, columns: usize) -> Vec<Line> {
+    static WORD: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\s*\S+\s*").unwrap());
+    let sanitized = parts
+        .iter()
+        .any(|(value, _)| value.chars().any(rich_needs_sanitizing))
+        .then(|| rich_sanitize(parts));
+    let parts = sanitized.as_ref().unwrap_or(parts);
+    let columns = columns.max(1);
+    let plain: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+    let (mut paragraph_start, mut output) = (0, Vec::new());
+    for paragraph in plain.split('\n') {
+        let mut cuts = vec![0];
+        let mut used = 0;
+        for word in WORD.find_iter(paragraph) {
+            let body = word.as_str();
+            let nonspace = width(body.trim_end());
+            if used + nonspace <= columns {
+                used += width(body);
+            } else if nonspace > columns {
+                if word.start() > 0 {
+                    cuts.push(word.start());
+                }
+                used = 0;
+                for (i, grapheme) in
+                    unicode_segmentation::UnicodeSegmentation::grapheme_indices(body, true)
+                {
+                    let cells = width(grapheme);
+                    if used > 0 && used + cells > columns {
+                        cuts.push(word.start() + i);
+                        used = 0;
+                    }
+                    used += cells;
+                }
+            } else if used > 0 && word.start() > 0 {
+                cuts.push(word.start());
+                used = width(body);
+            }
+        }
+        cuts.push(paragraph.len());
+        for slice in cuts.windows(2) {
+            let lo = paragraph_start + slice[0];
+            let value = &paragraph[slice[0]..slice[1]];
+            let hi = lo + cell_prefix(value, columns).len();
+            let mut position = 0;
+            let mut row = Vec::new();
+            for (s, style) in parts {
+                let next = position + s.len();
+                let (l, r) = (lo.max(position), hi.min(next));
+                if l < r {
+                    row.push((s[l - position..r - position].to_owned(), *style));
+                }
+                position = next;
+            }
+            output.push(row);
+        }
+        paragraph_start += paragraph.len() + 1;
+    }
+    output
+}
+
+fn rich_needs_sanitizing(c: char) -> bool {
+    matches!(c, '\t' | '\u{7}' | '\u{8}' | '\u{b}' | '\u{c}' | '\r')
+}
+
+fn rich_sanitize(parts: &Line) -> Line {
+    let mut column = 0;
+    let mut sanitized = Vec::with_capacity(parts.len());
+    for (value, style) in parts {
+        let mut text = String::new();
+        for cell in unicode_segmentation::UnicodeSegmentation::graphemes(value.as_str(), true) {
+            match cell {
+                "\t" => {
+                    let tab = 8 - column % 8;
+                    text.push_str(&" ".repeat(tab));
+                    column += tab;
+                }
+                "\n" | "\r\n" => {
+                    text.push('\n');
+                    column = 0;
+                }
+                _ if cell.starts_with(rich_needs_sanitizing) => {}
+                _ => {
+                    text.push_str(cell);
+                    column += width(cell);
+                }
+            }
+        }
+        sanitized.push((text, *style));
+    }
+    sanitized
+}
+
+fn cell_prefix(s: &str, cells: usize) -> &str {
+    let mut used = 0;
+    for (at, g) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(s, true) {
+        used += width(g);
+        if used > cells {
+            return &s[..at];
+        }
+    }
+    s
+}
+
+fn excerpt(value: &str, limit: usize) -> String {
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if width(&value) <= limit {
+        return value;
+    }
+    let prefix = cell_prefix(&value, limit.saturating_sub(1));
+    let prefix = prefix
+        .rsplit_once(' ')
+        .filter(|(_, tail)| tail.chars().count() < 14)
+        .map_or(prefix, |(head, _)| head);
+    format!("{}…", prefix.trim_end())
+}
+
+fn ending_excerpt(value: &str, limit: usize) -> String {
+    if width(value) <= limit {
+        return value.into();
+    }
+    let mut space = limit.saturating_sub(1);
+    let mut offset = value.len();
+    for (i, g) in unicode_segmentation::UnicodeSegmentation::grapheme_indices(value, true).rev() {
+        let cells = width(g);
+        if cells > space {
+            break;
+        }
+        space -= cells;
+        offset = i;
+    }
+    let mut tail = &value[offset..];
+    if value[..offset]
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace())
+    {
+        if let Some((_, rest)) = tail.split_once(' ') {
+            tail = rest;
+        }
+    }
+    format!("…{}", tail.trim_start())
+}
+
+fn draft_edges(draft: &str) -> (String, String) {
+    static BREAK: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\n\s*\n").unwrap());
+    static ABBR: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
+        fancy_regex::Regex::new(r"\b(?:[A-Za-z]\.){2,}(?=\s+[a-z])").unwrap()
+    });
+    static EAST_ASIAN: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
+        fancy_regex::Regex::new(r"(?<=[。！？])\s*(?=[^。！？」「』”’\s])").unwrap()
+    });
+    let mut blocks = BREAK.split(draft.trim());
+    let first = blocks.next().unwrap_or_default();
+    let last = blocks.last().unwrap_or(first);
+    let spans = |block| {
+        let view = ABBR.replace_all(block, |m: &fancy_regex::Captures<str>| {
+            m[0].replace('.', "·")
+        });
+        crate::preservation::sentence_spans(&view, true)
+    };
+    let at = |raw: &str, chars| {
+        raw.char_indices()
+            .nth(chars)
+            .map_or(raw.len(), |(byte, _)| byte)
+    };
+    let start_spans = spans(first);
+    let end_spans = if first == last {
+        start_spans.clone()
+    } else {
+        spans(last)
+    };
+    let first = start_spans
+        .get(1)
+        .map_or(first, |s| first[..at(first, s.start)].trim_end());
+    let last = end_spans
+        .last()
+        .filter(|s| s.end == last.chars().count())
+        .map_or(last, |s| &last[at(last, s.start)..]);
+    let first = EAST_ASIAN
+        .find(first)
+        .ok()
+        .flatten()
+        .map_or(first, |m| &first[..m.start()]);
+    let last = EAST_ASIAN
+        .find_iter(last)
+        .filter_map(Result::ok)
+        .last()
+        .map_or(last, |m| &last[m.end()..]);
+    (
+        first.split_whitespace().collect::<Vec<_>>().join(" "),
+        last.split_whitespace().collect::<Vec<_>>().join(" "),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Excerpt {
+    Whole,
+    Head,
+    Tail,
+    Both,
+}
+
+struct Fact {
+    section: Section,
+    label: String,
+    value: String,
+    color: Color,
+    excerpt: Excerpt,
+}
+
+impl Fact {
+    fn new(section: Section, label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            section,
+            label: label.into(),
+            value: value.into(),
+            color: FACT_BLUE,
+            excerpt: Excerpt::Whole,
+        }
+    }
+
+    fn prose(mut self, mode: Excerpt, color: Color) -> Self {
+        self.excerpt = mode;
+        self.color = color;
+        self
+    }
+
+    fn line(&self, value: &str, w: usize) -> Line {
+        let label_width = width(&self.label) + 2;
+        let value = if !value.contains(' ')
+            && width(value) > value.chars().count()
+            && w > label_width + 2
+        {
+            let head = cell_prefix(value, w - label_width);
+            if head.len() < value.len() {
+                format!("{head}\n{}", &value[head.len()..])
+            } else {
+                value.into()
+            }
+        } else {
+            value.into()
+        };
+        vec![
+            (
+                self.label.clone(),
+                Style::new(self.color, BACKGROUND).bold().underline(),
+            ),
+            (format!("  {value}"), NORMAL),
+        ]
+    }
+
+    fn clipped(&self, w: usize, rows: usize) -> Line {
+        static TRACE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)\b(?:trace|request|correlation)[ _-]?id\s*[:=]\s*[\w./:-]{16,}")
+                .unwrap()
+        });
+        let message = if self.excerpt == Excerpt::Both {
+            TRACE.replace_all(&self.value, "…")
+        } else {
+            std::borrow::Cow::Borrowed(self.value.as_str())
+        };
+        let mut budget = (w * rows).saturating_sub(width(&self.label) + 2);
+        while budget > 0 {
+            let value = match self.excerpt {
+                Excerpt::Head => excerpt(&message, budget),
+                Excerpt::Tail => ending_excerpt(&message, budget),
+                _ if width(&message) <= budget => message.to_string(),
+                _ => {
+                    let prefix = excerpt(&message, (budget / 3).max(1));
+                    let prefix = prefix.trim_end_matches('…').trim_end();
+                    let suffix =
+                        ending_excerpt(&message, budget.saturating_sub(width(prefix) + 1).max(1));
+                    format!("{prefix} {suffix}")
+                }
+            };
+            let line = self.line(&value, w);
+            let wrapped = rich_rows(&line, w);
+            if wrapped.len() <= rows {
+                return line;
+            }
+            budget = budget.saturating_sub(wrapped.last().map_or(1, line_width).max(1));
+        }
+        self.line("…", w)
+    }
+}
+
+fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
+    use Excerpt::*;
+    use Section::*;
+    let mut title = run_title(st, true);
+    let totals = run_totals(st);
+    let totals_line = totals
+        .iter()
+        .map(|(label, value)| format!("{label} {value}"))
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    let totals_fit = line_width(&title) + 5 + width(&totals_line) <= w;
+    if totals_fit {
+        title.push((
+            format!("  ·  {totals_line}"),
+            Style::new(GREY_82, BACKGROUND).bold(),
         ));
+    }
+    let outcome = outcome(st);
+    let activity = activity(st);
+    let mut facts = Vec::new();
+    if !outcome.is_empty() {
+        facts.push(Fact::new(Summary, "Outcome", outcome));
+    } else if !activity.is_empty() && !st.phase.starts_with(&format!("round {}:", st.iteration)) {
+        facts.push(Fact::new(Summary, "Now", activity));
+    }
+    if st.iteration == 0 && outcome.is_empty() {
+        facts.push(Fact::new(Summary, "How it works", RUN_HELP).prose(Head, FACT_BLUE));
+    }
+    let unit = current_unit(st).map(|(_, unit)| unit);
+    let field = |key: &str| unit.and_then(|u| u[key].as_str());
+    let draft = field("text").unwrap_or(&st.text);
+    let (opening, ending) = draft_edges(draft);
+    let label =
+        field("name").map_or_else(|| "Best text".into(), |name| format!("Best text in {name}"));
+    let all = draft.split_whitespace().collect::<Vec<_>>().join(" ");
+    let show_ending = !ending.is_empty() && (opening != all || width(&opening) > w * 2);
+    facts.push(
+        Fact::new(
+            Text,
+            label,
+            if opening.is_empty() {
+                "No draft yet".into()
+            } else {
+                opening
+            },
+        )
+        .prose(Head, FACT_BLUE),
+    );
+    if show_ending {
+        facts.push(Fact::new(Text, "Last words", ending).prose(Tail, FACT_BLUE));
+    }
+    let scores = selected_scores(st);
+    let (passed, total) = score_count(st, &scores);
+    let check = if scores.is_empty() {
+        if outcome.is_empty() {
+            "Waiting for scores".into()
+        } else {
+            "No parameter scores".into()
+        }
+    } else if let Some(worst) = active_parameters(st).into_iter().min_by(|a, b| {
+        let margin = |p: &Parameter<'_>| {
+            scores
+                .get(p.id)
+                .copied()
+                .filter(|&v| valid(v))
+                .map_or(f64::NEG_INFINITY, |v| v - p.floor)
+        };
+        margin(a).total_cmp(&margin(b))
+    }) {
+        let label = capitalize(parameter_name(worst.id, worst.label));
+        match scores.get(worst.id).copied().filter(|&v| valid(v)) {
+            None => format!("{passed} of {total} pass · {label} has no score"),
+            Some(v) if passed < total => {
+                let (value, floor) = formatted_score(Some(v), worst.floor);
+                format!("{passed} of {total} pass · {label} · score {value} (floor {floor})")
+            }
+            _ => format!("All {total} pass"),
+        }
+    } else {
+        format!("All {total} pass")
+    };
+    facts.push(Fact::new(Parameters, "Parameters", check));
+    let problem = st
+        .cands
+        .iter()
+        .filter(|c| matches!(c.status.as_str(), "error" | "rejected") && !c.reason.is_empty())
+        .max_by(|a, b| {
+            (a.status == "error")
+                .cmp(&(b.status == "error"))
+                .then_with(|| a.ended.unwrap_or(0.0).total_cmp(&b.ended.unwrap_or(0.0)))
+                .then(a.k.cmp(&b.k))
+        });
+    if let Some(problem) = problem {
+        let label = if problem.status == "error" {
+            "Error in try"
+        } else {
+            "Rejected try"
+        };
+        facts.push(
+            Fact::new(
+                Lanes,
+                format!("{label} {}", problem.k + 1),
+                problem
+                    .reason
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+            .prose(Both, RICH_BAD),
+        );
+    } else {
+        let active = st
+            .cands
+            .iter()
+            .filter(|c| {
+                c.ended.is_none()
+                    && matches!(
+                        c.status.as_str(),
+                        "generating" | "checking" | "repairing" | "faithful?" | "scoring"
+                    )
+            })
+            .count();
+        let queued = st
+            .cands
+            .iter()
+            .filter(|c| c.ended.is_none() && c.status == "queued")
+            .count();
+        facts.push(Fact::new(
+            Lanes,
+            "Tries",
+            format!("{active} in progress · {queued} waiting to start"),
+        ));
+    }
+    let count = |name| st.funnel.get(name).copied().unwrap_or(0);
+    let tries = |n| if n == 1 { "try" } else { "tries" };
+    let planned = count("planned");
+    let scored = count("scored");
+    let stage = facts.len();
+    if planned > 0 {
+        facts.push(Fact::new(
+            Funnel,
+            "Meaning check",
+            format!(
+                "{} passed · {planned} {} planned",
+                count("meaning_passed"),
+                tries(planned)
+            ),
+        ));
+    } else if !st.cands.is_empty() || count("tries") > 0 {
+        facts.push(Fact::new(
+            Funnel,
+            "Try progress",
+            format!("{scored} {} scored", tries(scored)),
+        ));
+    } else {
+        facts.push(Fact::new(Funnel, "Try progress", "No tries yet"));
+    }
+    static REVIEW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^\s*try (\d+)\b.*?\bneeds (?:semantic )?review:\s*").unwrap()
+    });
+    let mut reviewing = None;
+    for (index, (_, message, _)) in st.logq.iter().enumerate().rev() {
+        if let Some(found) = REVIEW.captures(message) {
+            reviewing = Some(index);
+            let reason = message[found.get(0).unwrap().end()..]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            facts.push(
+                Fact::new(Log, format!("Try {} review", &found[1]), reason).prose(Tail, RICH_WARN),
+            );
+            break;
+        }
+    }
+    let writers = writer_team(st);
+    let size = writers
+        .iter()
+        .map(|name| st.cfg["copies"][name.as_str()].as_u64().unwrap_or(1))
+        .sum::<u64>();
+    let mut extra = vec![Fact::new(
+        Writers,
+        "Writer team",
+        format!("{size} {}", if size == 1 { "writer" } else { "writers" }),
+    )];
+    if !totals_fit {
+        extra.extend(
+            totals
+                .into_iter()
+                .map(|(label, value)| Fact::new(Summary, label, value)),
+        );
+    }
+    let explanation = field("change").unwrap_or_else(|| {
+        if unit.is_none() || st.win["unit"].as_str() == field("name") {
+            &st.change
+        } else {
+            ""
+        }
+    });
+    if !explanation.is_empty() && draft != field("source").unwrap_or(&st.source_text) {
+        extra.insert(
+            0,
+            Fact::new(Text, "Why this edit", explanation).prose(Whole, ACCENT),
+        );
+    }
+    if st.units.len() > 1 {
+        let name = field("name").map_or_else(String::new, |name| format!("{name} · "));
+        let finished = st.units.iter().filter(|u| u["done"] == true).count();
+        extra.push(Fact::new(
+            Units,
+            "Units",
+            format!("{name}{finished} of {} finished", st.units.len()),
+        ));
+    }
+    if let Some((t, msg, _)) = st.logq.back() {
+        if reviewing != Some(st.logq.len() - 1) {
+            extra.push(Fact::new(
+                Log,
+                if reviewing.is_some() { "Latest" } else { "Log" },
+                format!("{}  {}", mmss(*t), msg.trim()),
+            ));
+        }
+    } else {
+        extra.push(Fact::new(Log, "Log", "No events yet"));
+    }
+
+    let room = height.saturating_sub(rich_rows(&title, w).len()).max(1);
+    let heights = |facts: &[Fact], span| {
+        facts
+            .iter()
+            .map(|f| rich_rows(&f.line(&f.value, span), span).len())
+            .collect::<Vec<_>>()
+    };
+    let mut needed = heights(&facts, w);
+    if needed.iter().sum::<usize>() > room {
+        let link = facts[stage].line(&facts[stage].value, w);
+        if line_width(&title) + 3 + line_width(&link) <= w {
+            title.push(("   ".into(), NORMAL));
+            title.extend(link);
+            facts.remove(stage);
+            needed.remove(stage);
+        }
+    }
+    let mut rows: Panel = rich_rows(&title, w)
+        .into_iter()
+        .map(|line| (line, Some(Action::Section(Summary))))
+        .collect();
+    let mut split = facts.len();
+    let mut span = w;
+    if w >= 124 && facts.len() > 1 {
+        let half = (w - 3) / 2;
+        let sizes = heights(&facts, half);
+        let height_at = |i| {
+            sizes[..i]
+                .iter()
+                .sum::<usize>()
+                .max(sizes[i..].iter().sum())
+        };
+        let index = (1..facts.len()).min_by_key(|&i| height_at(i)).unwrap();
+        if height_at(index) <= room || height_at(index) < needed.iter().sum() {
+            split = index;
+            span = half;
+            needed = sizes;
+        }
+    }
+    let fit = |begin: usize, end: usize| {
+        let mut allocated = (begin..end)
+            .map(|i| {
+                if facts[i].excerpt == Whole {
+                    needed[i]
+                } else {
+                    1
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut spare = room.saturating_sub(allocated.iter().sum());
+        let mut pending = (begin..end)
+            .filter(|&i| allocated[i - begin] < needed[i])
+            .collect::<Vec<_>>();
+        pending.sort_by_key(|&i| needed[i]);
+        for i in &pending {
+            if spare > 0 {
+                allocated[i - begin] += 1;
+                spare -= 1;
+            }
+        }
+        for i in pending {
+            let grant = spare.min(needed[i] - allocated[i - begin]);
+            allocated[i - begin] += grant;
+            spare -= grant;
+        }
+        (begin..end)
+            .flat_map(|i| {
+                let f = &facts[i];
+                let grant = allocated[i - begin];
+                let line = if needed[i] <= grant {
+                    f.line(&f.value, span)
+                } else {
+                    f.clipped(span, grant)
+                };
+                rich_rows(&line, span)
+                    .into_iter()
+                    .map(|l| (l, Some(Action::Section(f.section))))
+            })
+            .collect::<Panel>()
+    };
+    let mut left = fit(0, split);
+    if split < facts.len() {
+        let right = fit(split, facts.len());
+        left.resize_with(left.len().max(right.len()), || (Vec::new(), None));
+        for ((l, action), (r, alt)) in left.iter_mut().zip(right) {
+            l.push((" ".repeat((span + 3).saturating_sub(line_width(l))), NORMAL));
+            l.extend(r);
+            *action = action.or(alt);
+        }
+    }
+    rows.extend(left);
+    let (mut line, mut action) = (Vec::new(), None);
+    for f in extra {
+        let next = f.line(
+            &excerpt(&f.value, w.saturating_sub(width(&f.label) + 2).max(1)),
+            w,
+        );
+        if !line.is_empty() && line_width(&line) + 3 + line_width(&next) > w {
+            rows.push((std::mem::take(&mut line), action.take()));
+        }
+        if !line.is_empty() {
+            line.push(("   ".into(), NORMAL));
+        }
+        line.extend(next);
+        action.get_or_insert(Action::Section(f.section));
+    }
+    if !line.is_empty() {
+        rows.push((line, action));
     }
     rows
 }
 
+fn writer_team(st: &Snapshot) -> Vec<String> {
+    st.cfg["writers"]
+        .as_array()
+        .filter(|writers| !writers.is_empty())
+        .map_or_else(
+            || st.model_stats.keys().cloned().collect(),
+            |writers| {
+                writers
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            },
+        )
+}
+
 fn status(st: &Snapshot) -> (&'static str, crossterm::style::Color) {
     match st.status.as_str() {
-        "error" => ("Run ended with an error", RED),
-        "stopped" => ("Run stopped", YELLOW),
-        "done" => ("Run finished", if st.success { GREEN } else { YELLOW }),
-        _ if st.abort_requested => ("Stopping now", YELLOW),
-        _ if st.stop_requested => ("Stopping after this round", YELLOW),
-        "starting" => ("Starting the run", LIGHT),
-        _ => ("Run in progress", LIGHT),
+        "error" => ("Run ended with an error", RICH_BAD),
+        "stopped" => ("Run stopped", RICH_WARN),
+        "done" => (
+            "Run finished",
+            if st.success { RICH_GOOD } else { RICH_WARN },
+        ),
+        _ if st.abort_requested => ("Stopping now", RICH_WARN),
+        _ if st.stop_requested => ("Stopping after this round", RICH_WARN),
+        "starting" => ("Starting the run", RICH_WHITE),
+        _ => ("Run in progress", RICH_WHITE),
     }
 }
 
 fn activity(st: &Snapshot) -> String {
+    if st.status != "running" {
+        return String::new();
+    }
     match st.phase.as_str() {
         "scoring the input" => "Scoring the input text".into(),
         "verifying the assembled document" => {
@@ -891,6 +1906,9 @@ fn activity(st: &Snapshot) -> String {
 }
 
 fn outcome(st: &Snapshot) -> &str {
+    if !matches!(st.status.as_str(), "done" | "stopped" | "error") {
+        return "";
+    }
     match st.outcome_code.as_str() {
         "PASS" => "The document passed final validation.",
         "FAIL" => "Final validation found a problem.",
@@ -901,92 +1919,278 @@ fn outcome(st: &Snapshot) -> &str {
 }
 
 fn summary(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
-    let (status, ink) = status(st);
-    let mut title = status.to_owned();
-    if st.iteration > 0 {
-        title += &format!("  ·  Round {}", st.iteration);
-        if let Some(maximum) = st.cfg["max_iters"].as_u64().filter(|&n| n > 0) {
-            title += &format!(" of {maximum}");
-        }
-    }
-    add_wrapped(rows, &title, w, Style::new(ink, BACKGROUND).bold());
+    let mut title = run_title(st, overview);
+    let totals = run_totals(st);
+    let result = outcome(st);
     let activity = activity(st);
-    if !activity.is_empty() {
-        add_wrapped(rows, &activity, w, NORMAL);
+    let writers = writer_team(st);
+    let winning_model = st.win["model"].as_str().filter(|name| !name.is_empty());
+    let names = writer_names(writers.iter().map(String::as_str).chain(winning_model));
+    let mut points = Vec::new();
+    if !result.is_empty() {
+        points.push(text(result, NORMAL.bold()));
+    } else if !activity.is_empty() {
+        points.push(text(activity, NORMAL));
     }
-    let mut totals = format!(
-        "Elapsed {}  ·  Spent ${:.3}",
-        mmss(st.elapsed),
-        st.cost_jev + st.cost_gen
-    );
-    if let Some(budget) = st.cfg["budget"].as_f64().filter(|&budget| budget > 0.0) {
-        totals += &format!("  ·  Budget ${budget:.2}");
+    if st.iteration == 0 && result.is_empty() && overview {
+        points.push(text(RUN_HELP, NORMAL));
     }
-    add_wrapped(rows, &totals, w, NORMAL);
-    if matches!(st.status.as_str(), "done" | "stopped" | "error") {
-        add_wrapped(
-            rows,
-            &format!("{}  {}", st.outcome_code, outcome(st)),
-            w,
-            Style::new(ink, BACKGROUND),
-        );
-        if !overview && st.outcome != outcome(st) && !st.outcome.is_empty() {
-            add_wrapped(rows, &st.outcome, w, NORMAL);
-        }
-    }
-    if !st.rounds.is_empty() {
-        let history = st
-            .rounds
-            .iter()
-            .filter_map(|round| round["n_fail"].as_u64())
-            .map(|n| n.to_string())
-            .collect::<Vec<_>>()
-            .join(" → ");
-        add_wrapped(
-            rows,
-            &format!("Parameters below floor  {history}"),
-            w,
+    let scores: HashMap<_, _> = st.scores.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+    if !scores.is_empty() {
+        let (passing, total) = score_count(st, &scores);
+        points.push(text(
+            format!("{passing} of {total} document parameters pass"),
             NORMAL,
-        );
+        ));
     }
-    if !st.change.is_empty() {
-        add_wrapped(
-            rows,
-            &format!("New best · {}", st.change),
-            w,
-            Style::new(GREEN, BACKGROUND),
-        );
+    if st.units.len() > 1 {
+        let finished = st.units.iter().filter(|u| u["done"] == true).count();
+        points.push(text(
+            format!("{finished} of {} units finished", st.units.len()),
+            NORMAL,
+        ));
     }
-    if !overview {
-        if let Some(judge) = st.cfg["jev_model"].as_str() {
-            add_wrapped(rows, &format!("Judge {judge}"), w, NORMAL);
+    if st.win.as_object().is_some_and(|win| !win.is_empty())
+        && st
+            .changed_at
+            .is_some_and(|at| (0.0..8.0).contains(&(current_time() - at)))
+        && result.is_empty()
+    {
+        let mut best = String::from("New best text");
+        if let Some(unit) = st.win["unit"].as_str().filter(|unit| !unit.is_empty()) {
+            best.push_str(&format!(" in {unit}"));
         }
-        if let Some(writers) = st.cfg["writers"].as_array() {
-            for writer in writers.iter().filter_map(Value::as_str) {
-                let copies = st.cfg["copies"][writer].as_u64().unwrap_or(1);
-                add_wrapped(
-                    rows,
-                    &format!(
-                        "{}{}",
-                        writer,
-                        if copies > 1 {
-                            format!(" × {copies}")
-                        } else {
-                            String::new()
-                        }
-                    ),
-                    w,
-                    NORMAL,
-                );
+        if !overview {
+            if let Some(name) = winning_model.and_then(|model| names.get(model)) {
+                best.push_str(&format!(" from {name}"));
             }
         }
-        add_wrapped(
-            rows,
-            "Writers propose edits. The judge checks meaning before it scores an edit.",
-            w,
+        best.push('.');
+        if let (Some(before), Some(after)) = (st.win["before"].as_i64(), st.win["after"].as_i64()) {
+            best.push_str(&format!(
+                " {before} to {after} parameters below their floors."
+            ));
+        }
+        if !overview {
+            if let Some(focus) = st.win["label"].as_str().filter(|label| !label.is_empty()) {
+                best.push_str(&format!(" Edit focus  {focus}."));
+            }
+        }
+        points.push(text(best, Style::new(RICH_GOOD, BACKGROUND)));
+    }
+    let grey = Style::new(GREY_82, BACKGROUND);
+    let totals_line = |start| {
+        totals
+            .iter()
+            .skip(start)
+            .map(|(label, value)| format!("{label} {value}"))
+            .collect::<Vec<_>>()
+            .join("  ·  ")
+    };
+    if overview {
+        title.push((format!("  ·  {}", totals_line(0)), grey.bold()));
+        push_rich(rows, &title, w);
+        if !points.is_empty() {
+            let mut line = Vec::new();
+            for point in points {
+                if !line.is_empty() {
+                    line.push(("  ·  ".into(), NORMAL));
+                }
+                line.extend(point);
+            }
+            push_rich(rows, &coalesce_style(line, NORMAL), w);
+        }
+        return;
+    }
+    push_rich(rows, &title, w);
+    push_rich(
+        rows,
+        &text(
+            format!("Elapsed {} (minutes and seconds)", totals[0].1),
             NORMAL,
+        ),
+        w,
+    );
+    push_rich(rows, &text(totals_line(1), NORMAL), w);
+    if let Some(limit) = st.cfg["time_limit"].as_f64().filter(|&limit| limit != 0.0) {
+        push_rich(
+            rows,
+            &text(format!("Time limit {}", mmss(limit)), NORMAL),
+            w,
         );
     }
+    for point in points {
+        push_rich(rows, &point, w);
+    }
+    if !result.is_empty() {
+        push_rich(
+            rows,
+            &text(format!("Outcome code {}", st.outcome_code), grey),
+            w,
+        );
+        static CODE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^(?:PASS|FAIL|INCOMPLETE|NO EDITABLE CONTENT|ERROR|STOPPED):\s*")
+                .unwrap()
+        });
+        let reason = CODE.replace(&st.outcome, "");
+        if !reason.is_empty() {
+            push_rich(rows, &text(reason, NORMAL), w);
+        }
+    }
+    if !scores.is_empty() {
+        let all = active_parameters(st)
+            .iter()
+            .map(|p| scores.get(p.id).copied().filter(|&v| valid(v)))
+            .collect::<Option<Vec<_>>>();
+        let mean = all.filter(|values| !values.is_empty()).map_or_else(
+            || "unavailable".into(),
+            |values| format!("{:.3}", values.iter().sum::<f64>() / values.len() as f64),
+        );
+        push_rich(
+            rows,
+            &text(
+                format!("Average parameter score (for reference) {mean}"),
+                grey,
+            ),
+            w,
+        );
+    }
+    let mut history = st
+        .rounds
+        .iter()
+        .filter_map(|round| round["n_fail"].as_number());
+    if let Some(first) = history.next() {
+        if let Some(last) = history.last() {
+            let scope = if st.units.len() > 1 {
+                " across all units"
+            } else {
+                ""
+            };
+            push_rich(
+                rows,
+                &text(
+                    format!(
+                        "Parameters below their floors{scope}. First round {first}. Latest round {last}."
+                    ),
+                    NORMAL,
+                ),
+                w,
+            );
+        }
+    }
+    if !st.source_text.is_empty() && !st.text.is_empty() && st.source_text != st.text {
+        let (_, removed, original) = word_changes(&st.source_text, &st.text);
+        let percent = if original == 0 {
+            0.0
+        } else {
+            100.0 * (removed as f64 / original as f64).min(1.0)
+        };
+        push_rich(
+            rows,
+            &text(format!("{percent:.0}% of the input edited"), NORMAL),
+            w,
+        );
+    }
+    if !writers.is_empty() {
+        let team = writers
+            .iter()
+            .map(|writer| {
+                let count = st.cfg["copies"][writer].as_u64().unwrap_or(1);
+                if count > 1 {
+                    format!("{} ×{count}", names[writer.as_str()])
+                } else {
+                    names[writer.as_str()].clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_rich(rows, &text(format!("Writer team  {team}"), NORMAL), w);
+    }
+    if let Some(judge) = st.cfg["jev_model"]
+        .as_str()
+        .filter(|judge| !judge.is_empty())
+    {
+        push_rich(
+            rows,
+            &text(format!("Judge  TypeSafe Jev ({judge})"), NORMAL),
+            w,
+        );
+    }
+    push(rows, "", NORMAL);
+    push_rich(rows, &text(RUN_HELP, NORMAL), w);
+    push_rich(
+        rows,
+        &text(
+            "Each try asks one writer for an edit. One batch of tries is a round.",
+            NORMAL,
+        ),
+        w,
+    );
+    if st.units.len() > 1 {
+        push_rich(
+            rows,
+            &text(
+                "A unit is a part of the document that the app edits on its own.",
+                NORMAL,
+            ),
+            w,
+        );
+    }
+    if st.cfg["budget"].as_f64().is_some_and(|v| v != 0.0) {
+        push_rich(
+            rows,
+            &text("The app checks the budget after each round.", NORMAL),
+            w,
+        );
+    }
+}
+
+fn push_rich(rows: &mut Panel, line: &Line, width: usize) {
+    rows.extend(rich_rows(line, width).into_iter().map(|line| (line, None)));
+}
+
+fn pad_rows<A>(rows: &mut [(Line, Option<A>)], width: usize, style: Style) {
+    for (line, _) in rows {
+        let width = width.saturating_sub(line_width(line));
+        if width > 0 {
+            if let Some((last, _)) = line.last_mut().filter(|(_, current)| *current == style) {
+                last.push_str(&" ".repeat(width));
+            } else {
+                line.push((" ".repeat(width), style));
+            }
+        }
+    }
+}
+
+fn unit_ink(st: &Snapshot, name: &str) -> Color {
+    const COLORS: [Color; 6] = [
+        Color::Rgb {
+            r: 175,
+            g: 135,
+            b: 255,
+        },
+        Color::Rgb {
+            r: 95,
+            g: 215,
+            b: 255,
+        },
+        Color::Rgb {
+            r: 255,
+            g: 175,
+            b: 95,
+        },
+        RICH_GOOD,
+        Color::Rgb {
+            r: 215,
+            g: 135,
+            b: 215,
+        },
+        RICH_WARN,
+    ];
+    st.units
+        .iter()
+        .position(|u| u["name"] == name)
+        .map_or(GREY_82, |i| COLORS[i % COLORS.len()])
 }
 
 fn unit_state(unit: &Value) -> (&'static str, Color) {
@@ -999,7 +2203,7 @@ fn unit_state(unit: &Value) -> (&'static str, Color) {
     } else if unit["confirmed"] == true && unit["n_fail"].as_u64() == Some(0) {
         ("Polishing after a pass", RICH_GOOD)
     } else {
-        ("Searching", LIGHT)
+        ("Searching", RICH_WHITE)
     }
 }
 
@@ -1012,150 +2216,303 @@ fn unit_scores(unit: &Value) -> HashMap<&str, f64> {
         .collect()
 }
 
-fn units(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
-    if !overview {
-        add_wrapped(
-            rows,
-            "A unit is a part of your text. Select a unit or press [ or ] to switch.",
-            w,
-            Style::new(MUTED, BACKGROUND),
-        );
+fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize>) -> Panel {
+    let unit = &st.units[i];
+    let name = unit["name"].as_str().unwrap_or_default();
+    let selected = current_unit(st).is_some_and(|(selected, _)| selected == i);
+    let fresh = unit_is_fresh(unit);
+    let (status, color) = unit_state(unit);
+    let white = Style::new(RICH_WHITE, BACKGROUND);
+    let grey = Style::new(GREY_78, BACKGROUND);
+    let good = Style::new(RICH_GOOD, BACKGROUND);
+    let state_style = Style::new(color, BACKGROUND);
+    let mut status_line = text(status, state_style);
+    let active = live_for_unit(st, name);
+    if active > 0 {
+        status_line.push((format!(" · {active} active {}", try_noun(active)), white));
     }
-    let chosen = current_unit(st).map(|(i, _)| i);
-    for (i, unit) in st.units.iter().enumerate() {
-        if i > 0 && !overview {
-            push(rows, "", NORMAL);
-        }
-        let name = unit["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("Part {}", i + 1), str::to_owned);
-        let (state, color) = unit_state(unit);
-        let source = unit["source"].as_str().unwrap_or_default();
-        let content = unit["text"].as_str().unwrap_or_default();
-        let scores = unit_scores(unit);
-        let (pass, all) = score_count(st, &scores);
-        let words = unit["words"]
-            .as_u64()
-            .unwrap_or_else(|| word_count(content) as u64);
-        let n_live = st
-            .cands
-            .iter()
-            .filter(|c| {
-                c.unit == name
-                    && in_progress(&c.status)
-                    && c.status != "queued"
-                    && c.ended.is_none()
-            })
-            .count();
-        let live = if n_live == 0 {
-            String::new()
-        } else {
+    if fresh {
+        status_line.push((" · Just improved".into(), good.bold()));
+    }
+    let narrow = columns < 28;
+    let inner = if narrow {
+        columns
+    } else {
+        columns.saturating_sub(4)
+    };
+    let mut body = Vec::new();
+    push_rich(&mut body, &status_line, inner);
+    let status_height = body.len();
+    let scores = unit_scores(unit);
+    let words = unit["words"].as_u64().unwrap_or_default();
+    let source = unit["source"].as_str().unwrap_or_default();
+    let value = unit["text"].as_str().unwrap_or_default();
+    if scores.is_empty() {
+        push_rich(&mut body, &text("Waiting for scores", white), inner);
+    } else {
+        let (passing, total) = score_count(st, &scores);
+        let mean = unit["mean"].as_f64().unwrap_or_default();
+        let line = vec![
+            (
+                format!("{passing} of {total} parameters pass"),
+                if passing == total {
+                    good.bold()
+                } else {
+                    white.bold()
+                },
+            ),
+            (format!(" · Average score {mean:.3}"), white),
+        ];
+        push_rich(&mut body, &line, inner);
+    }
+    push_rich(
+        &mut body,
+        &text(
             format!(
-                " · {n_live} active {}",
-                if n_live == 1 { "try" } else { "tries" }
-            )
-        };
-        let fresh = if unit["changed_at"]
-            .as_f64()
-            .is_some_and(|at| (0.0..12.0).contains(&(current_time() - at)))
-        {
-            " · Just improved"
-        } else {
-            ""
-        };
-        let selected = chosen == Some(i);
-        let label = if selected {
-            format!("{name} · Selected")
-        } else {
-            name
-        };
-        rows.push((
-            text(label, NORMAL.bold().underline()),
-            Some(Action::Unit(i)),
-        ));
-        add_wrapped(
-            rows,
-            &format!("{state}{live}{fresh}"),
-            w,
-            Style::new(color, BACKGROUND),
-        );
-        if scores.is_empty() {
-            add_wrapped(rows, "Waiting for scores", w, NORMAL);
-        } else {
-            let mean = unit["mean"].as_f64().unwrap_or_default();
-            add_wrapped(
-                rows,
-                &format!("{pass} of {all} parameters pass · Average score {mean:.3}"),
-                w,
-                NORMAL,
-            );
-        }
-        add_wrapped(
-            rows,
-            &format!(
                 "Words in your input {} · Words now {words}",
                 word_count(source)
             ),
-            w,
-            NORMAL,
-        );
-        let (_, removed, count) = word_changes(source, content);
-        let edited = if count > 0 {
-            removed as f64 / count as f64 * 100.0
-        } else {
-            0.0
-        };
-        add_wrapped(
-            rows,
-            &format!("{edited:.0}% of the input edited"),
-            w,
-            Style::new(MUTED, BACKGROUND),
-        );
-        if !overview {
-            let n_wins = unit["wins"].as_u64().unwrap_or_default();
-            let mut win_line = format!("New best texts {n_wins}");
-            if let Some(since) = unit["stagnant"]
-                .as_u64()
-                .filter(|&n| n > 0 && unit["done"] != true)
-            {
-                win_line += &format!(
-                    " · {since} {} since a new best text",
-                    if since == 1 { "round" } else { "rounds" }
+            white,
+        ),
+        inner,
+    );
+    let (_, removed, count) = word_changes(source, value);
+    let edited = if count == 0 {
+        0.0
+    } else {
+        100.0 * (removed as f64 / count as f64).min(1.0)
+    };
+    push_rich(
+        &mut body,
+        &text(format!("{edited:.0}% of the input edited"), grey),
+        inner,
+    );
+    if preview_rows.is_none() {
+        let wins = unit["wins"].as_u64().unwrap_or_default();
+        let mut line = text(format!("New best texts {wins}"), grey);
+        if let Some(since) = unit["stagnant"]
+            .as_u64()
+            .filter(|&n| n > 0 && unit["done"] != true)
+        {
+            let noun = if since == 1 { "round" } else { "rounds" };
+            line.push((format!(" · {since} {noun} since a new best text"), grey));
+        }
+        push_rich(&mut body, &line, inner);
+        if let Some(reason) = unit["why"]
+            .as_str()
+            .filter(|reason| !reason.is_empty() && unit["done"] == true)
+        {
+            push_rich(&mut body, &text(reason, white), inner);
+        }
+        if let Some(history) = unit["history"].as_array().filter(|h| h.len() > 1) {
+            if let (Some(first), Some(last)) = (
+                history[0][0].as_number(),
+                history[history.len() - 1][0].as_number(),
+            ) {
+                push_rich(
+                    &mut body,
+                    &text(
+                        format!("Parameters below their floors went from {first} to {last}"),
+                        grey,
+                    ),
+                    inner,
                 );
             }
-            add_wrapped(rows, &win_line, w, Style::new(MUTED, BACKGROUND));
-            if let Some(reason) = unit["why"]
-                .as_str()
-                .filter(|reason| !reason.is_empty() && unit["done"] == true)
-            {
-                add_wrapped(rows, reason, w, NORMAL);
-            }
-            if let Some(history) = unit["history"].as_array().filter(|h| h.len() > 1) {
-                if let (Some(first), Some(last)) = (
-                    history[0][0].as_u64(),
-                    history[history.len() - 1][0].as_u64(),
-                ) {
-                    add_wrapped(
-                        rows,
-                        &format!("Parameters below their floors went from {first} to {last}"),
-                        w,
-                        Style::new(MUTED, BACKGROUND),
-                    );
-                }
-            }
-            push(rows, "", NORMAL);
-            for part in styled_rows(&text(content, NORMAL), w) {
-                rows.push((part, None));
-            }
-        } else {
-            let preview = ending_excerpt(
-                content.split_once('\n').map_or(content, |(first, _)| first),
-                w,
-            );
-            add_wrapped(rows, &preview, w, NORMAL);
         }
     }
+    let padding_starts = if status_line.len() == 1 {
+        pad_rows(&mut body[..status_height], inner, state_style);
+        status_height
+    } else {
+        0
+    };
+    for (line, _) in &mut body[padding_starts..] {
+        let spaces = inner.saturating_sub(line_width(line));
+        if spaces > 0 {
+            line.push((" ".repeat(spaces), state_style));
+        }
+    }
+    body.push((Vec::new(), None));
+    let mut preview = rich_rows(&text(value, white), inner);
+    if let Some(limit) = preview_rows.filter(|&limit| preview.len() > limit) {
+        preview.truncate(limit);
+        if let Some(line) = preview.last_mut() {
+            if let Some((last, _)) = line.last_mut() {
+                *last = cell_prefix(last, columns.saturating_sub(5))
+                    .trim_end()
+                    .into();
+            }
+            line.push(("…".into(), grey));
+        }
+    }
+    let start = body.len();
+    body.extend(preview.into_iter().map(|row| (row, None)));
+    pad_rows(&mut body[start..], inner, white);
+    let mut name = name.to_owned();
+    if selected {
+        name.push_str(" · Selected");
+    }
+    let ink = unit_ink(st, unit["name"].as_str().unwrap_or_default());
+    let title_style = Style::new(ink, BACKGROUND).bold();
+    let border = Style::new(
+        if fresh {
+            RICH_GOOD
+        } else if selected {
+            ink
+        } else {
+            GREY_50
+        },
+        BACKGROUND,
+    );
+    let action = Some(Action::Unit(i));
+    if narrow {
+        let mut heading: Panel = rich_rows(&text(name, title_style), columns)
+            .into_iter()
+            .map(|row| (row, action))
+            .collect();
+        pad_rows(&mut heading, columns, title_style);
+        heading.extend(body);
+        return heading;
+    }
+    let mut frame = Vec::new();
+    if columns.saturating_sub(6) >= width(&name) {
+        let fill = "─".repeat(columns.saturating_sub(6 + width(&name)));
+        frame.push((
+            vec![
+                ("╭─".into(), border),
+                (format!(" {name} "), title_style),
+                (fill, border),
+                ("─╮".into(), border),
+            ],
+            action,
+        ));
+    } else {
+        push(&mut frame, format!("╭{}╮", "─".repeat(columns - 2)), border);
+        for line in rich_rows(&text(name, title_style), inner).into_iter().rev() {
+            body.insert(0, (line, action));
+        }
+    }
+    for (line, action) in body {
+        let room = inner.saturating_sub(line_width(&line));
+        let mut cell = vec![("│".into(), border), (" ".into(), NORMAL)];
+        cell.extend(line);
+        if room > 0 {
+            cell.push((" ".repeat(room), NORMAL));
+        }
+        cell.extend([(" ".into(), NORMAL), ("│".into(), border)]);
+        frame.push((cell, action));
+    }
+    push(&mut frame, format!("╰{}╯", "─".repeat(columns - 2)), border);
+    frame
+}
+
+fn try_noun(n: usize) -> &'static str {
+    if n == 1 { "try" } else { "tries" }
+}
+
+fn live_for_unit(st: &Snapshot, name: &str) -> usize {
+    st.cands
+        .iter()
+        .filter(|c| {
+            c.unit == name && in_progress(&c.status) && c.status != "queued" && c.ended.is_none()
+        })
+        .count()
+}
+
+fn unit_is_fresh(unit: &Value) -> bool {
+    unit["changed_at"]
+        .as_f64()
+        .is_some_and(|at| (0.0..12.0).contains(&(current_time() - at)))
+}
+
+fn unit_grid(
+    units: usize,
+    width: usize,
+    columns: usize,
+    gap: usize,
+    render: impl Fn(usize, usize) -> Panel,
+) -> DashboardGrid {
+    let content = width.saturating_sub(gap * columns.saturating_sub(1));
+    let mut tracks = (0..columns)
+        .map(|i| {
+            let remainder = content % columns;
+            let extra = if gap == 0 {
+                i < remainder
+            } else {
+                i >= columns - remainder
+            };
+            let w = content / columns + usize::from(extra);
+            (w, Vec::new())
+        })
+        .collect::<Vec<_>>();
+    for begin in (0..units).step_by(columns) {
+        let mut cells = tracks
+            .iter()
+            .enumerate()
+            .map(|(column, (w, _))| {
+                if begin + column < units {
+                    render(begin + column, *w)
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect::<Vec<_>>();
+        let height = cells.iter().map(Vec::len).max().unwrap_or(0);
+        for ((_, track), rows) in tracks.iter_mut().zip(&mut cells) {
+            rows.resize_with(height, || (Vec::new(), None));
+            track.append(rows);
+        }
+    }
+    DashboardGrid {
+        columns: tracks,
+        gap,
+    }
+}
+
+fn unit_cards(st: &Snapshot, width: usize, preview_rows: Option<usize>) -> DashboardGrid {
+    let columns = st.units.len().min((width / 48).max(1)).max(1);
+    unit_grid(st.units.len(), width, columns, 0, |index, width| {
+        unit_card(st, index, width, preview_rows)
+    })
+}
+
+fn part_register(st: &Snapshot, width: usize) -> DashboardGrid {
+    let columns = st.units.len().min(width / 78).max(1);
+    let grey = Style::new(GREY_78, BACKGROUND);
+    unit_grid(st.units.len(), width, columns, 1, |index, width| {
+        let current = current_unit(st).is_some_and(|(active, _)| index == active);
+        let unit = &st.units[index];
+        let name = unit["name"].as_str().unwrap_or_default();
+        let marker = if current { "▸ " } else { "  " };
+        let ink = if current {
+            Style::new(RICH_WHITE, BACKGROUND).bold()
+        } else {
+            grey
+        };
+        let mut line = text(format!("{marker}{name}"), ink);
+        let scores = unit_scores(unit);
+        if scores.is_empty() {
+            line.push((" · Waiting for scores".into(), grey));
+        } else {
+            let (passing, total) = score_count(st, &scores);
+            line.push((format!(" · {passing}/{total} parameters pass"), grey));
+        }
+        let words = unit["words"].as_u64().unwrap_or_default();
+        line.push((format!(" · {words} words"), grey));
+        let (status, ink) = unit_state(unit);
+        line.push((format!(" · {status}"), Style::new(ink, BACKGROUND)));
+        if unit_is_fresh(unit) {
+            line.push((" · Just improved".into(), Style::new(RICH_GOOD, BACKGROUND)));
+        }
+        let active = live_for_unit(st, name);
+        if active > 0 {
+            line.push((format!(" · {active} active {}", try_noun(active)), grey));
+        }
+        rich_rows(&line, width)
+            .into_iter()
+            .map(|row| (row, Some(Action::Unit(index))))
+            .collect()
+    })
 }
 
 fn current_unit(st: &Snapshot) -> Option<(usize, &Value)> {
@@ -1180,7 +2537,13 @@ fn panel_label(section: Section, st: &Snapshot) -> String {
                 return format!(
                     "try {} · {} · round {}",
                     c.k + 1,
-                    providers::short(&c.model),
+                    writer_names(
+                        writer_team(st)
+                            .iter()
+                            .map(String::as_str)
+                            .chain(st.cands.iter().map(|candidate| candidate.model.as_str()))
+                            .chain(std::iter::once(c.model.as_str())),
+                    )[c.model.as_str()],
                     st.iteration
                 );
             }
@@ -1213,14 +2576,35 @@ fn panel_label(section: Section, st: &Snapshot) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static DASHBOARD_TEST_TIME: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+}
+
 fn current_time() -> f64 {
+    #[cfg(test)]
+    if let Some(time) = DASHBOARD_TEST_TIME.with(std::cell::Cell::get) {
+        return time;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
 
-fn draft(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
+fn recent_draft(st: &Snapshot) -> bool {
+    if st.diff_mode == "clean" || st.spotlight.is_some() {
+        return false;
+    }
+    let unit = current_unit(st).map(|(_, unit)| unit);
+    let previous = unit
+        .and_then(|u| u["prev_text"].as_str())
+        .unwrap_or(&st.prev_text);
+    let changed = unit.map_or(st.changed_at, |u| u["changed_at"].as_f64());
+    !previous.is_empty() && changed.is_some_and(|at| (0.0..12.0).contains(&(current_time() - at)))
+}
+
+fn draft(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
     if let Some(c) = st.spotlight.and_then(|i| st.cands.get(i)) {
         candidate(rows, c, st, w);
         return;
@@ -1239,7 +2623,7 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
     });
     let done = matches!(st.status.as_str(), "done" | "stopped" | "error");
     let display = w.min(78);
-    let muted = Style::new(MUTED, BACKGROUND);
+    let muted = Style::new(GREY_82, BACKGROUND);
     let clean = st.diff_mode == "clean";
     let latest = st.diff_mode == "latest";
     let base = if clean {
@@ -1255,25 +2639,35 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
     let fresh = !previous.is_empty()
         && !clean
         && changed.is_some_and(|at| (0.0..12.0).contains(&(current_time() - at)));
-    if !overview || w >= 56 {
-        let mut controls = "v Change text view".to_owned();
+    let mut controls = text(
         if !clean || done {
-            controls += if done {
-                " · t View result"
-            } else {
-                " · t Read best text"
-            };
-        }
-        if selected.is_some() {
-            controls += " · [ or ] Switch unit";
-        }
-        add_wrapped(rows, &controls, display, muted);
+            "v Change text view · "
+        } else {
+            "v Change text view"
+        },
+        muted,
+    );
+    if !clean || done {
+        let link = if done {
+            "t View result"
+        } else {
+            "t Read best text"
+        };
+        controls.push((link.into(), Style::new(RICH_LINK, BACKGROUND).underline()));
     }
+    if selected.is_some() {
+        controls.push((" · [ or ] Switch unit".into(), muted));
+    }
+    let start = rows.len();
+    push_rich(rows, &controls, display);
     if latest && previous.is_empty() {
         add_wrapped(rows, "There is no new best text yet.", display, muted);
     }
     if !base.is_empty() && !current.is_empty() && base != current {
         comparison_legend(rows, display, fresh);
+    }
+    if mode.pad_content {
+        pad_rows(&mut rows[start..], display, muted);
     }
     if !explanation.is_empty() && (current != source || !previous.is_empty() && current != previous)
     {
@@ -1285,32 +2679,48 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         } else {
             String::new()
         };
-        add_wrapped(
-            rows,
-            &format!("Why the writer edited this{scope}  {explanation}"),
-            display,
-            NORMAL,
-        );
+        let why = vec![
+            (
+                format!("Why the writer edited this{scope}  "),
+                Style::new(ACCENT, BACKGROUND).bold(),
+            ),
+            (
+                explanation.into(),
+                Style::new(RICH_WHITE, BACKGROUND).bold(),
+            ),
+        ];
+        let start = rows.len();
+        push_rich(rows, &why, display);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], display, why[0].1);
+        }
     }
-    push(rows, "", NORMAL);
+    draft_separator(rows, display, mode.pad_content);
     if current.is_empty() {
+        let start = rows.len();
         add_wrapped(rows, "The best text will appear here.", display, muted);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], display, muted);
+        }
     } else {
         let fresh_from = if fresh { previous } else { "" };
-        for line in styled_rows(&diff(base, current, fresh_from), display) {
-            rows.push((line, None));
+        let start = rows.len();
+        push_rich(rows, &diff(base, current, fresh_from), display);
+        if mode.pad_content {
+            pad_rows(
+                &mut rows[start..],
+                display,
+                Style::new(RICH_WHITE, BACKGROUND),
+            );
         }
-        push(rows, "", NORMAL);
-        add_wrapped(
-            rows,
-            &format!(
-                "Words in your input {} · Words now {}",
-                word_count(source),
-                word_count(current)
-            ),
-            display,
-            muted,
+        draft_separator(rows, display, mode.pad_content);
+        let foot = format!(
+            "Words in your input {} · Words now {}",
+            word_count(source),
+            word_count(current)
         );
+        let start = rows.len();
+        push_rich(rows, &text(foot, muted), display);
         if !source.is_empty() && current != source {
             let (added, cut, total) = word_changes(source, current);
             let share = if total == 0 {
@@ -1318,44 +2728,61 @@ fn draft(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
             } else {
                 cut as f64 / total as f64 * 100.0
             };
-            add_wrapped(
-                rows,
-                &format!(
-                    "Added {added} words · Removed {cut} words · {share:.0}% of the input edited"
+            let edits = vec![
+                (
+                    format!("Added {added} words"),
+                    Style::new(INSERTED, BACKGROUND),
                 ),
-                display,
-                muted,
-            );
+                (
+                    format!(" · Removed {cut} words"),
+                    Style::new(DELETED, BACKGROUND),
+                ),
+                (format!(" · {share:.0}% of the input edited"), muted),
+            ];
+            push_rich(rows, &edits, display);
+        }
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], display, muted);
         }
     }
 }
 
+fn draft_separator(rows: &mut Panel, display: usize, in_grid: bool) {
+    if in_grid {
+        push(rows, " ".repeat(display), NORMAL);
+    } else {
+        push(rows, "", NORMAL);
+    }
+}
+
 fn comparison_legend(rows: &mut Panel, max: usize, fresh: bool) {
+    let muted = Style::new(GREY_82, BACKGROUND);
     let mut style = vec![
-        ("Added words are ".into(), NORMAL),
+        ("Added words are ".into(), muted),
         (
             "underlined".into(),
-            Style::new(GREEN, BACKGROUND).underline().bold(),
+            Style::new(INSERTED, BACKGROUND).underline().bold(),
         ),
-        (". Removed words are ".into(), NORMAL),
-        ("crossed out".into(), Style::new(RED, BACKGROUND).strike()),
-        (".".into(), NORMAL),
+        (". Removed words are ".into(), muted),
+        (
+            "crossed out".into(),
+            Style::new(DELETED, BACKGROUND).strike(),
+        ),
+        (
+            (if fresh { ". Highlight shows the " } else { "." }).into(),
+            muted,
+        ),
     ];
     if fresh {
         style.extend([
-            (" Highlight shows the ".into(), NORMAL),
             (
                 "latest edit".into(),
-                Style::new(BACKGROUND, YELLOW).bold().underline(),
+                Style::new(RECENT, RICH_WARN).bold().underline(),
             ),
-            (".".into(), NORMAL),
+            (".".into(), muted),
         ]);
     }
-    rows.extend(
-        styled_rows(&style, max)
-            .into_iter()
-            .map(|line| (line, None)),
-    );
+    push_rich(rows, &style, max);
 }
 
 fn try_base<'a>(st: &'a Snapshot, c: &'a Candidate) -> &'a str {
@@ -1379,16 +2806,19 @@ fn in_progress(status: &str) -> bool {
     )
 }
 
-fn try_outcome(st: &Snapshot, c: &Candidate, show_changes: bool) -> String {
+fn try_outcome(st: &Snapshot, c: &Candidate, show_changes: bool) -> Line {
     if c.ended.is_some() && in_progress(&c.status) {
-        return "Stopped before it could finish".into();
+        return text(
+            "Stopped before it could finish",
+            Style::new(GREY_82, BACKGROUND),
+        );
     }
     if c.status == "queued" {
-        return "Waiting to start".into();
+        return text("Waiting to start", Style::new(GREY_82, BACKGROUND));
     }
     if c.status == "generating" {
         let partial = partial_text(&c.raw);
-        return if partial.is_empty() {
+        let message = if partial.is_empty() {
             "Writing · waiting for the first words".into()
         } else {
             let n = word_count(&partial);
@@ -1397,9 +2827,13 @@ fn try_outcome(st: &Snapshot, c: &Candidate, show_changes: bool) -> String {
                 if n == 1 { "word" } else { "words" }
             )
         };
+        return text(message, Style::new(writer_color(st, &c.model), BACKGROUND));
     }
+    let white = Style::new(RICH_WHITE, BACKGROUND);
+    let mut style = Style::new(ACCENT, BACKGROUND);
     let mut out = try_status(&c.status).to_owned();
     if c.status == "scored" {
+        style = white;
         let best = st
             .units
             .iter()
@@ -1408,6 +2842,7 @@ fn try_outcome(st: &Snapshot, c: &Candidate, show_changes: bool) -> String {
             .unwrap_or(&st.text);
         if !c.text.is_empty() && c.text == best {
             out = "Current best text".into();
+            style = Style::new(RICH_GOOD, BACKGROUND).bold();
         }
         if let Some(n) = c.n_fail {
             out += &format!(" · {n} below floor");
@@ -1416,6 +2851,7 @@ fn try_outcome(st: &Snapshot, c: &Candidate, show_changes: bool) -> String {
             out += &format!(" · Average score {mean:.3}");
         }
     } else if !in_progress(&c.status) {
+        style = Style::new(RICH_BAD, BACKGROUND).bold();
         if matches!(c.status.as_str(), "error" | "rejected") {
             let stage = match c.reached.as_str() {
                 "generating" => "writing",
@@ -1429,35 +2865,43 @@ fn try_outcome(st: &Snapshot, c: &Candidate, show_changes: bool) -> String {
                 out += &format!(" during {stage}");
             }
         }
-        if !c.reason.is_empty() {
-            out += &format!(" · {}", c.reason);
-        }
+    }
+    let mut line = text(out, style);
+    if !in_progress(&c.status) && c.status != "scored" && !c.reason.is_empty() {
+        line.push((format!(" · {}", c.reason), white.bold()));
     }
     if show_changes && !c.text.is_empty() && (in_progress(&c.status) || c.status == "scored") {
         let (added, removed, _) = word_changes(try_base(st, c), &c.text);
-        out += &format!(
-            "
-{added} words added · {removed} words removed"
-        );
+        line.extend([
+            (
+                format!("\n{added} words added"),
+                Style::new(INSERTED, BACKGROUND),
+            ),
+            (" · ".into(), style),
+            (
+                format!("{removed} words removed"),
+                Style::new(DELETED, BACKGROUND),
+            ),
+        ]);
     }
-    out
+    line
 }
 
 fn candidate(rows: &mut Panel, c: &Candidate, st: &Snapshot, w: usize) {
     let display = w.min(78);
-    let muted = Style::new(MUTED, BACKGROUND);
+    let grey = Style::new(GREY_82, BACKGROUND);
+    let white = Style::new(RICH_WHITE, BACKGROUND);
     let best = if matches!(st.status.as_str(), "done" | "stopped" | "error") {
         "t View result"
     } else {
         "t Read best text"
     };
-    add_wrapped(
-        rows,
-        &format!("{best} · ← Previous · → Next"),
-        display,
-        muted,
-    );
-    add_wrapped(rows, &try_outcome(st, c, true), display, NORMAL);
+    let controls = vec![
+        (best.into(), Style::new(RICH_LINK, BACKGROUND).underline()),
+        (" · ← Previous · → Next".into(), grey),
+    ];
+    push_rich(rows, &controls, display);
+    push_rich(rows, &try_outcome(st, c, true), display);
     let mut details = Vec::new();
     if !c.label.is_empty() {
         details.push(format!("Edit focus  {}", c.label));
@@ -1466,45 +2910,57 @@ fn candidate(rows: &mut Panel, c: &Candidate, st: &Snapshot, w: usize) {
         details.push(c.unit.clone());
     }
     if !details.is_empty() {
-        add_wrapped(rows, &details.join(" · "), display, muted);
+        push_rich(rows, &text(details.join(" · "), grey), display);
     }
     if !c.change.is_empty() {
-        add_wrapped(
+        push_rich(
             rows,
-            &format!("What the writer changed  {}", c.change),
+            &text(
+                format!("What the writer changed  {}", c.change),
+                NORMAL.bold(),
+            ),
             display,
-            NORMAL,
         );
     }
     let partial = partial_text(&c.raw);
     let writing = c.ended.is_none() && c.status == "generating";
     if writing && !partial.is_empty() {
         push(rows, "", NORMAL);
-        for line in styled_rows(&text(format!("{partial}▌"), NORMAL), display) {
-            rows.push((line, None));
-        }
+        let content = vec![
+            (partial, white),
+            (
+                writer_cursor(current_time()).into(),
+                Style::new(writer_color(st, &c.model), BACKGROUND).bold(),
+            ),
+        ];
+        push_rich(rows, &content, display);
     } else if !c.text.is_empty() && !writing {
         let base = try_base(st, c);
         if !base.is_empty() && base != c.text {
-            add_wrapped(
+            push_rich(
                 rows,
-                "Changes from the text this try used",
+                &text("Changes from the text this try used", NORMAL.bold()),
                 display,
-                NORMAL.bold(),
             );
             comparison_legend(rows, display, false);
         }
         push(rows, "", NORMAL);
-        for line in styled_rows(&diff(base, &c.text, ""), display) {
-            rows.push((line, None));
-        }
+        push_rich(rows, &diff(base, &c.text, ""), display);
     } else if !partial.is_empty() {
-        add_wrapped(rows, "Partial text", display, NORMAL.bold());
-        for line in styled_rows(&text(partial, NORMAL), display) {
-            rows.push((line, None));
-        }
+        push_rich(rows, &text("Partial text", NORMAL.bold()), display);
+        push_rich(rows, &text(partial, NORMAL), display);
     } else if !writing && c.status != "queued" {
-        add_wrapped(rows, "This try has no text.", display, muted);
+        push_rich(rows, &text("This try has no text.", grey), display);
+    }
+}
+
+fn writer_cursor(now: f64) -> &'static str {
+    let animations = std::env::var("TEXTUAL_ANIMATIONS")
+        .map_or(true, |value| !value.trim().eq_ignore_ascii_case("none"));
+    if !animations || (now * 2.0) as u64 % 2 == 0 {
+        "▌"
+    } else {
+        " "
     }
 }
 
@@ -1577,21 +3033,29 @@ fn valid(score: f64) -> bool {
     (0.0..=1.0).contains(&score)
 }
 
-fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, only_exceptions: bool) {
+fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, borderless: bool) {
+    let only_exceptions = mode.only_exceptions;
     let values = selected_scores(st);
     let mut params = active_parameters(st);
     let total = params.len();
     let ref_scores = (st.units.len() < 2 && !st.prev_scores.is_empty()).then_some(&st.prev_scores);
-    let muted = Style::new(MUTED, BACKGROUND);
+    let muted = Style::new(GREY_82, BACKGROUND);
     if only_exceptions && !values.values().any(|&value| valid(value)) {
         let state = if matches!(st.status.as_str(), "done" | "stopped" | "error") {
             "No scores are available"
         } else {
             "Scores are pending"
         };
+        let start = rows.len();
         add_wrapped(rows, state, w, muted);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, muted);
+        }
         rows.push((
-            text(format!("View all {total} parameters ↗"), NORMAL.underline()),
+            text(
+                format!("View all {total} parameters ↗"),
+                Style::new(RICH_LINK, BACKGROUND).underline(),
+            ),
             Some(Action::Section(Section::Parameters)),
         ));
         return;
@@ -1612,20 +3076,36 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, only_exceptions: bool) 
                     .is_some_and(|&prev| valid(prev) && prev < p.floor)
         });
     }
+    let start = rows.len();
     let explanation = if only_exceptions {
         "The floor is the lowest passing score."
     } else {
         "A parameter is a check on the text. The floor is the lowest passing score."
     };
-    add_wrapped(rows, explanation, w, muted);
-    if ref_scores.is_some() {
-        add_wrapped(rows, "Change is from the previous best text.", w, muted);
+    push_rich(rows, &text(explanation, muted), w);
+    if mode.pad_content {
+        pad_rows(&mut rows[start..], w, muted);
     }
-    let ncols = (w / if ref_scores.is_some() { 70 } else { 63 })
+    if ref_scores.is_some() {
+        let start = rows.len();
+        push_rich(
+            rows,
+            &text(
+                "Change is from the previous best text.",
+                Style::new(GREY_78, BACKGROUND),
+            ),
+            w,
+        );
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, Style::new(GREY_78, BACKGROUND));
+        }
+    }
+    let inner = if borderless { w.saturating_sub(4) } else { w };
+    let ncols = (inner / if ref_scores.is_some() { 70 } else { 63 })
         .max(1)
         .min(params.len().max(1));
     let per = params.len().div_ceil(ncols).max(1);
-    let stacked = w < 56;
+    let stacked = inner < 56;
     let cols = score_columns(&params, &values, ref_scores, w, per, ncols, stacked);
     let rendered_count = cols
         .iter()
@@ -1654,7 +3134,7 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, only_exceptions: bool) 
                     "{} more pass · View all {total} parameters ↗",
                     total - params.len()
                 ),
-                NORMAL.underline(),
+                Style::new(RICH_LINK, BACKGROUND).underline(),
             ),
             Some(Action::Section(Section::Parameters)),
         ));
@@ -1673,22 +3153,22 @@ fn score_columns(
     let mut out = Vec::new();
     let available = width.saturating_sub((columns - 1) * 2);
     for (i, chunk) in params.chunks(rows_per_column).enumerate() {
-        let col_width = available / columns + usize::from(i < available % columns);
+        let col_width = available / columns + usize::from(i >= columns - available % columns);
         let mut lines = Vec::new();
         let change_width = if ref_scores.is_some() { 7 } else { 0 };
         let label_width = col_width.saturating_sub(26 + change_width).max(1);
         if !stacked {
-            let mut header = format!(
-                "{} {:>7} {:>6} {:>10}",
-                pad("Parameter", label_width, false),
-                "Score",
-                "Floor",
-                "Result"
-            );
-            if ref_scores.is_some() {
-                header += &format!(" {:>6}", "Change");
+            let header = Style::new(SCORE_INK, BACKGROUND);
+            let mut line = text(pad("Parameter", label_width, false), header);
+            for (name, len) in [("Score", 7), ("Floor", 6), ("Result", 10)] {
+                line.push((" ".into(), header));
+                line.push((pad(name, len, true), header));
             }
-            lines.push(text(header, NORMAL));
+            if ref_scores.is_some() {
+                line.push((" ".into(), header));
+                line.push(("Change".into(), header));
+            }
+            lines.push(line);
         }
         for param in chunk {
             let score = values.get(param.id).copied().filter(|&v| valid(v));
@@ -1737,28 +3217,59 @@ fn score_columns(
             );
             let style = Style::new(color, BACKGROUND).bold();
             if stacked {
-                lines.extend(
-                    wrap(&label, col_width)
-                        .into_iter()
-                        .map(|line| text(line, NORMAL)),
-                );
+                lines.extend(rich_rows(
+                    &text(&label, Style::new(GREY_78, BACKGROUND)),
+                    col_width,
+                ));
                 let mut line = vec![
                     (result.into(), style),
-                    (format!(" · Score {reading} · Floor {floor}"), NORMAL),
+                    (" · Score ".into(), NORMAL),
+                    (reading, Style::new(SCORE_INK, BACKGROUND)),
+                    (" · Floor ".into(), NORMAL),
+                    (floor, Style::new(GREY_74, BACKGROUND)),
                 ];
                 if !delta.is_empty() {
                     line.push((" · Change ".into(), NORMAL));
                     line.push((delta, delta_style));
                 }
-                lines.extend(styled_rows(&line, col_width));
+                for mut line in rich_rows(&line, col_width) {
+                    let remaining = col_width.saturating_sub(line_width(&line));
+                    if remaining > 0 {
+                        let padding = " ".repeat(remaining);
+                        if let Some((last, _)) =
+                            line.last_mut().filter(|(_, style)| *style == NORMAL)
+                        {
+                            last.push_str(&padding);
+                        } else {
+                            line.push((padding, NORMAL));
+                        }
+                    }
+                    lines.push(line);
+                }
             } else {
-                for (j, label) in wrap(&label, label_width).into_iter().enumerate() {
-                    let mut current = text(pad(&label, label_width, false), NORMAL);
+                for (j, label) in
+                    rich_rows(&text(&label, Style::new(GREY_78, BACKGROUND)), label_width)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let used = line_width(&label);
+                    let mut current = label;
+                    let padding = " ".repeat(label_width.saturating_sub(used));
+                    if let Some((last, _)) = current.last_mut() {
+                        last.push_str(&padding);
+                    } else {
+                        current.push((padding, Style::new(GREY_78, BACKGROUND)));
+                    }
+                    current.push((" ".into(), NORMAL));
                     if j == 0 {
-                        current.push((format!(" {reading:>7} {floor:>6} "), NORMAL));
+                        current.push((format!("{reading:>7}"), Style::new(SCORE_INK, BACKGROUND)));
+                        current.push((" ".into(), NORMAL));
+                        current.push((format!("{floor:>6}"), Style::new(GREY_74, BACKGROUND)));
+                        current.push((" ".into(), NORMAL));
                         current.push((format!("{result:>10}"), style));
                         if ref_scores.is_some() {
-                            current.push((format!(" {delta:>6}"), delta_style));
+                            current.push((" ".into(), NORMAL));
+                            current.push((format!("{delta:>6}"), delta_style));
                         }
                     }
                     lines.push(current);
@@ -1808,7 +3319,6 @@ fn writer_color(st: &Snapshot, model: &str) -> Color {
         (95, 215, 255),
         (255, 175, 95),
         (135, 215, 135),
-        (175, 135, 255),
         (215, 135, 215),
         (255, 215, 95),
         (255, 135, 135),
@@ -1843,14 +3353,26 @@ fn try_elapsed(c: &Candidate, now: f64) -> String {
         .unwrap_or_default()
 }
 
-fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
+fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
+    let overview = mode.overview;
+    let grey = Style::new(GREY_82, BACKGROUND);
+    let white = Style::new(RICH_WHITE, BACKGROUND);
+    let inner = if overview || w < 28 {
+        w.saturating_sub(4).max(1)
+    } else {
+        w
+    };
     if st.cands.is_empty() {
         let text = if matches!(st.status.as_str(), "done" | "stopped" | "error") {
             "No tries in this run"
         } else {
             "Waiting for the first round"
         };
-        add_wrapped(rows, text, w, Style::new(MUTED, BACKGROUND));
+        let start = rows.len();
+        push(rows, text, grey);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, grey);
+        }
         return;
     }
     let active = st
@@ -1863,12 +3385,20 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         "{} tries · {active} active · {scored} scored",
         st.cands.len()
     );
-    if width(&summary) + width(" · ← / → Read tries") <= w {
+    if width(&summary) + width(" · ← / → Read tries") <= inner {
         summary += " · ← / → Read tries";
     }
-    add_wrapped(rows, &summary, w, Style::new(MUTED, BACKGROUND));
+    let start = rows.len();
+    push_rich(rows, &text(&summary, grey), w);
+    if mode.overview {
+        pad_rows(
+            &mut rows[start..],
+            w,
+            if mode.pad_content { grey } else { NORMAL },
+        );
+    }
     if !overview && !summary.contains("Read tries") {
-        add_wrapped(rows, "← / → Read tries", w, NORMAL);
+        push_rich(rows, &text("← / → Read tries", grey), w);
     }
     let names = writer_names(
         st.cfg["writers"]
@@ -1936,20 +3466,22 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         .unwrap_or(0)
         .max(10);
     let used = (elapsed_w + 1) + columns.iter().map(|(_, w)| w + 1).sum::<usize>();
-    let show_focus = !overview || w.saturating_sub(used + focus_w + 1) >= 32;
+    let show_focus = !overview || inner.saturating_sub(used + focus_w + 1) >= 32;
     if show_focus {
         columns.push(("Edit focus", focus_w));
     }
     columns.push(("Elapsed", elapsed_w));
-    let activity_w = w.saturating_sub(columns.iter().map(|(_, w)| w + 1).sum::<usize>());
+    let activity_w = inner.saturating_sub(columns.iter().map(|(_, w)| w + 1).sum::<usize>());
     let table = activity_w >= 25;
     if table && !tries.is_empty() {
-        let headers = columns
-            .iter()
-            .map(|(label, w)| pad(label, *w, *label == "Elapsed"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        push(rows, format!("{headers} Status"), NORMAL.bold());
+        let mut headings = Vec::new();
+        for (label, width) in &columns {
+            headings.push((pad(label, *width, *label == "Elapsed"), grey.bold()));
+            headings.push((" ".into(), grey.bold()));
+        }
+        let remaining = w.saturating_sub(line_width(&headings));
+        headings.push((pad("Status", remaining, false), grey.bold()));
+        rows.push((headings, None));
     }
     for (index, c) in tries {
         let spotlighted = Some(index) == st.spotlight;
@@ -1959,6 +3491,7 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         let color = writer_color(st, &c.model);
         let style = Style::new(color, BACKGROUND).bold();
         let mut activity = try_outcome(st, c, !overview);
+        let activity_style = activity[0].1;
         let live = if c.status == "generating" && c.ended.is_none() {
             partial_text(&c.raw)
         } else {
@@ -1966,9 +3499,15 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         };
         if !live.is_empty() {
             let preview = live.split_whitespace().collect::<Vec<_>>().join(" ");
-            let max = if table { activity_w } else { w }.saturating_sub(1);
+            let max = if table { activity_w } else { inner }
+                .saturating_sub(1)
+                .max(1);
             let excerpt = ending_excerpt(&preview, max);
-            activity += &format!("\n{excerpt}▌");
+            activity.push((
+                format!("\n{excerpt}"),
+                Style::new(color, BACKGROUND).italic(),
+            ));
+            activity.push((writer_cursor(now).into(), style));
         }
         if table {
             let mut cells = vec![format!("{mark}{}", c.k + 1)];
@@ -1988,35 +3527,64 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
                 });
             }
             cells.push(elapsed);
-            let first_row = cells
-                .iter()
-                .zip(columns.iter())
-                .map(|(text, (label, w))| {
-                    (
-                        pad(text, w + 1, false),
-                        if *label == "Writer" { style } else { NORMAL },
-                    )
-                })
-                .collect::<Vec<_>>();
-            let prefix = columns.iter().map(|(_, w)| w + 1).sum::<usize>();
-            for (row, detail) in wrap(&activity, activity_w).into_iter().enumerate() {
+            let mut first_row = Vec::new();
+            for (text, (label, w)) in cells.iter().zip(&columns) {
+                let ink = match *label {
+                    "Try" if spotlighted => style,
+                    "Try" => white,
+                    "Writer" => style,
+                    "Unit" => Style::new(unit_ink(st, &c.unit), BACKGROUND),
+                    _ => grey,
+                };
+                let padding = " ".repeat(w.saturating_sub(width(text)));
+                if *label == "Elapsed" {
+                    first_row.push((format!("{padding}{text}"), ink));
+                } else {
+                    first_row.push((format!("{text}{padding}"), ink));
+                }
+                first_row.push((" ".into(), NORMAL));
+            }
+            let prefix = line_width(&first_row);
+            for (row, detail) in rich_rows(&activity, w.saturating_sub(prefix))
+                .into_iter()
+                .enumerate()
+            {
                 let mut line = if row == 0 {
                     first_row.clone()
                 } else {
-                    text(" ".repeat(prefix), NORMAL)
+                    columns
+                        .iter()
+                        .map(|(_, width)| (" ".repeat(width + 1), NORMAL))
+                        .collect()
                 };
-                line.push((detail, NORMAL));
+                line.extend(detail);
+                let trailing = w.saturating_sub(line_width(&line));
+                if trailing > 0 {
+                    if let Some((last, _)) =
+                        line.last_mut().filter(|(_, ink)| *ink == activity_style)
+                    {
+                        last.push_str(&" ".repeat(trailing));
+                    } else {
+                        line.push((" ".repeat(trailing), activity_style));
+                    }
+                }
+                if spotlighted {
+                    for (_, cell) in &mut line {
+                        cell.bg = SPOTLIGHT_BG;
+                    }
+                }
                 rows.push((line, None));
             }
         } else {
             let prefix = if spotlighted { "▶ " } else { "" };
-            let unit = if c.unit.is_empty() {
-                String::new()
-            } else {
-                format!(" · {}", c.unit)
-            };
-            let line = format!("{prefix}Try {}{unit} · {name}", c.k + 1);
-            add_wrapped(rows, &line, w, style);
+            let start = rows.len();
+            let mut identity = text(format!("{prefix}Try {}", c.k + 1), white.bold());
+            if !c.unit.is_empty() {
+                identity.push((format!(" · {}", c.unit), grey.bold()));
+            }
+            identity.push((" · ".into(), white.bold()));
+            identity.push((name.clone(), style));
+            push_rich(rows, &coalesce_style(identity, white.bold()), w);
             let mut meta = Vec::new();
             if show_focus && !c.label.is_empty() {
                 meta.push(format!("Edit focus {}", c.label));
@@ -2026,14 +3594,21 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
             }
             if !meta.is_empty() {
                 let joined = meta.join(" · ");
-                let detail = if width(&joined) <= w {
+                let detail = if width(&joined) <= inner {
                     joined
                 } else {
                     meta.join("\n")
                 };
-                add_wrapped(rows, &detail, w, Style::new(MUTED, BACKGROUND));
+                push_rich(rows, &text(detail, grey), w);
             }
-            add_wrapped(rows, &activity, w, NORMAL);
+            push_rich(rows, &activity, w);
+            if spotlighted {
+                for (line, _) in &mut rows[start..] {
+                    for (_, style) in line {
+                        style.bg = SPOTLIGHT_BG;
+                    }
+                }
+            }
         }
     }
     if !queue.is_empty() {
@@ -2077,45 +3652,24 @@ fn lanes(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
                 .collect::<Vec<_>>()
                 .join(" · ");
         }
-        if details.is_empty() || width(&details) > w * 3 {
+        if details.is_empty() || width(&details) > inner * 3 {
             details = distribution
                 .into_iter()
                 .map(|(model, n)| format!("{} ×{n}", names[model]))
                 .collect::<Vec<_>>()
                 .join(" · ");
         }
-        add_wrapped(rows, &details, w, Style::new(MUTED, BACKGROUND));
+        push_rich(rows, &text(details, Style::new(GREY_70, BACKGROUND)), w);
     }
     if overview {
         rows.push((
-            text("All tries and stages", NORMAL.underline()),
+            text(
+                "All tries and stages",
+                Style::new(LANES_LINK, BACKGROUND).underline(),
+            ),
             Some(Action::Section(Section::Lanes)),
         ));
     }
-}
-
-fn ending_excerpt(text: &str, max: usize) -> String {
-    if width(text) <= max {
-        return text.to_owned();
-    }
-    let mut used = 1;
-    let mut start = text.len();
-    for (index, c) in text.char_indices().rev() {
-        let cells = c.width().unwrap_or(0);
-        if used + cells > max {
-            break;
-        }
-        used += cells;
-        start = index;
-    }
-    let tail = &text[start..];
-    let rest = if start > 0 && !text[..start].ends_with(char::is_whitespace) {
-        tail.split_once(char::is_whitespace)
-            .map_or(tail, |(_, rest)| rest)
-    } else {
-        tail
-    };
-    format!("…{rest}")
 }
 
 fn pad(text: &str, wanted: usize, right: bool) -> String {
@@ -2139,11 +3693,14 @@ fn try_status(status: &str) -> &str {
         "rejected" => "Rejected",
         "error" => "Error",
         "skipped" => "Skipped",
-        other => other,
+        _ => "Unknown status",
     }
 }
 
 fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
+    let grey = Style::new(GREY_82, BACKGROUND);
+    let white = Style::new(RICH_WHITE, BACKGROUND);
+    let link = Style::new(RICH_LINK, BACKGROUND).underline();
     let planned = st.funnel.get("planned").copied();
     let no_tries = planned == Some(0) || (st.funnel.is_empty() && st.cands.is_empty());
     if no_tries && !overview {
@@ -2152,7 +3709,7 @@ fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         } else {
             "No tries planned yet"
         };
-        add_wrapped(rows, label, w, NORMAL);
+        push_rich(rows, &text(label, grey), w);
     }
     let counts = [
         ("Tries planned", "planned"),
@@ -2183,21 +3740,34 @@ fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
         .map(|(_, _, val)| width(val))
         .max()
         .unwrap_or(0);
-    let bar_w = w.saturating_sub(label_w + count_w + 2).min(28);
+    let inner = if overview || w < 28 {
+        w.saturating_sub(4)
+    } else {
+        w
+    };
+    let bar_w = inner.saturating_sub(label_w + count_w + 2).min(28);
     for (label, n, value) in counts {
         if bar_w < 4 {
-            add_wrapped(rows, &format!("{label} {value}"), w, NORMAL);
+            push_rich(
+                rows,
+                &vec![(format!("{label} "), white), (value, white.bold())],
+                w,
+            );
         } else {
-            let mut line = text(format!("{} ", pad(label, label_w, false)), NORMAL);
+            let mut line = text(pad(label, label_w, false), white);
+            line.push((" ".into(), white));
             if let (Some(n), Some(total)) = (n, planned.filter(|&total| total > 0)) {
                 let filled = ((n as f64 / total as f64 * bar_w as f64).round_ties_even() as usize)
                     .min(bar_w);
                 line.push(("━".repeat(filled), Style::new(RICH_GOOD, BACKGROUND)));
-                line.push(("·".repeat(bar_w - filled), Style::new(MUTED, BACKGROUND)));
+                if filled < bar_w {
+                    line.push(("·".repeat(bar_w - filled), Style::new(GREY_70, BACKGROUND)));
+                }
             } else {
                 line.push((" ".repeat(bar_w), NORMAL));
             }
-            line.push((format!(" {}", pad(&value, count_w, true)), NORMAL.bold()));
+            line.push((" ".into(), NORMAL));
+            line.push((pad(&value, count_w, true), white.bold()));
             rows.push((line, None));
         }
     }
@@ -2216,41 +3786,44 @@ fn funnel(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
     if overview {
         if present.count() > 0 {
             rows.push((
-                text("All try outcomes", NORMAL.underline()),
+                text("All try outcomes", link),
                 Some(Action::Section(Section::Funnel)),
             ));
         }
     } else {
         for (n, label) in present {
-            add_wrapped(rows, &format!("{n} {label}"), w, NORMAL);
+            push_rich(rows, &text(format!("{n} {label}"), grey), w);
         }
-        add_wrapped(
+        push_rich(
             rows,
-            "Content gates check rules such as keeping numbers. The meaning audit checks that the edit keeps the source's meaning.",
+            &text(
+                "Content gates check rules such as keeping numbers. The meaning audit checks that the edit keeps the source's meaning.",
+                grey,
+            ),
             w,
-            NORMAL,
         );
-        add_wrapped(
-            rows,
-            "An archive holds a unit's five best texts.",
-            w,
-            NORMAL,
-        );
+        add_wrapped(rows, "An archive holds a unit's five best texts.", w, grey);
     }
 }
 
-fn writers(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
+fn writers(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
+    let overview = mode.overview;
+    let grey = Style::new(GREY_82, BACKGROUND);
+    let white = Style::new(RICH_WHITE, BACKGROUND);
     if st.model_stats.is_empty() {
-        add_wrapped(rows, "No writer statistics yet", w, NORMAL);
+        let start = rows.len();
+        push_rich(rows, &text("No writer statistics yet", grey), w);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, grey);
+        }
         return;
     }
     let names = writer_names(st.model_stats.keys().map(String::as_str));
     if !overview {
-        add_wrapped(
+        push_rich(
             rows,
-            "Totals for this run. Costs cover writer calls.",
+            &text("Totals for this run. Costs cover writer calls.", grey),
             w,
-            NORMAL,
         );
     }
     for (i, (model, stats)) in st.model_stats.iter().enumerate() {
@@ -2273,17 +3846,21 @@ fn writers(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
                 Style::new(RICH_BAD, BACKGROUND).bold(),
             ));
         }
-        head.push((format!(" · {cost}"), NORMAL));
-        rows.extend(styled_rows(&head, w).into_iter().map(|line| (line, None)));
-        add_wrapped(
-            rows,
-            &format!(
-                "Calls {} · Scored edits {} · New best {} · Errors {}",
-                stats.tries, stats.valid, stats.wins, stats.errors
-            ),
-            w,
-            NORMAL,
+        head.push((format!(" · {cost}"), white.bold()));
+        let start = rows.len();
+        push_rich(rows, &head, w);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, head[0].1);
+        }
+        let start = rows.len();
+        let counts = format!(
+            "Calls {} · Scored edits {} · New best {} · Errors {}",
+            stats.tries, stats.valid, stats.wins, stats.errors
         );
+        push_rich(rows, &text(counts, white), w);
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, white);
+        }
         if overview {
             continue;
         }
@@ -2299,7 +3876,7 @@ fn writers(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
             }
             line
         };
-        add_wrapped(rows, &timing, w, NORMAL);
+        push_rich(rows, &text(timing, grey), w);
         let mut round: indexmap::IndexMap<&str, usize> = indexmap::IndexMap::new();
         for c in st.cands.iter().filter(|c| c.model == *model) {
             let status = if c.ended.is_some() && in_progress(&c.status) {
@@ -2315,12 +3892,15 @@ fn writers(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
                 .map(|(status, n)| format!("{status} {n}"))
                 .collect::<Vec<_>>()
                 .join(" · ");
-            add_wrapped(rows, &format!("This round · {details}"), w, NORMAL);
+            push_rich(rows, &text(format!("This round · {details}"), grey), w);
         }
     }
     if overview {
         rows.push((
-            text("Full writer statistics", NORMAL.underline()),
+            text(
+                "Full writer statistics",
+                Style::new(RICH_LINK, BACKGROUND).underline(),
+            ),
             Some(Action::Section(Section::Writers)),
         ));
     }
@@ -2334,42 +3914,45 @@ struct LogLocation {
     line: usize,
 }
 
-fn logs(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
+fn logs(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode) {
     rows.extend(
-        log_content(st, w, overview)
+        log_content(st, w, mode)
             .into_iter()
             .map(|(line, _)| (line, None)),
     );
 }
 
-fn log_content(st: &Snapshot, w: usize, overview: bool) -> Vec<(Line, Option<LogLocation>)> {
+fn log_content(st: &Snapshot, w: usize, mode: PanelMode) -> Vec<(Line, Option<LogLocation>)> {
+    let overview = mode.overview;
     static TRY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^try ([0-9]+) (.+)$").expect("valid try log pattern")
     });
     let mut rows = Vec::new();
     if matches!(st.status.as_str(), "done" | "stopped" | "error") && !st.outcome.is_empty() {
-        let verdict = Style::new(if st.success { GREEN } else { YELLOW }, BACKGROUND).bold();
+        let verdict = Style::new(if st.success { RICH_GOOD } else { RICH_WARN }, BACKGROUND).bold();
         rows.extend(
             wrap(&st.outcome, w)
                 .into_iter()
                 .map(|line| (text(line, verdict), None)),
         );
     }
+    let grey = Style::new(GREY_82, BACKGROUND);
     if st.logq.is_empty() {
-        rows.push((
-            text(
-                "The run has no log messages.",
-                Style::new(MUTED, BACKGROUND),
-            ),
-            None,
-        ));
+        let start = rows.len();
+        rows.push((text("The run has no log messages.", grey), None));
+        if mode.pad_content {
+            pad_rows(&mut rows[start..], w, grey);
+        }
         return rows;
     }
-    rows.extend(
-        wrap("Time since the run started · newest first", w)
-            .into_iter()
-            .map(|line| (text(line, Style::new(MUTED, BACKGROUND)), None)),
-    );
+    for mut line in rich_rows(&text("Time since the run started · newest first", grey), w) {
+        if mode.pad_content {
+            if let Some((line, _)) = line.last_mut() {
+                line.push_str(&" ".repeat(w.saturating_sub(width(line))));
+            }
+        }
+        rows.push((line, None));
+    }
     let events: Vec<_> = st.logq.iter().rev().collect();
     let mut appearances = HashMap::new();
     let mut i = 0;
@@ -2380,16 +3963,16 @@ fn log_content(st: &Snapshot, w: usize, overview: bool) -> Vec<(Line, Option<Log
         let trimmed = message.trim();
         let ink_style = Style::new(
             match ink.as_str() {
-                "red" => RED,
-                "yellow" => YELLOW,
-                "green" => GREEN,
+                "red" => RICH_BAD,
+                "yellow" => RICH_WARN,
+                "green" => RICH_GOOD,
                 "cyan" => crossterm::style::Color::Rgb {
                     r: 141,
                     g: 216,
                     b: 248,
                 },
-                "dim" => MUTED,
-                _ => LIGHT,
+                "dim" => GREY_74,
+                _ => SCORE_INK,
             },
             BACKGROUND,
         );
@@ -2447,12 +4030,15 @@ fn log_content(st: &Snapshot, w: usize, overview: bool) -> Vec<(Line, Option<Log
         + 2;
     let columns = w.min(90);
     for (stamp, message, ink, anchor) in messages {
-        let stamp_style = Style::new(MUTED, BACKGROUND);
+        let stamp_style = Style::new(GREY_74, BACKGROUND);
         if columns < 24 {
             rows.push((text(stamp, stamp_style), anchor.clone()));
-            for (i, line) in wrap(&message, columns).into_iter().enumerate() {
+            for (i, line) in rich_rows(&text(&message, ink), columns)
+                .into_iter()
+                .enumerate()
+            {
                 rows.push((
-                    text(line, ink),
+                    line,
                     anchor.clone().map(|anchor| LogLocation {
                         line: i + 1,
                         ..anchor
@@ -2461,17 +4047,15 @@ fn log_content(st: &Snapshot, w: usize, overview: bool) -> Vec<(Line, Option<Log
             }
             continue;
         }
-        for (i, part) in crate::observe::rich_wrap(&message, columns - gutter)
-            .into_iter()
-            .enumerate()
-        {
+        let rows_in_message = rich_rows(&text(&message, ink), columns - gutter);
+        for (i, part) in rows_in_message.into_iter().enumerate() {
             let mut line = if i == 0 {
                 let padding = " ".repeat(gutter.saturating_sub(width(&stamp)));
                 vec![(stamp.clone(), stamp_style), (padding, NORMAL)]
             } else {
                 text(" ".repeat(gutter), NORMAL)
             };
-            line.push((part.trim_end().to_owned(), ink));
+            line.extend(part);
             rows.push((
                 line,
                 anchor
@@ -2484,7 +4068,7 @@ fn log_content(st: &Snapshot, w: usize, overview: bool) -> Vec<(Line, Option<Log
         rows.push((
             text(
                 format!("View all {} recent messages ↗", st.logq.len()),
-                NORMAL.underline(),
+                Style::new(RICH_LINK, BACKGROUND).underline(),
             ),
             None,
         ));
@@ -2558,7 +4142,7 @@ fn returned(rows: &mut Panel, st: &Snapshot, result: &str, w: usize, alive: bool
         ),
     ];
     rows.extend(
-        styled_rows(&line, display)
+        rich_rows(&line, display)
             .into_iter()
             .map(|line| (line, None)),
     );
@@ -2592,13 +4176,13 @@ fn returned(rows: &mut Panel, st: &Snapshot, result: &str, w: usize, alive: bool
             (right.into(), link),
         ];
         rows.extend(
-            styled_rows(&actions, display)
+            rich_rows(&actions, display)
                 .into_iter()
                 .map(|line| (line, None)),
         );
     }
     push(rows, "", NORMAL);
-    for line in styled_rows(&text(result, Style::new(RICH_WHITE, BACKGROUND)), display) {
+    for line in rich_rows(&text(result, Style::new(RICH_WHITE, BACKGROUND)), display) {
         rows.push((line, None));
     }
 }
@@ -2631,7 +4215,7 @@ fn word_changes(base: &str, draft: &str) -> (usize, usize, usize) {
 
 fn diff(base: &str, draft: &str, fresh_from: &str) -> Line {
     if base.is_empty() || base == draft {
-        return text(draft, NORMAL);
+        return text(draft, Style::new(RICH_WHITE, BACKGROUND));
     }
     static TOKENS: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\s+|\S+").expect("valid token regex"));
@@ -2678,9 +4262,9 @@ fn diff(base: &str, draft: &str, fresh_from: &str) -> Line {
             }
         }
     }
-    let fresh_style = Style::new(BACKGROUND, YELLOW).bold().underline();
-    let insert = Style::new(GREEN, BACKGROUND).bold().underline();
-    let remove = Style::new(RED, BACKGROUND).strike();
+    let fresh_style = Style::new(RECENT, RICH_WARN).bold().underline();
+    let insert = Style::new(INSERTED, BACKGROUND).bold().underline();
+    let remove = Style::new(DELETED, BACKGROUND).strike();
     let mut out: Line = Vec::new();
     for (i, token) in tokens
         .iter()
@@ -2693,11 +4277,11 @@ fn diff(base: &str, draft: &str, fresh_from: &str) -> Line {
                 .last()
                 .is_some_and(|(last, _)| !last.ends_with(char::is_whitespace))
             {
-                out.push((" ".into(), NORMAL));
+                out.push((" ".into(), Style::new(RICH_WHITE, BACKGROUND)));
             }
             out.push((cut, remove));
             if !token.is_empty() && !token.starts_with(char::is_whitespace) {
-                out.push((" ".into(), NORMAL));
+                out.push((" ".into(), Style::new(RICH_WHITE, BACKGROUND)));
             }
         }
         if !token.is_empty() {
@@ -2711,38 +4295,27 @@ fn diff(base: &str, draft: &str, fresh_from: &str) -> Line {
             } else if added[i] {
                 insert
             } else {
-                NORMAL
+                Style::new(RICH_WHITE, BACKGROUND)
             };
             out.push((token.into(), style));
         }
     }
-    out
+    coalesce_style(out, Style::new(RICH_WHITE, BACKGROUND))
 }
 
-fn styled_rows(parts: &Line, columns: usize) -> Vec<Line> {
-    let mut rows = Vec::new();
-    let mut line: Line = Vec::new();
-    let mut used = 0;
-    for (chunk, style) in parts {
-        for c in chunk.chars() {
-            let w = UnicodeWidthChar::width(c).unwrap_or(0);
-            if c == '\n' || (used > 0 && used + w > columns.max(1)) {
-                rows.push(std::mem::take(&mut line));
-                used = 0;
-            }
-            if c == '\n' {
-                continue;
-            }
-            if let Some((text, _)) = line.last_mut().filter(|(_, previous)| previous == style) {
-                text.push(c);
-            } else {
-                line.push((c.to_string(), *style));
-            }
-            used += w;
+fn coalesce_style(parts: Line, chosen: Style) -> Line {
+    let mut coalesced = Line::new();
+    for (piece, style) in parts {
+        if let Some((previous, _)) = coalesced
+            .last_mut()
+            .filter(|(_, last)| *last == chosen && style == chosen)
+        {
+            previous.push_str(&piece);
+        } else {
+            coalesced.push((piece, style));
         }
     }
-    rows.push(line);
-    rows
+    coalesced
 }
 
 #[cfg(test)]
@@ -2753,7 +4326,7 @@ mod tests {
     fn custom_policy_changes_the_label_and_floor_shown_in_the_scorecard() {
         let st = super::super::policy::custom_snapshot();
         let mut rows = Vec::new();
-        parameters(&mut rows, &st, 120, false);
+        parameters(&mut rows, &st, 120, PanelMode::default(), false);
         let seen = rows
             .into_iter()
             .map(|(line, _)| line.into_iter().map(|(text, _)| text).collect::<String>())
@@ -2808,14 +4381,16 @@ mod dashboard_fixture {
         st.change = "Cut the stacked buzzwords in the opener.".into();
         st.win =
             json!({"model": MODELS[0], "label": "cut filler", "unit": "", "before": 8, "after": 6});
-        let floors: Vec<_> = active_parameters(&st).into_iter().map(|parameter| (parameter.id.to_owned(), parameter.floor)).collect();
+        let floors: Vec<_> = active_parameters(&st)
+            .into_iter()
+            .map(|parameter| (parameter.id.to_owned(), parameter.floor))
+            .collect();
         for (i, (id, floor)) in floors.into_iter().enumerate() {
             let above = (floor + 0.05).min(1.0);
             let below = floor - 0.10;
             st.prev_scores
                 .insert(id.clone(), if i < 8 { below } else { above });
-            st.scores
-                .insert(id, if i < 6 { below } else { above });
+            st.scores.insert(id, if i < 6 { below } else { above });
         }
         st.baseline = st.prev_scores.clone();
         st.cost_gen = 0.009;
@@ -2918,16 +4493,120 @@ mod dashboard_fixture {
         st.clone()
     }
 
+    fn multipart(mut st: Snapshot) -> Snapshot {
+        const TAIL: &str = "Keep the second part stable. Leave its closing sentence alone.";
+        let scores = st.scores.clone();
+        let passing = scores
+            .keys()
+            .map(|id| (id.clone(), 1.0))
+            .collect::<crate::engine::Scores>();
+        st.units = vec![
+            json!({
+                "key": "opening", "name": "Opening", "source": SOURCE, "text": BEST,
+                "prev_text": PREVIOUS, "change": st.change, "scores": scores,
+                "words": word_count(BEST), "mean": 0.582, "n_fail": 6, "wins": 2,
+                "stagnant": 1, "done": false, "passed": false, "confirmed": false,
+                "history": [[14, 0.3], [6, 0.582]], "changed_at": current_time()-2.0,
+                "archive": [{"text": BEST}],
+            }),
+            json!({
+                "key": "close", "name": "Close", "source": TAIL, "text": TAIL,
+                "prev_text": "", "scores": passing, "words": word_count(TAIL), "mean": 1.0,
+                "n_fail": 0, "wins": 0, "stagnant": 0, "done": true, "passed": true,
+                "confirmed": true, "why": "All mandatory parameters passed.", "history": [],
+                "archive": [],
+            }),
+        ];
+        st.n_units = st.units.len();
+        st.source_text = format!("{SOURCE}\n\n{TAIL}");
+        st.text = format!("{BEST}\n\n{TAIL}");
+        st.prev_text = format!("{PREVIOUS}\n\n{TAIL}");
+        st.win["unit"] = json!("Opening");
+        for candidate in &mut st.cands {
+            candidate.unit = if candidate.k % 2 == 0 {
+                "Opening"
+            } else {
+                "Close"
+            }
+            .into();
+        }
+        st
+    }
+
+    #[test]
+    fn wide_overview_keeps_focus_when_cycling_text_and_narrow_overview_opens_text() {
+        let state = RunState::new(json!({}), None, SOURCE);
+        *state.lock() = busy(current_time());
+        let mut dashboard = Dashboard::default();
+        dashboard.render(&mut Frame::new(190, 60), &state.snapshot(), true, "");
+        dashboard.apply(Action::Compare, &state, true);
+        assert_eq!(state.snapshot().diff_mode, "latest");
+        assert_eq!(dashboard.section, None);
+
+        dashboard.render(&mut Frame::new(48, 18), &state.snapshot(), true, "");
+        dashboard.apply(Action::Compare, &state, true);
+        assert_eq!(state.snapshot().diff_mode, "clean");
+        assert_eq!(dashboard.section, Some(Section::Text));
+        dashboard.apply(Action::Spotlight(1), &state, true);
+        assert_eq!(state.snapshot().spotlight, Some(0));
+        dashboard.apply(Action::Spotlight(-1), &state, true);
+        assert_eq!(state.snapshot().spotlight, None);
+        dashboard.open(Section::Overview);
+        assert!(dashboard.finish());
+        assert_eq!(dashboard.section, Some(Section::Result));
+    }
+
+    #[test]
+    fn unit_grid_can_open_either_card_and_narrow_result_save_remains_clickable() {
+        let state = RunState::new(json!({}), None, SOURCE);
+        *state.lock() = multipart(busy(current_time()));
+        let mut dashboard = Dashboard::default();
+        dashboard.open(Section::Units);
+        dashboard.render(&mut Frame::new(190, 60), &state.snapshot(), true, "");
+        assert!(matches!(dashboard.click(5, 2), Action::Unit(0)));
+        let close = dashboard.click(100, 2);
+        assert!(matches!(close, Action::Unit(1)));
+        dashboard.apply(close, &state, true);
+        assert_eq!(state.snapshot().view, Some(1));
+        assert_eq!(dashboard.section, Some(Section::Text));
+
+        let mut finished = state.snapshot();
+        finished.status = "done".into();
+        finished.outcome_code = "PASS".into();
+        finished.success = true;
+        dashboard.open(Section::Result);
+        dashboard.render(&mut Frame::new(24, 15), &finished, false, BEST);
+        assert!(matches!(dashboard.click(0, 8), Action::Save));
+    }
+
     #[test]
     #[ignore = "write dashboard renderings for the Python differential probe"]
     fn export_dashboard_fixture() {
         let output = PathBuf::from(std::env::var_os("DESLOP_DASHBOARD_FIXTURE").unwrap());
+        DASHBOARD_TEST_TIME.with(|time| time.set(Some(1_800_000_000.0)));
         let st = busy(current_time());
-        for (w, h) in [(190, 60), (102, 24), (48, 18), (24, 15)] {
+        let parts = multipart(st.clone());
+        let mut parts_screen = Dashboard::default();
+        let mut running_screen = Dashboard::default();
+        let mut finished_screen = Dashboard::default();
+        for (w, h) in [(233, 45), (190, 60), (102, 24), (48, 18), (24, 15)] {
+            for (key, section) in [("overview", Section::Overview), ("units", Section::Units)] {
+                parts_screen.open(section);
+                let mut frame = Frame::new(w, h);
+                parts_screen.render(&mut frame, &parts, true, "");
+                std::fs::write(
+                    output.join(format!("rs-parts-{w}x{h}-{key}.ansi")),
+                    frame.fixture_ansi(),
+                )
+                .unwrap();
+            }
             for (key, section) in [
                 ("overview", None),
                 ("header", Some(Section::Summary)),
                 ("text", Some(Section::Text)),
+                ("latest", Some(Section::Text)),
+                ("clean", Some(Section::Text)),
+                ("spotlight", Some(Section::Text)),
                 ("params", Some(Section::Parameters)),
                 ("lanes", Some(Section::Lanes)),
                 ("funnel", Some(Section::Funnel)),
@@ -2935,7 +4614,15 @@ mod dashboard_fixture {
                 ("log", Some(Section::Log)),
                 ("result", Some(Section::Result)),
             ] {
+                if w == 233 && key != "overview" {
+                    continue;
+                }
                 let mut snapshot = st.clone();
+                match key {
+                    "latest" | "clean" => snapshot.diff_mode = key.into(),
+                    "spotlight" => snapshot.spotlight = Some(1),
+                    _ => {}
+                }
                 let alive = key != "result";
                 if !alive {
                     snapshot.status = "done".into();
@@ -2945,10 +4632,12 @@ mod dashboard_fixture {
                     snapshot.outcome = "PASS: synthetic result".into();
                     snapshot.outcome_code = "PASS".into();
                 }
-                let mut screen = Dashboard::default();
-                if let Some(section) = section {
-                    screen.open(section);
-                }
+                let screen = if alive {
+                    &mut running_screen
+                } else {
+                    &mut finished_screen
+                };
+                screen.open(section.unwrap_or(Section::Overview));
                 let mut frame = Frame::new(w, h);
                 screen.render(&mut frame, &snapshot, alive, BEST);
                 let label = if alive { "busy" } else { "done" };

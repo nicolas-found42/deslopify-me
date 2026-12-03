@@ -125,6 +125,11 @@ pub(in crate::ui) fn header(frame: &mut Frame, subtitle: &str) {
     frame.segment(2, 0);
 
     if title_region == 0 {
+        frame.widget_boundary(7, 0);
+        frame.widget_boundary(8, 0);
+        frame.segment(7, 0);
+        frame.segment(8, 0);
+        frame.segment(frame.width.saturating_sub(1), 0);
         return;
     }
     let clock = frame.width - 10;
@@ -172,13 +177,61 @@ pub(in crate::ui) fn header(frame: &mut Frame, subtitle: &str) {
     }
 }
 
-pub(super) fn body_heading(rows: &mut Rows, sheet: usize, screen_width: usize) {
+pub(super) fn body_heading(
+    rows: &mut Rows,
+    sheet: usize,
+    screen_width: usize,
+    measured_width: usize,
+    provisional: bool,
+) {
     let title = Fragment::new("Text to edit", 0, sheet, NORMAL.bold(), None);
-    let label = if screen_width < 46 {
-        "Help (F1)"
-    } else {
-        "How to use the app"
+    let label_for_width = |columns| {
+        if columns < 46 {
+            "Help (F1)"
+        } else {
+            "How to use the app"
+        }
     };
+    let label = label_for_width(screen_width);
+    if provisional && screen_width < 32 {
+        let button_width = (width(label) + 2).min(sheet);
+        let label_start = sheet - button_width;
+        for (index, text) in text_lines(&title.text, label_start).into_iter().enumerate() {
+            let mut row = vec![Fragment::new(text, 0, label_start, NORMAL.bold(), None)];
+            if index == 0 {
+                row.push(small_button(
+                    label,
+                    label_start,
+                    button_width,
+                    Control::Help,
+                ));
+            }
+            rows.push(row);
+        }
+        return;
+    }
+    if screen_width >= 32 && label != label_for_width(measured_width) {
+        let measured = (width(label_for_width(measured_width)) + 2).min(sheet);
+        let button_start = sheet - measured;
+        for (row, text) in text_lines(&title.text, button_start)
+            .into_iter()
+            .enumerate()
+        {
+            let mut fragments = vec![Fragment::new(text, 0, button_start, NORMAL.bold(), None)];
+            if row == 0 {
+                retained_button(
+                    &mut fragments,
+                    label,
+                    button_start,
+                    measured,
+                    sheet,
+                    Control::Help,
+                );
+            }
+            rows.push(fragments);
+        }
+        return;
+    }
     let button_width = (width(label) + 2).min(sheet);
     let button = small_button(
         label,
@@ -205,27 +258,32 @@ pub(super) fn body_heading(rows: &mut Rows, sheet: usize, screen_width: usize) {
     }
 }
 
-pub(super) fn text_tools(rows: &mut Rows, sheet: usize, screen_width: usize) {
-    let labels = [
-        ("Load file", Control::Load),
-        (
-            if screen_width < 46 {
-                "Paste"
-            } else {
-                "Paste clipboard"
-            },
-            Control::Paste,
-        ),
-        (
-            if screen_width < 46 {
-                "Clear"
-            } else {
-                "Clear text"
-            },
-            Control::Clear,
-        ),
-    ];
-    if screen_width < 32 {
+pub(super) fn text_tools(
+    rows: &mut Rows,
+    sheet: usize,
+    screen_width: usize,
+    measured_width: usize,
+    provisional: bool,
+) {
+    let labels_for_width = |columns| {
+        [
+            ("Load file", Control::Load),
+            (
+                if columns < 46 {
+                    "Paste"
+                } else {
+                    "Paste clipboard"
+                },
+                Control::Paste,
+            ),
+            (
+                if columns < 46 { "Clear" } else { "Clear text" },
+                Control::Clear,
+            ),
+        ]
+    };
+    let labels = labels_for_width(screen_width);
+    if screen_width < 32 && !provisional {
         for (label, control) in labels {
             let size = sheet.saturating_sub(1);
             let padded_label = (width(label) + 2).min(size);
@@ -241,12 +299,48 @@ pub(super) fn text_tools(rows: &mut Rows, sheet: usize, screen_width: usize) {
     } else {
         let mut x = 0;
         let mut row = Vec::new();
-        for (label, control) in labels {
-            let size = (width(label) + 2).min(sheet.saturating_sub(x));
-            row.push(small_button(label, x, size, control));
-            x += size + 1;
+        for ((label, control), (measured, _)) in
+            labels.into_iter().zip(labels_for_width(measured_width))
+        {
+            let measured = width(measured) + 2;
+            if measured == width(label) + 2 {
+                row.push(small_button(
+                    label,
+                    x,
+                    measured.min(sheet.saturating_sub(x)),
+                    control,
+                ));
+            } else {
+                retained_button(&mut row, label, x, measured, sheet, control);
+            }
+            x += measured + 1;
         }
         rows.push(row);
+    }
+}
+
+fn retained_button(
+    row: &mut Vec<Fragment>,
+    label: &str,
+    x: usize,
+    measured: usize,
+    end: usize,
+    control: Control,
+) {
+    let background = Style::new(DEFAULT_FG, SURFACE);
+    let content = Style::new(LIGHT, SURFACE).underline();
+    let label_width = (width(label) + 2).min(measured);
+    let left = (measured - label_width) / 2;
+    let right = measured - left - label_width;
+    for (start, available, text, style) in [
+        (x, left, String::new(), background),
+        (x + left, label_width, format!(" {label} "), content),
+        (x + left + label_width, right, String::new(), background),
+    ] {
+        let available = available.min(end.saturating_sub(start));
+        if available > 0 {
+            row.push(Fragment::new(text, start, available, style, Some(control)));
+        }
     }
 }
 
@@ -341,7 +435,7 @@ pub(super) fn collapse_row(
     ]);
 }
 
-pub(super) fn scrollbar(
+pub(in crate::ui) fn scrollbar(
     frame: &mut Frame,
     top: usize,
     viewport: usize,
@@ -351,20 +445,33 @@ pub(super) fn scrollbar(
     if viewport == 0 || content_height <= viewport {
         return;
     }
+    let x = frame.width.saturating_sub(1);
+    for (row, (glyph, style)) in
+        scrollbar_cells(viewport, content_height, offset, BACKGROUND).enumerate()
+    {
+        frame.text(x, top + row, glyph.encode_utf8(&mut [0; 4]), 1, style);
+    }
+}
+
+pub(super) fn scrollbar_cells(
+    viewport: usize,
+    content_height: usize,
+    offset: usize,
+    background: Color,
+) -> impl Iterator<Item = (char, Style)> {
     const PARTS: [char; 8] = [' ', '▇', '▆', '▅', '▄', '▃', '▂', '▁'];
     let thumb = (viewport as f64 / (content_height as f64 / viewport as f64)).max(1.0);
     let ratio = offset as f64 / (content_height - viewport) as f64;
     let start = (((viewport as f64 - thumb) * ratio) * 8.0) as usize;
     let end = start + (thumb * 8.0).ceil() as usize;
-    let x = frame.width.saturating_sub(1);
-    for row in 0..viewport {
-        let (glyph, style) = if row == start / 8 && start % 8 != 0 {
+    (0..viewport).map(move |row| {
+        if row == start / 8 && start % 8 != 0 {
             (
                 PARTS[start % 8],
                 Style::new(SCROLLBAR_THUMB, SCROLLBAR_TRACK),
             )
         } else if row >= start / 8 && row < end / 8 {
-            (' ', Style::new(SCROLLBAR_THUMB, BACKGROUND).reverse())
+            (' ', Style::new(SCROLLBAR_THUMB, background).reverse())
         } else if row == end / 8 && end % 8 != 0 {
             (
                 PARTS[end % 8],
@@ -372,9 +479,8 @@ pub(super) fn scrollbar(
             )
         } else {
             (' ', Style::new(LIGHT, SCROLLBAR_TRACK))
-        };
-        frame.text(x, top + row, glyph.encode_utf8(&mut [0; 4]), 1, style);
-    }
+        }
+    })
 }
 
 pub(super) fn startup_relabels(
