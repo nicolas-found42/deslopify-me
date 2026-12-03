@@ -17,6 +17,9 @@ pub mod spec;
 pub mod ui;
 pub mod units;
 
+#[cfg(test)]
+mod native_receipt_integration;
+
 use std::path::{Path, PathBuf};
 
 pub(crate) fn home_dir() -> Option<PathBuf> {

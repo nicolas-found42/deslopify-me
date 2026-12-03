@@ -1,11 +1,14 @@
 use super::{
-    JevClient, JevResponse, ProviderError, jev::evaluation_error, noul, python_repr, score, truthy,
+    JevClient, JevResponse, ProviderError,
+    jev::{ScoreBinding, evaluation_error},
+    noul, python_repr, score, truthy,
 };
 use crate::battery::evaluation::{AnswerOptions, answer_record, validate_scores};
 use crate::{battery, preservation, spec};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const RUBRIC_CONTEXT: &str = concat!(
     "Evaluate text in its original, audience, profile and document context. ",
@@ -65,8 +68,9 @@ enum Framing {
 }
 
 pub struct JevScorer {
-    pub client: JevClient,
+    client: JevClient,
     framing: Framing,
+    score_number: AtomicUsize,
 }
 
 impl JevScorer {
@@ -85,24 +89,41 @@ impl JevScorer {
         framing: &str,
     ) -> Result<Self, ProviderError> {
         let framing = parse_framing(framing)?;
-        Ok(Self {
-            client: JevClient::new(key, model, request_dir)?,
+        Ok(Self::configured(
+            JevClient::new(key, model, request_dir)?,
             framing,
-        })
+        ))
     }
 
     pub fn from_client(client: JevClient, framing: &str) -> Result<Self, ProviderError> {
-        Ok(Self {
+        Ok(Self::configured(client, parse_framing(framing)?))
+    }
+
+    fn configured(mut client: JevClient, framing: Framing) -> Self {
+        if framing != Framing::Defect {
+            client.diagnostic();
+        }
+        Self {
             client,
-            framing: parse_framing(framing)?,
-        })
+            framing,
+            score_number: AtomicUsize::new(0),
+        }
     }
 
     pub fn with_request_dir(&self, request_dir: Option<PathBuf>) -> Self {
         Self {
             client: self.client.with_request_dir(request_dir),
             framing: self.framing,
+            score_number: AtomicUsize::new(0),
         }
+    }
+
+    pub fn evaluator_endpoint(&self) -> &str {
+        self.client.endpoint()
+    }
+
+    pub fn evidence_origin(&self) -> &'static str {
+        self.client.evidence_origin()
     }
 
     pub fn served_models(&self) -> Vec<String> {
@@ -150,18 +171,9 @@ impl JevScorer {
         });
         let mut questions = questions(params, self.framing, request.shuffle_seed, request.stage);
         let mut occurrences = HashMap::new();
-        for (index, finding) in findings.iter().enumerate() {
-            let Some(pid) = finding["parameter_id"].as_str() else {
-                continue;
-            };
-            let Some(param) = by_id.get(pid) else {
-                continue;
-            };
-            if param.kind == "hybrid" && param.aggregate == "worst_occurrence" {
-                let key = format!("{pid}__occurrence_{index}");
-                occurrences.insert(key.clone(), (pid, finding));
-                questions.insert(key, occurrence_question(param, finding, self.framing));
-            }
+        for (key, param, finding) in occurrence_findings(params, &findings) {
+            occurrences.insert(key.clone(), (param.id.as_str(), finding));
+            questions.insert(key, occurrence_question(param, finding, self.framing));
         }
 
         let decided = by_id.get("heading_style").filter(|_| {
@@ -185,15 +197,17 @@ impl JevScorer {
                 .insert(key, question);
         }
 
+        let source_hash = battery::text_hash(request.original);
+        let candidate_hash = battery::text_hash(request.text);
+        let binding = ScoreBinding {
+            sequence: self.score_number.fetch_add(1, Ordering::Relaxed) + 1,
+            stage: request.stage,
+            source_hash: &source_hash,
+            candidate_hash: &candidate_hash,
+        };
         let mut responses = Vec::new();
         for ((relative, use_document, markup), questions) in groups {
-            let view = |text: &str| {
-                if markup {
-                    spec::format_view(text)
-                } else {
-                    spec::analysis_view(text, request.profile, false)
-                }
-            };
+            let view = |text: &str| assessment_view(text, request.profile, markup);
             let mut request_state = state.clone();
             request_state["text"] = json!(view(request.text));
             if relative {
@@ -202,7 +216,11 @@ impl JevScorer {
             if use_document && let Some(document) = document.as_ref().and_then(Value::as_str) {
                 request_state["context"]["document"] = json!(view(document));
             }
-            responses.extend(self.client.batches(&request_state, &questions).await?);
+            responses.extend(
+                self.client
+                    .batches_with_receipt(&request_state, &questions, Some(&binding))
+                    .await?,
+            );
         }
 
         let mut records = Map::new();
@@ -582,6 +600,38 @@ fn judged(params: &[battery::Param]) -> impl Iterator<Item = &battery::Param> {
         .filter(|p| matches!(p.kind.as_str(), "jev" | "score" | "hybrid"))
 }
 
+fn assessment_view(text: &str, profile: &str, markup: bool) -> String {
+    if markup {
+        spec::format_view(text)
+    } else {
+        spec::analysis_view(text, profile, false)
+    }
+}
+
+/// Check that this parameter was evaluated on the normal or markup-preserving
+/// view of the bound source and candidate, as appropriate for its question.
+pub(crate) fn receipt_score_state_matches(
+    parameter_id: &str,
+    state: &Value,
+    source: &str,
+    candidate: &str,
+    profile: &str,
+) -> bool {
+    let markup = MARKUP_VISIBLE.contains(&parameter_id);
+    state["profile"] == profile
+        && state["text"] == assessment_view(candidate, profile, markup)
+        && if SOURCE_RELATIVE.contains(&parameter_id) {
+            state["original"] == assessment_view(source, profile, markup)
+        } else {
+            state.get("original").is_none()
+        }
+}
+
+/// Reconstruct the saved production questions without any provider access.
+pub(crate) fn production_questions(params: &[battery::Param], stage: &str) -> Map<String, Value> {
+    questions(params, Framing::Defect, None, stage)
+}
+
 fn questions(
     params: &[battery::Param],
     framing: Framing,
@@ -634,6 +684,33 @@ fn questions(
         }
         (p.id.clone(), if is_score { score(instructions, criteria) } else { noul(instructions, criteria) })
     }).collect()
+}
+
+fn occurrence_findings<'a>(
+    params: &'a [battery::Param],
+    findings: &'a [Value],
+) -> impl Iterator<Item = (String, &'a battery::Param, &'a Value)> {
+    findings.iter().enumerate().filter_map(|(index, finding)| {
+        let pid = finding["parameter_id"].as_str()?;
+        let param = params.iter().find(|param| {
+            param.id == pid && param.kind == "hybrid" && param.aggregate == "worst_occurrence"
+        })?;
+        Some((format!("{pid}__occurrence_{index}"), param, finding))
+    })
+}
+
+/// Reconstruct the capped findings and every issued production occurrence question.
+pub(crate) fn production_occurrence_questions(
+    params: &[battery::Param],
+    candidate: &str,
+    allowed: &[String],
+    profile: &str,
+) -> (Vec<Value>, Map<String, Value>) {
+    let findings = capped_findings(spec::findings(candidate, allowed, profile));
+    let questions = occurrence_findings(params, &findings)
+        .map(|(key, param, finding)| (key, occurrence_question(param, finding, Framing::Defect)))
+        .collect();
+    (findings, questions)
 }
 
 fn occurrence_question(param: &battery::Param, finding: &Value, framing: Framing) -> Value {

@@ -348,7 +348,12 @@ impl RunState {
             if let Value::Object(details) = details {
                 record.extend(details);
             }
-            let line = crate::json::dumps(&Value::Object(record), None, false);
+            let record = Value::Object(record);
+            let line = if kind == "run_start" {
+                crate::json::dumps_counts(&record, None, false)
+            } else {
+                crate::json::dumps(&record, None, false)
+            };
             let _write = self
                 .shared
                 .output

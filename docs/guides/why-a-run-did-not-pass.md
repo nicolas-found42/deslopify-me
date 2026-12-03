@@ -7,10 +7,10 @@ This guide assumes [run records](../learn/run-records.md), [tries](../learn/trie
 ## Read the verdict first
 
 ```sh
-uv run python observe.py report runs/20261202-141503
+deslop-observe report runs/20261202-141503
 ```
 
-[`observe.py report`](../reference/tools.md#observe.py-report) starts with the [verdict](../learn/run-records.md#verdicts) and its reasons, which name the writer and the error. An invalid run says nothing about deslopping, so fix the writers first and run again.
+[`deslop-observe report`](../reference/tools.md#observe.py-report) starts with the [verdict](../learn/run-records.md#verdicts) and its reasons, which name the writer and the error. An invalid run says nothing about deslopping, so fix the writers first and run again.
 
 ## Find the blocking parameters
 
@@ -30,7 +30,7 @@ The report counts where tries ended. Read it as a diagnosis:
 ## Look at single tries
 
 ```sh
-uv run python observe.py report runs/20261202-141503 --json
+deslop-observe report runs/20261202-141503 --json
 ```
 
 [`--json`](../reference/tools.md#observe.py-report---json) prints the same analysis as data. For one try's full record, read its [`try`](../reference/events.md#try) event in [`events.jsonl`](../reference/run-folder.md#events.jsonl): its stage timings, the audit questions it failed, and the parameters it fixed and broke.

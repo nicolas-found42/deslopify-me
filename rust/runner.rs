@@ -52,7 +52,7 @@ pub fn load_settings() -> Value {
     let mut result = default_settings();
     let Some(saved) = preferences_path()
         .and_then(|p| fs::read(p).ok())
-        .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
+        .and_then(|data| settings_document(std::str::from_utf8(&data).ok()?))
     else {
         return result;
     };
@@ -84,12 +84,25 @@ pub fn load_settings() -> Value {
     {
         result["target_grade"] = json!(n);
     }
-    for key in ["k", "patience", "polish", "max_iters", "unit_words"] {
-        if saved[key].as_u64().is_some() {
+    for &key in json::COUNT_FIELDS {
+        if count(&saved[key]).is_some() {
             result[key] = saved[key].clone();
         }
     }
     result
+}
+
+fn settings_document(text: &str) -> Option<Value> {
+    let mut fields = serde_json::Map::new();
+    for (name, raw) in json::object_members(text)? {
+        let value = if json::COUNT_FIELDS.contains(&name.as_str()) {
+            json::count_from_token(raw).unwrap_or(Value::Null)
+        } else {
+            serde_json::from_str(raw).ok()?
+        };
+        fields.insert(name, value);
+    }
+    Some(Value::Object(fields))
 }
 
 pub fn save_settings(settings: &Value) {
@@ -109,7 +122,7 @@ pub fn save_settings(settings: &Value) {
     if let Some(parent) = path.parent()
         && fs::create_dir_all(parent).is_ok()
     {
-        let _ = fs::write(path, json::dumps(&saved, Some(2), true));
+        let _ = fs::write(path, json::dumps_counts(&saved, Some(2), true));
     }
 }
 
@@ -227,16 +240,11 @@ fn escalation(s: &Value) -> Option<Member> {
 // argparse accepts arbitrary precision integers. Any nonnegative argument
 // larger than the machine counter exceeds every realizable document length
 // and round count, while still satisfying the minimum on startup.
-fn count(value: &Value) -> Option<usize> {
+pub(crate) fn count(value: &Value) -> Option<usize> {
     value
         .as_u64()
         .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
-        .or_else(|| {
-            let text = value.as_str()?;
-            let digits = text.strip_prefix('+').unwrap_or(text);
-            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| digits.parse().unwrap_or(usize::MAX))
-        })
+        .or_else(|| json::wide_count(value).map(|_| usize::MAX))
 }
 
 pub fn problems(s: &Value) -> Vec<String> {
@@ -358,6 +366,10 @@ fn config(s: &Value, params: Vec<battery::Param>) -> Result<engine::Config, Stri
         copies,
         model_concurrency,
         battery: params,
+        requested_counts: json::COUNT_FIELDS
+            .iter()
+            .filter_map(|&key| json::wide_count(&s[key]).map(|digits| (key, digits.into())))
+            .collect(),
         ..Default::default()
     };
     Ok(cfg)
@@ -591,8 +603,9 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
         return Ok(false);
     }
     if let Some(path) = options["output"].as_str() {
-        fs::write(crate::arguments::path(path), &output)
-            .map_err(|e| crate::file_error(&e, path))?;
+        let path = crate::arguments::path(path);
+        fs::write(&path, &output)
+            .map_err(|error| engine::file_failure(&path, error).to_string())?;
     }
     if options["copy"] == true {
         eprintln!(
@@ -610,6 +623,32 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferences_keep_huge_counts_as_exact_json_integers() {
+        let large = format!("1{}23", "0".repeat(350));
+        let source = format!(
+            r#"{{"k": {large}, "patience": "{large}", "polish": -0, "unit_words": 140, "known": {{"unit_words": "ordinary text"}}}}"#
+        );
+        let mut saved = settings_document(&source).unwrap();
+        assert_eq!(saved["k"], large);
+        assert_eq!(count(&saved["k"]), Some(usize::MAX));
+        assert_eq!(saved["patience"], Value::Null);
+        assert_eq!(saved["polish"], 0);
+        assert_eq!(saved["unit_words"], 140);
+        assert_eq!(saved["known"]["unit_words"], "ordinary text");
+        saved.as_object_mut().unwrap().remove("patience");
+        assert!(json::dumps_counts(&saved, None, true).contains(&format!("\"k\": {large},")));
+        assert!(settings_document(r#"{"k": 01}"#).is_none());
+
+        let mut settings = default_settings();
+        settings["max_iters"] = json!(large);
+        settings["unit_words"] = json!(large);
+        let cfg = config(&settings, battery::installed().to_vec()).unwrap();
+        assert_eq!(cfg.max_iters, Some(usize::MAX));
+        assert_eq!(cfg.state_metadata()["max_iters"], large);
+        assert_eq!(cfg.count_text("unit_words", cfg.unit_words), large);
+    }
 
     #[test]
     fn concurrent_starts_preserve_the_winning_input_and_unrelated_files() {

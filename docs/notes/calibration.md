@@ -14,7 +14,7 @@ rubric or collecting more labels.
 ## How much data a 31-gate conjunction needs
 
 ```bash
-uv run python calibration.py plan
+deslop-calibrate plan
 ```
 
 With 31 independent mandatory gates, a clean passage passes all of them with
@@ -33,7 +33,7 @@ near-floor readings rather than trusting one: a single noisy reading on any of
 ## Collecting passages
 
 ```bash
-uv run python calibration.py template --out cases.jsonl --per-genre 40
+deslop-calibrate template --out cases.jsonl --per-genre 40
 ```
 
 writes a case manifest skeleton across 12 genres (email, memo, documentation,
@@ -46,7 +46,7 @@ the run directory in `run_dir`, then continue with `calibration.py prepare` belo
 ## Comparing question framings
 
 ```bash
-uv run python calibration.py compare-framing labeled.jsonl --out framing.json
+deslop-calibrate compare-framing labeled.jsonl --out framing.json
 ```
 
 scores every labelled record twice, once with rubric 3.0's affirmative
@@ -109,7 +109,7 @@ documents. Include outputs selected by the actual optimization loop, not only ea
 template injections.
 
 ```bash
-python calibration.py prepare cases.jsonl --name editorial-calibration-v1 --out annotations.jsonl
+deslop-calibrate prepare cases.jsonl --name editorial-calibration-v1 --out annotations.jsonl
 ```
 
 This reads each run's `input.txt`, `best.txt`, `evaluation.json` and saved
@@ -125,7 +125,7 @@ Keep reviewer working copies separate from the scored template for blind first
 judgments. The final annotated file records the adjudicated labels.
 
 ```bash
-python calibration.py freeze annotations.jsonl --out dataset.jsonl
+deslop-calibrate freeze annotations.jsonl --out dataset.jsonl
 ```
 
 Freezing validates completed labels and records a timestamp and digest over the
@@ -153,10 +153,12 @@ The scorer fingerprint contains `model`, `sdk_version`, `prompt_version`,
 `rubric_hash`, `normalizer_version`, `segmenter_version`, `profile`, `audience`,
 `allow_hash`, `unit_words`, `semantic_audit_version`, `semantic_floor`,
 `evaluator_adapter` and `evidence_origin`. All values are strings. The current dated
-model is `typesafe/jev-1.14-20261014`; the prompt, normalizer, segmenter and semantic
-audit versions are `2.0`, and the semantic floor is `"0.85"`. Human calibration
-requires adapter and evidence origin `typesafe_sdk`; injected scores remain
-diagnostic. The rubric digest excludes floors and calibration provenance, so promoting
+model is `typesafe/jev-1.14-20261014`. The prompt version is `3.0`. The normalizer,
+segmenter and semantic audit versions are `2.0`, and the semantic floor is `"0.85"`.
+Human calibration can use saved Python SDK runs with the `typesafe_sdk` identity or
+verified native runs with the `typesafe_rust` identity. A dataset uses a single scoring
+configuration, including the adapter and its version. Injected and loopback scores
+are diagnostic. The rubric digest excludes floors and calibration provenance, so promoting
 floors does not change the evaluator identity. A changed rubric or pipeline requires
 a new calibration population. Allowed terms, audience and profile are part of the
 context, as are segmentation size and preservation policy; a calibrated floor does
@@ -202,7 +204,7 @@ defaults or a promise that this dataset meets them**. Both error limits are requ
 arguments so the tradeoff is visible:
 
 ```bash
-python calibration.py dataset.jsonl --out calibration-report.json \
+deslop-calibrate dataset.jsonl --out calibration-report.json \
   --max-false-accept 0.05 --max-false-reject 0.10 --confidence 0.95
 ```
 
@@ -252,7 +254,7 @@ preservation examples and validation before being described as calibrated.
 ## Promote the complete result
 
 ```bash
-python make_battery.py --calibration calibration-report.json
+deslop-make-battery --calibration calibration-report.json
 ```
 
 Promotion verifies report integrity, the base manifest and rubric fingerprints,
@@ -269,7 +271,7 @@ thresholds or make criteria optional.
 ## Included diagnostic regression fixtures
 
 ```bash
-python calibration.py tests/fixtures/calibration-diagnostic.jsonl \
+deslop-calibrate tests/fixtures/calibration-diagnostic.jsonl \
   --out /tmp/deslop-calibration-diagnostic.json \
   --max-false-accept 0.05 --max-false-reject 0.10 --diagnostic
 ```

@@ -193,27 +193,19 @@ fn judge_matches_sdk_body_and_retries_transient_only() {
     assert_eq!(response.id, "1");
     let stored = std::fs::read_to_string(dir.join("00001-request.json")).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+    let receipt: Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(
-        stored,
-        r#"{
-  "model": "typesafe/jev-1.14-20261014",
-  "schema_version": "deslop-evaluation-v2",
-  "state": {
-    "example": "é"
-  },
-  "questions": {
-    "q": {
-      "type": "noul",
-      "instructions": {
-        "question": "Valid?"
-      },
-      "criteria": {
-        "true": "yes",
-        "false": "no"
-      }
-    }
-  }
-}"#
+        receipt,
+        json!({
+            "model": DEFAULT_JUDGE,
+            "schema_version": "deslop-evaluation-v2",
+            "state": {"example": "é"},
+            "questions": questions,
+            "evaluator_adapter": NATIVE_EVALUATOR_ADAPTER,
+            "evidence_origin": FIXTURE_JEV_ORIGIN,
+            "sdk_version": NATIVE_EVALUATOR_VERSION,
+            "evaluator_endpoint": format!("{url}/v1/systemone"),
+        })
     );
     let requests = worker.join().unwrap();
     assert!(!requests[0].headers.contains_key("x-typesafe-retry-count"));
@@ -373,21 +365,43 @@ fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
         ),
     ];
     for (text, original, context, expected_bodies, expected_records) in cases {
-        let (url, worker) = fixture(4, |index, request| scored(request, index));
-        let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+        let (url, worker) = fixture(8, |index, request| scored(request, index));
+        let dir = std::env::temp_dir().join(format!("deslop-jev-score-{}", uuid::Uuid::new_v4()));
+        let client = JevClient::at("synthetic", DEFAULT_JUDGE, Some(dir.clone()), &url).unwrap();
         let scorer = JevScorer::from_client(client, "defect").unwrap();
-        let (records, cost) = scorer
-            .score_detailed(ScoreRequest {
-                text,
-                original,
-                context: &context,
-                ..Default::default()
-            })
-            .unwrap();
+        let request = ScoreRequest {
+            text,
+            original,
+            context: &context,
+            ..Default::default()
+        };
+        let (records, cost) = scorer.score_detailed(request).unwrap();
         assert_eq!(cost, 0.0);
+        scorer.score_detailed(request).unwrap();
         let requests = worker.join().unwrap();
-        let actual_bodies: Vec<_> = requests.iter().map(|req| text_hash(&req.body)).collect();
-        assert_eq!(actual_bodies, expected_bodies, "wire bodies for {text:?}");
+        for (index, wire) in requests.iter().enumerate() {
+            let receipt: Value = serde_json::from_str(
+                &std::fs::read_to_string(dir.join(format!("{:05}-request.json", index + 1)))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                receipt["score_binding"],
+                json!({
+                    "sequence": index / 4 + 1,
+                    "stage": "search",
+                    "source_hash": text_hash(original),
+                    "candidate_hash": text_hash(text),
+                })
+            );
+            assert_eq!(receipt["evidence_origin"], FIXTURE_JEV_ORIGIN);
+            assert_eq!(
+                text_hash(&wire.body),
+                expected_bodies[index % 4],
+                "wire body {index} for {text:?}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
         let actual = text_hash(&crate::json::compact(&Value::Object(records), false));
         assert_eq!(actual, expected_records, "normalized records for {text:?}");
     }
@@ -978,4 +992,114 @@ async fn writer_delivers_flushed_compressed_fragment_before_end_and_cancels() {
         .await
         .expect("canceling the compressed stream did not close the connection")
         .unwrap();
+}
+
+/// The environment probes run in child processes so other test threads
+/// cannot observe a temporary override. Constructors make no network call.
+#[test]
+fn endpoint_resolution_cannot_promote_injected_provenance() {
+    const CHILD_CASE: &str = "DESLOP_NATIVE_PROVENANCE_TEST_CASE";
+    const OVERRIDE: &str = "DESLOP_TEST_OPENROUTER_BASE";
+    if let Ok(which) = std::env::var(CHILD_CASE) {
+        match which.as_str() {
+            "production" => {
+                let scorer = JevScorer::new("synthetic", DEFAULT_JUDGE, None).unwrap();
+                assert_eq!(scorer.evidence_origin(), TRUSTED_JEV_ORIGIN);
+                assert_eq!(scorer.evaluator_endpoint(), PRODUCTION_JEV_ENDPOINT);
+                assert_eq!(
+                    scorer.with_request_dir(None).evidence_origin(),
+                    TRUSTED_JEV_ORIGIN
+                );
+                let alias = JevScorer::new("synthetic", "typesafe/jev-latest", None).unwrap();
+                assert_eq!(alias.evidence_origin(), DIAGNOSTIC_JEV_ORIGIN);
+                let clean =
+                    JevScorer::with_framing("synthetic", DEFAULT_JUDGE, None, "clean").unwrap();
+                assert_eq!(clean.evidence_origin(), DIAGNOSTIC_JEV_ORIGIN);
+                let explicit = JevClient::at(
+                    "synthetic",
+                    DEFAULT_JUDGE,
+                    None,
+                    "https://openrouter.ai/api",
+                )
+                .unwrap();
+                assert_eq!(explicit.endpoint(), PRODUCTION_JEV_ENDPOINT);
+                assert_eq!(explicit.evidence_origin(), FIXTURE_JEV_ORIGIN);
+                let scorer = JevScorer::from_client(explicit, "defect").unwrap();
+                assert_eq!(scorer.evidence_origin(), FIXTURE_JEV_ORIGIN);
+            }
+            "loopback_override" => {
+                let result = JevScorer::new("synthetic", DEFAULT_JUDGE, None);
+                #[cfg(feature = "parity-fixtures")]
+                {
+                    let scorer = result.unwrap();
+                    assert_eq!(
+                        scorer.evaluator_endpoint(),
+                        "http://127.0.0.1:8123/v1/systemone"
+                    );
+                    assert_eq!(scorer.evidence_origin(), FIXTURE_JEV_ORIGIN);
+                    assert_eq!(
+                        scorer.with_request_dir(None).evidence_origin(),
+                        FIXTURE_JEV_ORIGIN
+                    );
+                }
+                #[cfg(not(feature = "parity-fixtures"))]
+                {
+                    let Err(error) = result else {
+                        panic!("a regular build accepted the endpoint override");
+                    };
+                    assert_eq!(
+                        error.message,
+                        format!("{OVERRIDE} requires the parity-fixtures build")
+                    );
+                }
+            }
+            "external_override" => {
+                let result = JevScorer::new("synthetic", DEFAULT_JUDGE, None);
+                let Err(error) = result else {
+                    panic!("an override selected a non-loopback endpoint");
+                };
+                #[cfg(feature = "parity-fixtures")]
+                assert_eq!(
+                    error.message,
+                    format!("{OVERRIDE} must be a loopback HTTP or HTTPS URL")
+                );
+                #[cfg(not(feature = "parity-fixtures"))]
+                assert_eq!(
+                    error.message,
+                    format!("{OVERRIDE} requires the parity-fixtures build")
+                );
+            }
+            _ => panic!("unknown child case {which}"),
+        }
+        return;
+    }
+    for (which, value) in [
+        ("production", None),
+        ("loopback_override", Some("http://127.0.0.1:8123")),
+        ("external_override", Some("https://openrouter.ai/api")),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "providers::tests::endpoint_resolution_cannot_promote_injected_provenance",
+            ])
+            .env(CHILD_CASE, which)
+            .env_remove(OVERRIDE)
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR");
+        if let Some(value) = value {
+            command.env(OVERRIDE, value);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{which} failed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "child did not run the requested check"
+        );
+    }
 }

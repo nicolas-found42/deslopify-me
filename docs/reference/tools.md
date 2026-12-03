@@ -1,6 +1,6 @@
 # Tools
 
-The scripts besides `deslop.py`: one explains runs, one benchmarks deslopify-me, and three build and calibrate the battery. Every option below is checked against its parser.
+The installed Rust commands are `deslop-observe`, `deslop-bench`, `deslop-calibrate`, `deslop-make-battery`, and `deslop-corpus-floors`. The headings also serve as a reference for the historical checkout script names. The examples use the installed executables.
 
 ## observe.py
 
@@ -9,7 +9,7 @@ Explains a run, or every text of a benchmark, from its events. [Run records](../
 ### `observe.py report`
 
 ```sh
-uv run python observe.py report runs/20261202-141503
+deslop-observe report runs/20261202-141503
 ```
 
 Prints the explanation: the verdict, where every try ended, where the time went, which parameters moved, why the meaning audit rejected tries, and how each writer behaved. On a benchmark folder it summarizes every text, then each one. See [Find out why a run did not pass](../guides/why-a-run-did-not-pass.md) and [verdicts](../learn/run-records.md#verdicts).
@@ -21,7 +21,7 @@ A run folder, a benchmark folder, or an `events.jsonl` file. See [run records](.
 ### `observe.py report --json`
 
 ```sh
-uv run python observe.py report runs/20261202-141503 --json
+deslop-observe report runs/20261202-141503 --json
 ```
 
 Prints the same explanation as JSON. See [run records](../learn/run-records.md#events).
@@ -29,7 +29,7 @@ Prints the same explanation as JSON. See [run records](../learn/run-records.md#e
 ### `observe.py watch`
 
 ```sh
-uv run python observe.py watch bench/20261202-140000-oc
+deslop-observe watch bench/20261202-140000-oc
 ```
 
 Opens the live watcher. It shows each text's status and the details for the text you choose. Use the arrow keys to choose a text. Use **f** to follow the active text, **j** and **k** to scroll its details, or **q** to close the watcher. See [watcher keys](keys.md#run-watcher), [Watch runs live](../guides/watch-runs-live.md), and [run records](../learn/run-records.md#verdicts).
@@ -41,7 +41,7 @@ A run folder or a benchmark folder. See [run records](../learn/run-records.md#th
 ### `observe.py watch --every`
 
 ```sh
-uv run python observe.py watch bench/20261202-140000-oc --every 2
+deslop-observe watch bench/20261202-140000-oc --every 2
 ```
 
 Seconds between refreshes. Default: 1. See [run records](../learn/run-records.md#events).
@@ -53,7 +53,7 @@ Runs deslopify-me in full, live, on a set of texts and reports what it did, incl
 ### `bench.py --set`
 
 ```sh
-uv run python bench.py --set heldout
+deslop-bench --set heldout
 ```
 
 `pairs` (the sloppy side of the corpus pairs), `heldout` (the held-out texts), or `all`, the default. See [Run the benchmark](../guides/run-the-benchmark.md) and [run records](../learn/run-records.md).
@@ -61,7 +61,7 @@ uv run python bench.py --set heldout
 ### `bench.py --ids`
 
 ```sh
-uv run python bench.py --set heldout --ids h-bullets,h-long-memo
+deslop-bench --set heldout --ids h-bullets,h-long-memo
 ```
 
 Comma-separated text ids to run, from the chosen set. See [run records](../learn/run-records.md).
@@ -69,7 +69,7 @@ Comma-separated text ids to run, from the chosen set. See [run records](../learn
 ### `bench.py --writers`
 
 ```sh
-uv run python bench.py --writers opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4.1-flash
+deslop-bench --writers opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4.1-flash
 ```
 
 The writer team, as for [`--writers`](cli.md#--writers). See [the writer team](../learn/writer-team.md).
@@ -101,7 +101,7 @@ Texts processed at the same time. Default: 4. See [the writer team](../learn/wri
 ### `bench.py --system-file`
 
 ```sh
-uv run python bench.py --set heldout --system-file prompts/plain.txt --tag plain
+deslop-bench --set heldout --system-file prompts/plain.txt --tag plain
 ```
 
 A writer system prompt to test instead of the built-in one. See [writers](../learn/writers-and-judge.md#writers).
@@ -125,7 +125,7 @@ Prepares runs for human labels, freezes the labels, and measures floors against 
 ### `calibration.py DATASET`
 
 ```sh
-uv run python calibration.py dataset.jsonl --out calibration-report.json --max-false-accept 0.05 --max-false-reject 0.10
+deslop-calibrate dataset.jsonl --out calibration-report.json --max-false-accept 0.05 --max-false-reject 0.10
 ```
 
 Measures every parameter's floor on a frozen, human-labeled dataset and writes a report: each parameter's false-acceptance and false-rejection rates with intervals, reliability diagnostics, and the rate at which whole documents pass every parameter. Floors are chosen on the calibration split only. See [calibration](../learn/calibration.md#calibration).
@@ -149,7 +149,7 @@ The confidence level of the intervals. Default: 0.95. See [calibration](../learn
 ### `calibration.py --diagnostic`
 
 ```sh
-uv run python calibration.py tests/fixtures/calibration-diagnostic.jsonl --out calibration-diagnostic.json --max-false-accept 0.05 --max-false-reject 0.10 --diagnostic
+deslop-calibrate tests/fixtures/calibration-diagnostic.jsonl --out calibration-diagnostic.json --max-false-accept 0.05 --max-false-reject 0.10 --diagnostic
 ```
 
 Accepts an explicitly synthetic fixture. Its report exercises the code and never validates a floor. See [calibration](../learn/calibration.md#calibration).
@@ -157,7 +157,7 @@ Accepts an explicitly synthetic fixture. Its report exercises the code and never
 ### `calibration.py prepare`
 
 ```sh
-uv run python calibration.py prepare cases.jsonl --name editorial-calibration-v1 --out annotations.jsonl
+deslop-calibrate prepare cases.jsonl --name editorial-calibration-v1 --out annotations.jsonl
 ```
 
 Reads each listed run's input, result, evaluation and saved judge requests, checks their hashes and the served judge, and writes annotation records with every human label empty. See [calibration](../learn/calibration.md#calibration).
@@ -177,7 +177,7 @@ Where the annotation records go. Required. See [calibration](../learn/calibratio
 ### `calibration.py freeze`
 
 ```sh
-uv run python calibration.py freeze annotations.jsonl --out dataset.jsonl
+deslop-calibrate freeze annotations.jsonl --out dataset.jsonl
 ```
 
 Validates the completed labels and freezes the dataset with a timestamp and a digest over the test cases. It refuses to refreeze changed test labels. See [calibration](../learn/calibration.md#calibration).
@@ -193,7 +193,7 @@ Where the frozen dataset goes. Required. See [calibration](../learn/calibration.
 ### `calibration.py plan`
 
 ```sh
-uv run python calibration.py plan
+deslop-calibrate plan
 ```
 
 Prints the false-positive budget each parameter has, and the number of clean passages needed to show it. With 31 mandatory parameters, letting 90% of clean passages through needs each parameter's false-positive rate under 0.34%. See [calibration](../learn/calibration.md#calibration).
@@ -217,7 +217,7 @@ Prints the plan as JSON. See [calibration](../learn/calibration.md#calibration).
 ### `calibration.py template`
 
 ```sh
-uv run python calibration.py template --out cases.jsonl --per-genre 40
+deslop-calibrate template --out cases.jsonl --per-genre 40
 ```
 
 Writes an empty case manifest across 12 genres, families split 60/20/20 into development, calibration and frozen test. See [calibration](../learn/calibration.md#calibration).
@@ -233,7 +233,7 @@ Cases per genre. Default: 40. See [calibration](../learn/calibration.md#calibrat
 ### `calibration.py compare-framing`
 
 ```sh
-uv run python calibration.py compare-framing labeled.jsonl --out framing.json
+deslop-calibrate compare-framing labeled.jsonl --out framing.json
 ```
 
 Live: scores labeled records with "is this defect present?" questions and with "is the text free of it?" questions, and counts false acceptance and false rejection for each. It needs [`OPENROUTER_API_KEY`](environment.md#OPENROUTER_API_KEY) and never changes a floor. See [parameters](../learn/parameters.md#parameters).
@@ -261,7 +261,7 @@ Builds the battery from the parameter definitions in `slop_candidates.py`, witho
 ### `make_battery.py --calibration`
 
 ```sh
-uv run python make_battery.py --calibration calibration-report.json
+deslop-make-battery --calibration calibration-report.json
 ```
 
 A validated calibration report whose floors replace the provisional ones. A report without enough human-labeled evidence is refused. Without this option, the battery is rebuilt with the reviewed provisional floors. See [calibration](../learn/calibration.md#calibration).
@@ -297,7 +297,7 @@ Simultaneous judge calls. Default: 12. See [where the floors come from](../learn
 ### `corpus_floors.py floors`
 
 ```sh
-uv run python corpus_floors.py floors
+deslop-corpus-floors floors
 ```
 
 Derives each parameter's floor: the 2nd percentile of its human scores on one half of the corpus, kept within 0.30–0.70, checked on the other half. See [where the floors come from](../learn/calibration.md#where-the-floors-come-from).

@@ -1,6 +1,6 @@
 use super::{
-    NATIVE_CLIENT, ProviderError, chat::redact, fixture_openrouter_base, http, numeric,
-    python_repr, python_str, truthy,
+    DEFAULT_JUDGE, NATIVE_CLIENT, NATIVE_EVALUATOR_VERSION, ProviderError, TRUSTED_JEV_ORIGIN,
+    chat::redact, fixture_openrouter_base, http, numeric, python_repr, python_str, truthy,
 };
 use reqwest::Client;
 use reqwest::header::HeaderMap;
@@ -13,9 +13,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 
-pub const DEFAULT_JUDGE: &str = "typesafe/jev-1.14-20261014";
-const SYSTEM_ONE_BASE: &str = "https://openrouter.ai/api";
-const SCHEMA_VERSION: &str = "deslop-evaluation-v2";
+pub const NATIVE_EVALUATOR_ADAPTER: &str = TRUSTED_JEV_ORIGIN;
+pub const FIXTURE_JEV_ORIGIN: &str = "typesafe_rust_fixture";
+pub const DIAGNOSTIC_JEV_ORIGIN: &str = "typesafe_rust_diagnostic";
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EndpointRoute {
+    Production,
+    Fixture,
+    Diagnostic,
+}
+
+pub const PRODUCTION_JEV_ENDPOINT: &str = "https://openrouter.ai/api/v1/systemone";
+use crate::battery::evaluation::SCHEMA_VERSION;
+
+#[derive(serde::Serialize)]
+pub(super) struct ScoreBinding<'a> {
+    pub sequence: usize,
+    pub stage: &'a str,
+    pub source_hash: &'a str,
+    pub candidate_hash: &'a str,
+}
 
 pub fn noul(instructions: Value, criteria: Value) -> Value {
     question("noul", instructions, criteria)
@@ -62,7 +80,8 @@ pub struct JevClient {
     client: Client,
     key: String,
     endpoint: String,
-    pub model: String,
+    route: EndpointRoute,
+    model: String,
     request_dir: Option<PathBuf>,
     request_number: AtomicUsize,
     max_request_tokens: usize,
@@ -76,22 +95,53 @@ impl JevClient {
         model: &str,
         request_dir: Option<PathBuf>,
     ) -> Result<Self, ProviderError> {
-        let fixture_url = fixture_openrouter_base()?;
-        Self::at(
-            key,
-            model,
-            request_dir,
-            fixture_url.as_deref().unwrap_or(SYSTEM_ONE_BASE),
-        )
+        match fixture_openrouter_base()? {
+            Some(base_url) => Self::at(key, model, request_dir, &base_url),
+            None => Self::connect(
+                key,
+                model,
+                request_dir,
+                PRODUCTION_JEV_ENDPOINT,
+                EndpointRoute::Production,
+            ),
+        }
     }
 
-    /// Base URL before `/v1/systemone`, as in the TypeSafe SDK.
+    /// Explicit endpoint injection always produces diagnostic evidence.
+    /// The base URL precedes `/v1/systemone`, as in the TypeSafe SDK.
     pub fn at(
         key: &str,
         model: &str,
         request_dir: Option<PathBuf>,
         base_url: &str,
     ) -> Result<Self, ProviderError> {
+        let endpoint = format!("{}/v1/systemone", base_url.trim_end_matches('/'));
+        Self::connect(key, model, request_dir, &endpoint, EndpointRoute::Fixture)
+    }
+
+    fn connect(
+        key: &str,
+        model: &str,
+        request_dir: Option<PathBuf>,
+        endpoint: &str,
+        route: EndpointRoute,
+    ) -> Result<Self, ProviderError> {
+        let invalid_url = || {
+            ProviderError::new(
+                "TypeSafeError",
+                "Evaluator endpoint must be an HTTP or HTTPS URL without credentials, query, or fragment",
+            )
+        };
+        let url = reqwest::Url::parse(endpoint).map_err(|_| invalid_url())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid_url());
+        }
         let key = key.trim();
         if key.is_empty() {
             return Err(ProviderError::new(
@@ -111,7 +161,8 @@ impl JevClient {
                 .build()
                 .map_err(transport_error)?,
             key: key.to_owned(),
-            endpoint: format!("{}/v1/systemone", base_url.trim_end_matches('/')),
+            endpoint: url.to_string(),
+            route,
             model: model.to_owned(),
             request_dir,
             request_number: AtomicUsize::new(0),
@@ -136,12 +187,31 @@ impl JevClient {
             client: self.client.clone(),
             key: self.key.clone(),
             endpoint: self.endpoint.clone(),
+            route: self.route,
             model: self.model.clone(),
             request_dir,
             request_number: AtomicUsize::new(0),
             max_request_tokens: self.max_request_tokens,
             max_state_question_tokens: self.max_state_question_tokens,
             served_models: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn evidence_origin(&self) -> &'static str {
+        match self.route {
+            EndpointRoute::Production if self.model == DEFAULT_JUDGE => TRUSTED_JEV_ORIGIN,
+            EndpointRoute::Fixture => FIXTURE_JEV_ORIGIN,
+            _ => DIAGNOSTIC_JEV_ORIGIN,
+        }
+    }
+
+    pub(super) fn diagnostic(&mut self) {
+        if self.route == EndpointRoute::Production {
+            self.route = EndpointRoute::Diagnostic;
         }
     }
 
@@ -153,6 +223,15 @@ impl JevClient {
         &self,
         state: &Value,
         questions: &Map<String, Value>,
+    ) -> Result<Vec<JevResponse>, ProviderError> {
+        self.batches_with_receipt(state, questions, None).await
+    }
+
+    pub(super) async fn batches_with_receipt(
+        &self,
+        state: &Value,
+        questions: &Map<String, Value>,
+        binding: Option<&ScoreBinding<'_>>,
     ) -> Result<Vec<JevResponse>, ProviderError> {
         let batches = crate::battery::evaluation::question_batches(
             state,
@@ -171,8 +250,12 @@ impl JevClient {
         let mut responses = Vec::with_capacity(batches.len());
         for batch in batches {
             responses.push(
-                self.ask_async(state, batch.as_object().expect("batched questions mapping"))
-                    .await?,
+                self.ask_with_receipt(
+                    state,
+                    batch.as_object().expect("batched questions mapping"),
+                    binding,
+                )
+                .await?,
             );
         }
         Ok(responses)
@@ -191,12 +274,32 @@ impl JevClient {
         state: &Value,
         questions: &Map<String, Value>,
     ) -> Result<JevResponse, ProviderError> {
+        self.ask_with_receipt(state, questions, None).await
+    }
+
+    async fn ask_with_receipt(
+        &self,
+        state: &Value,
+        questions: &Map<String, Value>,
+        binding: Option<&ScoreBinding<'_>>,
+    ) -> Result<JevResponse, ProviderError> {
         let request_number = self.request_number.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(dir) = &self.request_dir {
             fs::create_dir_all(dir).map_err(io_error)?;
-            self.log_request(request_number, "request", &json!({
-                "model": self.model, "schema_version": SCHEMA_VERSION, "state": state, "questions": questions
-            }))?;
+            let mut receipt = json!({
+                "model": self.model,
+                "schema_version": SCHEMA_VERSION,
+                "state": state,
+                "questions": questions,
+                "evaluator_adapter": NATIVE_EVALUATOR_ADAPTER,
+                "evidence_origin": self.evidence_origin(),
+                "sdk_version": NATIVE_EVALUATOR_VERSION,
+                "evaluator_endpoint": self.endpoint,
+            });
+            if let Some(binding) = binding {
+                receipt["score_binding"] = json!(binding);
+            }
+            self.log_request(request_number, "request", &receipt)?;
         }
         validate_questions(questions)?;
         let body = json!({"state": state, "model": self.model, "questions": questions});

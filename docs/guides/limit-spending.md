@@ -7,7 +7,7 @@ This guide assumes [limits](../learn/limits.md) and [prices](../learn/writer-tea
 ## Set a budget
 
 ```sh
-uv run deslop.py draft.md --budget 0.10 -o edited.md
+deslop draft.md --budget 0.10 -o edited.md
 ```
 
 [`--budget`](../reference/cli.md#--budget) stops the run before the next round once the judge and writers have spent ten cents. [Budget](../learn/limits.md#budget) explains why a run can spend a little past it.
@@ -15,7 +15,7 @@ uv run deslop.py draft.md --budget 0.10 -o edited.md
 ## Bound the rounds or the time as well
 
 ```sh
-uv run deslop.py draft.md --budget 0.10 --max-rounds 5 --time-limit 10m -o edited.md
+deslop draft.md --budget 0.10 --max-rounds 5 --time-limit 10m -o edited.md
 ```
 
 [`--max-rounds`](../reference/cli.md#--max-rounds) and [`--time-limit`](../reference/cli.md#--time-limit) end the run, whichever comes first.
@@ -23,7 +23,7 @@ uv run deslop.py draft.md --budget 0.10 --max-rounds 5 --time-limit 10m -o edite
 ## Make each round cheaper
 
 ```sh
-uv run deslop.py draft.md --k 6 --writers deepseek/deepseek-v4-flash -o edited.md
+deslop draft.md --k 6 --writers deepseek/deepseek-v4-flash -o edited.md
 ```
 
 [`--k`](../reference/cli.md#--k) sets the tries per round for each unit. Fewer tries cost less per round and find a passing edit more slowly.

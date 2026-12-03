@@ -7,7 +7,7 @@ This guide assumes [protected material](../learn/units.md#protected-material), [
 ## Run with the academic profile
 
 ```sh
-uv run deslop.py paper.md --profile academic -o edited.md --budget 0.50
+deslop paper.md --profile academic -o edited.md --budget 0.50
 ```
 
 [`--profile`](../reference/cli.md#--profile) `academic` gives the judge and writers scholarly context. It does not relax any parameter.
@@ -15,7 +15,7 @@ uv run deslop.py paper.md --profile academic -o edited.md --budget 0.50
 ## Name the audience and the terms of art
 
 ```sh
-uv run deslop.py paper.md --profile academic --audience "statistics researchers" --allow robust,significant -o edited.md
+deslop paper.md --profile academic --audience "statistics researchers" --allow robust,significant -o edited.md
 ```
 
 [`--audience`](../reference/cli.md#--audience) tells the judge who reads the paper, so field vocabulary is not flagged as jargon. [`--allow`](../reference/cli.md#--allow) keeps words a pattern would flag. In statistics, *robust* and *significant* have technical meanings.
@@ -23,7 +23,7 @@ uv run deslop.py paper.md --profile academic --audience "statistics researchers"
 ## Check the result offline
 
 ```sh
-uv run deslop.py edited.md --profile academic --check-against paper.md
+deslop edited.md --profile academic --check-against paper.md
 ```
 
 [`--check-against`](../reference/cli.md#--check-against) re-runs the exact checks on [protected material](../learn/units.md#protected-material) without API calls. See [Check an edit offline](check-an-edit-offline.md).
@@ -35,5 +35,5 @@ The recognizer has [limits](../learn/units.md#protected-material), and a matchin
 ## The complete command
 
 ```sh
-uv run deslop.py paper.md --profile academic --audience "statistics researchers" --allow robust,significant -o edited.md --budget 0.50 --time-limit 30m
+deslop paper.md --profile academic --audience "statistics researchers" --allow robust,significant -o edited.md --budget 0.50 --time-limit 30m
 ```

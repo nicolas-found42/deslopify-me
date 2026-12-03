@@ -22,6 +22,8 @@ The run's report: the outcome, the scores before and after for each parameter, w
 
 The evaluation of the returned text: every parameter's record with its raw answer, the floors, the final validation, and the scoring policy's metadata: rubric and schema versions, policy hash, requested and served judge, and text hashes. See [final validation](../learn/acceptance.md#final-validation).
 
+The Rust editor also records its client identity, version and evaluator endpoint. After a complete final evaluation, its native score receipt links the returned text to the local and final scores used to calculate the result. The calibration command checks these values against the recorded requests and responses. [Calibration evidence](../notes/calibration.md)
+
 ### `history.json`
 
 The scores of every round, the final and baseline scores, the archive of best texts and each unit's state. See [the search](../learn/search.md).

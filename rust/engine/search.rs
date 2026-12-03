@@ -224,9 +224,9 @@ impl<'a, A: EngineApi> Context<'a, A> {
             "model": config.jev_model, "sdk_version": api.sdk_version(), "prompt_version": "3.0",
             "rubric_hash": battery::rubric_hash(&config.battery), "normalizer_version": spec::NORMALIZER_VERSION,
             "segmenter_version": spec::SEGMENTER_VERSION, "profile": config.profile, "audience": config.audience,
-            "allow_hash": canonical_digest(&json!(config.allow)), "unit_words": config.unit_words.to_string(),
+            "allow_hash": canonical_digest(&json!(config.allow)), "unit_words": config.count_text("unit_words", config.unit_words),
             "semantic_audit_version": "2.0", "semantic_floor": preservation::AUTO_ACCEPT.to_string(),
-            "evidence_origin": api.evidence_origin(), "evaluator_adapter": api.evidence_origin()
+            "evidence_origin": api.evidence_origin(), "evaluator_adapter": api.evaluator_adapter()
         });
         let calibration: Map<String, Value> = config
             .battery
@@ -253,13 +253,16 @@ impl<'a, A: EngineApi> Context<'a, A> {
                 "schema_version": SCHEMA_VERSION, "policy_hash": policy,
                 "requested_model": config.jev_model, "sdk_version": api.sdk_version(), "profile": config.profile,
                 "scoring_context": scoring_context, "calibration": calibration,
-                "evidence_origin": api.evidence_origin(), "evaluator_adapter": api.evidence_origin(),
+                "evidence_origin": api.evidence_origin(), "evaluator_adapter": api.evaluator_adapter(),
                 "served_models": [], "parameters": config.battery, "source_hash": text_hash(original),
                 "repeatability_method": "same_evaluator_repeated_request",
                 "search_scope": "unit_contribution_in_stable_source_context",
                 "final_verifier_method": "fresh_document_counterexample_prompt_and_bidirectional_audit",
                 "statistically_independent_judge": false
             });
+            if let Some(endpoint) = api.evaluator_endpoint() {
+                snapshot.evaluation_metadata["evaluator_endpoint"] = json!(endpoint);
+            }
             snapshot.cfg["profile"] = json!(config.profile);
         }
         let original_hash = text_hash(original);
@@ -1051,8 +1054,9 @@ impl<A: EngineApi> Context<'_, A> {
             return Ok(self.original.into());
         }
         self.state.event("run_start", json!({
-            "writers": models, "k": self.config.k, "patience": self.config.patience,
-            "polish": self.config.polish, "budget": self.config.budget, "time_limit": self.config.time_limit,
+            "writers": models, "k": self.config.count_value("k", self.config.k),
+            "patience": self.config.count_value("patience", self.config.patience),
+            "polish": self.config.count_value("polish", self.config.polish), "budget": self.config.budget, "time_limit": self.config.time_limit,
             "profile": self.config.profile, "judge": self.config.jev_model, "parameters": self.floors.len(),
             "floors": self.floors, "semantic_floor": preservation::AUTO_ACCEPT,
             "breaker_limit": self.config.breaker_limit, "dead_rounds": self.config.dead_rounds,
@@ -1283,7 +1287,10 @@ impl<A: EngineApi> Context<'_, A> {
                 self.config
                     .max_iters
                     .filter(|limit| iteration >= *limit)
-                    .map(|limit| format!("STOPPED: reached the {limit}-round limit."))
+                    .map(|limit| {
+                        let limit = self.config.count_text("max_iters", limit);
+                        format!("STOPPED: reached the {limit}-round limit.")
+                    })
             };
             if let Some(outcome) = limit {
                 if self.config.polish == 0
@@ -1307,7 +1314,10 @@ impl<A: EngineApi> Context<'_, A> {
                     && island.stagnant >= self.config.patience
             }) {
                 island.done = true;
-                island.why = format!("no new best in {} rounds", self.config.patience);
+                island.why = format!(
+                    "no new best in {} rounds",
+                    self.config.count_text("patience", self.config.patience)
+                );
                 self.state.log(
                     format!("{}stopping: {}", island.label(), island.why),
                     "yellow",
@@ -1372,6 +1382,14 @@ impl<A: EngineApi> Context<'_, A> {
                 })
                 .collect();
             let mut plans = Vec::new();
+            let count = self
+                .config
+                .k
+                .checked_mul(active.len())
+                .ok_or_else(|| EngineError::new("MemoryError", ""))?;
+            plans
+                .try_reserve_exact(count)
+                .map_err(|_| EngineError::new("MemoryError", ""))?;
             for (offset, index) in active.iter().copied().enumerate() {
                 let island = &islands[index];
                 let entries = if iteration <= self.config.seed_rounds {
@@ -1712,7 +1730,7 @@ impl<A: EngineApi> Context<'_, A> {
                         "  {}nothing beat the best; round throttled, patience unchanged ({}/{})",
                         island.label(),
                         island.stagnant,
-                        self.config.patience
+                        self.config.count_text("patience", self.config.patience)
                     ),
                     "yellow",
                 );
@@ -1746,9 +1764,9 @@ impl<A: EngineApi> Context<'_, A> {
                     );
                 }
                 let limit = if island.passing {
-                    self.config.polish
+                    self.config.count_text("polish", self.config.polish)
                 } else {
-                    self.config.patience
+                    self.config.count_text("patience", self.config.patience)
                 };
                 self.state.log(
                     format!(

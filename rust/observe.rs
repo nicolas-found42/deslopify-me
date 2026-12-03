@@ -27,8 +27,43 @@ pub fn load(path: &Path) -> std::io::Result<Vec<Value>> {
             '\r', '\n', '\u{000b}', '\u{000c}', '\u{001c}', '\u{001d}', '\u{001e}', '\u{0085}',
             '\u{2028}', '\u{2029}',
         ])
-        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter_map(parse_event)
         .collect())
+}
+
+pub(crate) fn parse_event(line: &str) -> Option<Value> {
+    let ordinary: Option<Value> = serde_json::from_str(line).ok();
+    if ordinary
+        .as_ref()
+        .is_some_and(|event| event["kind"] != "run_start")
+    {
+        return ordinary;
+    }
+    let Some(members) = crate::json::object_members(line) else {
+        return ordinary;
+    };
+    let is_start = members
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "kind")
+        .is_some_and(|(_, token)| {
+            serde_json::from_str::<String>(token).is_ok_and(|kind| kind == "run_start")
+        });
+    if !is_start {
+        return ordinary;
+    }
+    members
+        .into_iter()
+        .map(|(key, token)| {
+            let value = if crate::json::COUNT_FIELDS.contains(&key.as_str()) {
+                crate::json::observed_count(token)
+            } else {
+                serde_json::from_str(token).ok()
+            }?;
+            Some((key, value))
+        })
+        .collect::<Option<Map<String, Value>>>()
+        .map(Value::Object)
 }
 
 fn folders(path: &Path) -> std::io::Result<Vec<PathBuf>> {

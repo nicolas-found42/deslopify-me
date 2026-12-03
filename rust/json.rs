@@ -1,6 +1,80 @@
 //! Serialize the report formats shared with existing Python installations.
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::fmt::Write;
+
+pub(crate) const COUNT_FIELDS: &[&str] = &["k", "patience", "polish", "max_iters", "unit_words"];
+
+/// Only these settings use decimal strings internally when they exceed the
+/// JSON library's native integer range. The strings are always canonical ASCII.
+pub(crate) fn wide_count(value: &Value) -> Option<&str> {
+    let text = value.as_str()?;
+    positive_decimal(text).filter(|digits| digits.len() >= 20 && digits.parse::<u64>().is_err())
+}
+
+fn positive_decimal(token: &str) -> Option<&str> {
+    (!token.is_empty()
+        && token.len() <= 4300
+        && (token == "0" || !token.starts_with('0'))
+        && token.bytes().all(|byte| byte.is_ascii_digit()))
+    .then_some(token)
+}
+
+pub(crate) fn count_from_token(token: &str) -> Option<Value> {
+    let token = positive_decimal(if token == "-0" { "0" } else { token })?;
+    Some(
+        token
+            .parse::<u64>()
+            .map_or_else(|_| token.into(), Value::from),
+    )
+}
+
+// Keep exact integers distinguishable from quoted fields in older event logs.
+const OBSERVED_COUNT: &str = "\0deslop-count:";
+
+pub(crate) fn observed_count(token: &str) -> Option<Value> {
+    if let Some(value) = count_from_token(token) {
+        if let Some(digits) = wide_count(&value) {
+            return Some(format!("{OBSERVED_COUNT}{digits}").into());
+        }
+        return Some(value);
+    }
+    let value: Value = serde_json::from_str(token).ok()?;
+    if let Some(text) = value
+        .as_str()
+        .filter(|text| text.starts_with(OBSERVED_COUNT))
+    {
+        return Some(format!("{OBSERVED_COUNT}{text}").into());
+    }
+    Some(value)
+}
+
+/// Return each member's original JSON token, without narrowing its numbers.
+/// The serde parser skips and validates each value, including nested objects.
+pub(crate) fn object_members(input: &str) -> Option<Vec<(String, &str)>> {
+    fn skip_space(input: &str) -> &str {
+        input.trim_start_matches([' ', '\t', '\n', '\r'])
+    }
+    let mut rest = skip_space(skip_space(input).strip_prefix('{')?);
+    let mut members = Vec::new();
+    if let Some(after) = rest.strip_prefix('}') {
+        return skip_space(after).is_empty().then_some(members);
+    }
+    loop {
+        let mut key = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+        let name = key.next()?.ok()?;
+        rest = skip_space(skip_space(&rest[key.byte_offset()..]).strip_prefix(':')?);
+        let mut value = serde_json::Deserializer::from_str(rest).into_iter::<IgnoredAny>();
+        value.next()?.ok()?;
+        let end = value.byte_offset();
+        members.push((name, &rest[..end]));
+        rest = skip_space(&rest[end..]);
+        if let Some(after) = rest.strip_prefix('}') {
+            return skip_space(after).is_empty().then_some(members);
+        }
+        rest = skip_space(rest.strip_prefix(',')?);
+    }
+}
 
 pub fn float(value: f64) -> String {
     if value.is_nan() {
@@ -94,7 +168,7 @@ pub fn dumps(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String
         indent,
         ensure_ascii,
         false,
-        Escapes::None,
+        Format::Standard,
         0,
         &mut output,
     );
@@ -104,22 +178,71 @@ pub fn dumps(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String
 /// Serialize a value containing surrogateescaped strings, using Python's ASCII JSON.
 pub fn dumps_escaped(value: &Value, indent: Option<usize>) -> String {
     let mut output = String::new();
-    encode(value, indent, true, false, Escapes::All, 0, &mut output);
+    encode(
+        value,
+        indent,
+        true,
+        false,
+        Format::SurrogateEscapes,
+        0,
+        &mut output,
+    );
     output
 }
 
 /// The observer derives its outer object keys from native folder names.
 pub fn dumps_path_keys(value: &Value, indent: Option<usize>) -> String {
     let mut output = String::new();
-    encode(value, indent, true, false, Escapes::TopKeys, 0, &mut output);
+    encode(value, indent, true, false, Format::Observer, 0, &mut output);
     output
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Escapes {
-    None,
-    All,
-    TopKeys,
+enum Format {
+    Standard,
+    SurrogateEscapes,
+    Observer,
+    Counts,
+}
+
+impl Format {
+    fn write_count(
+        self,
+        depth: usize,
+        key: Option<&str>,
+        value: &Value,
+        ascii: bool,
+        out: &mut String,
+    ) -> bool {
+        if !key.is_some_and(|name| COUNT_FIELDS.contains(&name)) {
+            return false;
+        }
+        match (self, depth) {
+            (Self::Counts, 0) => {
+                let Some(digits) = wide_count(value) else {
+                    return false;
+                };
+                out.push_str(digits);
+            }
+            (Self::Observer, 2) => {
+                let Some(text) = value
+                    .as_str()
+                    .and_then(|text| text.strip_prefix(OBSERVED_COUNT))
+                else {
+                    return false;
+                };
+                if text.starts_with(OBSERVED_COUNT) {
+                    quoted(out, text, ascii, false);
+                } else if let Some(digits) = positive_decimal(text) {
+                    out.push_str(digits);
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 /// Serialize with the explicit Python separators (",", ":").
@@ -130,7 +253,22 @@ pub fn compact(value: &Value, ensure_ascii: bool) -> String {
         None,
         ensure_ascii,
         true,
-        Escapes::None,
+        Format::Standard,
+        0,
+        &mut output,
+    );
+    output
+}
+
+/// Preserve oversized settings in the root fields of preferences and run-start events.
+pub(crate) fn dumps_counts(value: &Value, indent: Option<usize>, ensure_ascii: bool) -> String {
+    let mut output = String::new();
+    encode(
+        value,
+        indent,
+        ensure_ascii,
+        false,
+        Format::Counts,
         0,
         &mut output,
     );
@@ -149,7 +287,7 @@ fn encode(
     indent: Option<usize>,
     ascii: bool,
     compact: bool,
-    escaped: Escapes,
+    format: Format,
     depth: usize,
     out: &mut String,
 ) {
@@ -158,7 +296,7 @@ fn encode(
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) if n.is_f64() => out.push_str(&float(n.as_f64().unwrap())),
         Value::Number(n) => write!(out, "{n}").unwrap(),
-        Value::String(s) => quoted(out, s, ascii, escaped == Escapes::All),
+        Value::String(s) => quoted(out, s, ascii, format == Format::SurrogateEscapes),
         Value::Array(_) | Value::Object(_) => {
             let array = value.is_array();
             out.push(if array { '[' } else { '{' });
@@ -176,14 +314,17 @@ fn encode(
                         out,
                         k,
                         ascii,
-                        escaped == Escapes::All || (escaped == Escapes::TopKeys && depth == 0),
+                        format == Format::SurrogateEscapes
+                            || (format == Format::Observer && depth == 0),
                     );
                     out.push(':');
                     if !compact {
                         out.push(' ');
                     }
                 }
-                encode(item, indent, ascii, compact, escaped, depth + 1, out);
+                if !format.write_count(depth, key, item, ascii, out) {
+                    encode(item, indent, ascii, compact, format, depth + 1, out);
+                }
                 count += 1;
             };
             if let Some(items) = value.as_array() {

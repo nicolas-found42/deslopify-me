@@ -350,6 +350,30 @@ pub fn python_float(raw: &str) -> Option<f64> {
     number_text(raw)?.parse().ok()
 }
 
+pub(crate) fn python_int(raw: &str) -> Option<Value> {
+    let number = number_text(raw)?;
+    let digits = number.strip_prefix(['+', '-']).unwrap_or(&number);
+    if digits.is_empty() || digits.len() > 4300 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some(json!(0));
+    }
+    let canonical = if number.starts_with('-') {
+        format!("-{digits}")
+    } else {
+        digits.to_owned()
+    };
+    Some(if let Ok(value) = canonical.parse::<i64>() {
+        json!(value)
+    } else if let Ok(value) = canonical.parse::<u64>() {
+        json!(value)
+    } else {
+        json!(canonical)
+    })
+}
+
 pub fn repr(s: &str) -> String {
     repr_characters(s, s.chars().map(Character::Text))
 }
@@ -412,23 +436,7 @@ impl Action {
             )
         };
         let value = match self.ty.as_str() {
-            "int" => {
-                let number = number_text(raw).ok_or_else(fail)?;
-                let digits = number.strip_prefix(['+', '-']).unwrap_or(&number);
-                if digits.is_empty()
-                    || digits.len() > 4300
-                    || !digits.bytes().all(|b| b.is_ascii_digit())
-                {
-                    return Err(fail());
-                }
-                if let Ok(n) = number.parse::<i64>() {
-                    json!(n)
-                } else if let Ok(n) = number.parse::<u64>() {
-                    json!(n)
-                } else {
-                    json!(number)
-                } // Preserve unbounded argument values until the command applies its limits.
-            }
+            "int" => python_int(raw).ok_or_else(fail)?,
             "float" => {
                 let f = python_float(raw).ok_or_else(fail)?;
                 if f.is_finite() {

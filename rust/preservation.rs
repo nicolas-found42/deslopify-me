@@ -951,8 +951,8 @@ pub fn check(candidate: &str, source: &Source) -> Vec<String> {
     problems
 }
 
-pub fn report(original: &str, candidate: &str) -> Value {
-    let problems = check(candidate, &Source::of(original, "general"));
+pub fn report(original: &str, candidate: &str, profile: &str) -> Value {
+    let problems = check(candidate, &Source::of(original, profile));
     json!({
         "deterministic_checks_passed": problems.is_empty(),
         "problems": problems,

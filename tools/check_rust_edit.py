@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -23,6 +24,13 @@ JUDGE = "typesafe/jev-1.14-20261014"
 WRITER = "parity/writer"
 SOURCE = "The study included 24 participants in total.\n"
 EDITED = "The study included 24 participants.\n"
+LARGE_COUNTS = {
+    "k": 10**350 + 123,
+    "patience": 10**45 + 234,
+    "polish": 10**33 + 345,
+    "max_iters": 10**40 + 456,
+    "unit_words": 10**65 + 567,
+}
 MULTI_UNIT = (
     "## Water samples\n\n"
     "The cooler held 12 water samples at 4 °C. "
@@ -45,12 +53,13 @@ import engine
 import providers
 
 engine.SYSTEMONE_BASE = base
-openrouter = providers.PROVIDERS["openrouter"]
-providers.PROVIDERS["openrouter"] = replace(
-    openrouter,
-    base_url=f"{base}/v1",
-    models_url=f"{base}/v1/models",
-)
+for pid in ("openrouter", "groq"):
+    provider_base = f"{base}/groq" if pid == "groq" else base
+    providers.PROVIDERS[pid] = replace(
+        providers.PROVIDERS[pid],
+        base_url=f"{provider_base}/v1",
+        models_url=f"{provider_base}/v1/models",
+    )
 sys.argv = ["deslop.py", *args]
 raise SystemExit(deslop.main())
 """
@@ -76,10 +85,23 @@ class Scenario:
     expected_tries: tuple[str, ...] = ()
     min_writes: int = 0
     unit_words: int | None = None
+    destination: str | None = None
+    delivery_error: bytes = b""
+    oversized_counts: bool = False
 
 
 SCENARIOS = (
     Scenario("clean-source", EDITED, EDITED),
+    Scenario("write-output-file", EDITED, EDITED, destination="edited output.txt"),
+    Scenario(
+        "missing-output-directory",
+        EDITED,
+        EDITED,
+        destination="missing/result.txt",
+        expected_exit=1,
+        delivery_error=b"FileNotFoundError: [Errno 2] No such file or directory: 'missing/result.txt'\n",
+    ),
+    Scenario("large-integer-counts", EDITED, EDITED, oversized_counts=True),
     Scenario("unlisted-openrouter-writer", EDITED, EDITED, unlisted_writer=True),
     Scenario("multi-unit-markdown", MULTI_UNIT, MULTI_UNIT, unit_words=20),
     Scenario(
@@ -177,6 +199,7 @@ class ProviderFixture:
     errors: list[str] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
     audits: int = 0
+    catalog: list[dict] | None = None
 
     def record(self, exchange: Exchange) -> int:
         with self.lock:
@@ -190,6 +213,12 @@ class ProviderFixture:
             self.audits = 0
 
     def response(self, request: Exchange, ordinal: int) -> tuple[int, str, bytes]:
+        if (
+            self.catalog is not None
+            and request.method == "GET"
+            and request.path in {"/v1/models", "/groq/v1/models"}
+        ):
+            return json_response({"data": self.catalog})
         if request.method == "GET" and request.path == "/v1/models":
             return json_response(
                 {
@@ -368,8 +397,10 @@ def judge_reply(scenario: Scenario, payload: dict, ordinal: int, audits: int) ->
 
 
 @contextmanager
-def serve(scenario: Scenario) -> Iterator[tuple[str, ProviderFixture]]:
-    fixture = ProviderFixture(scenario)
+def serve(
+    scenario: Scenario, *, catalog: list[dict] | None = None
+) -> Iterator[tuple[str, ProviderFixture]]:
+    fixture = ProviderFixture(scenario, catalog=catalog)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -480,6 +511,11 @@ def execute(
         ]
         if scenario.unit_words is not None:
             argv.extend(("--unit-words", str(scenario.unit_words)))
+        if scenario.destination is not None:
+            argv.extend(("--output", scenario.destination))
+        if scenario.oversized_counts:
+            for key, value in LARGE_COUNTS.items():
+                argv.extend(("--" + key.replace("_", "-"), str(value)))
         if not scenario.unlisted_writer:
             argv.extend(("--price", f"{WRITER}=0.05,0.08"))
         if implementation == "python":
@@ -524,6 +560,8 @@ def execute(
             for path in sorted((work / "run").rglob("*"))
             if path.is_file()
         }
+        if scenario.destination and (work / scenario.destination).is_file():
+            artifacts[scenario.destination] = (work / scenario.destination).read_bytes()
         return Receipt(
             process.returncode,
             process.stdout,
@@ -543,8 +581,15 @@ def probe(scenario: Scenario, receipt: Receipt) -> list[str]:
             f"exit {receipt.status}, expected {scenario.expected_exit}. "
             f"stderr tail {receipt.stderr[-350:]!r}"
         )
-    if receipt.stdout != scenario.output.encode():
+    expected_stdout = b"" if scenario.destination else scenario.output.encode()
+    if receipt.stdout != expected_stdout:
         problems.append(f"unexpected stdout: {receipt.stdout!r}")
+    if scenario.destination:
+        expected_file = None if scenario.delivery_error else scenario.output.encode()
+        if receipt.artifacts.get(scenario.destination) != expected_file:
+            problems.append("output destination differs from the expected file bytes")
+    if scenario.delivery_error and not receipt.stderr.endswith(scenario.delivery_error):
+        problems.append("delivery failed without the expected final exception line")
     counts = Counter(exchange.path for exchange in receipt.exchanges)
     if scenario.unlisted_writer and counts["/v1/models"] != 0:
         problems.append(
@@ -574,6 +619,39 @@ def probe(scenario: Scenario, receipt: Receipt) -> list[str]:
     )
     if tries != scenario.expected_tries:
         problems.append(f"try outcomes {tries!r}, expected {scenario.expected_tries!r}")
+    if scenario.oversized_counts and receipt.status == 0:
+        start = next(event for event in events if event["kind"] == "run_start")
+        for key in ("k", "patience", "polish"):
+            if type(start[key]) is not int or start[key] != LARGE_COUNTS[key]:
+                problems.append(f"run_start did not preserve the integer {key}")
+        if counts["/v1/chat/completions"]:
+            problems.append("already-clean draft used the writer with oversized counts")
+        metadata = json.loads(receipt.artifacts["run/evaluation.json"])["metadata"]
+        context = dict(metadata["scoring_context"])
+        if context["unit_words"] != str(LARGE_COUNTS["unit_words"]):
+            problems.append("evaluation scoring context lost the exact unit_words")
+        context["unit_words"] = str(LARGE_COUNTS["unit_words"])
+        policy = dict(
+            schema_version=metadata["schema_version"],
+            parameters=metadata["parameters"],
+            profile=start["profile"],
+            audience=context["audience"],
+            allow=[],
+            model=start["judge"],
+            semantic_floor=start["semantic_floor"],
+            floors=start["floors"],
+            scoring_context=context,
+        )
+        expected_hash = hashlib.sha256(
+            json.dumps(
+                policy, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+        if (
+            metadata["policy_hash"] != expected_hash
+            or start["policy_hash"] != expected_hash
+        ):
+            problems.append("policy hash does not bind the exact scoring context")
     return problems
 
 

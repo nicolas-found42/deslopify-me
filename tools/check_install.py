@@ -2,9 +2,12 @@
 
 import argparse
 import json
+import os
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from install import COMMANDS, ROOT, install
@@ -23,6 +26,61 @@ def check_ui(binary: Path, work: Path) -> None:
         # Only the rectangle previously covered by the guide gets repainted.
         term.step(Step("close help", b"\x1b", marker=b"4 words"))
         term.step(Step("quit", b"\x11", exits=True))
+
+
+def check_ghostty(binary: Path, work: Path) -> None:
+    if sys.platform != "darwin":
+        return
+    app = work / "Applications/Ghostty.app"
+    app.mkdir(parents=True)
+    fake_bin = work / "fake utilities"
+    fake_bin.mkdir()
+    fake_open = fake_bin / "open"
+    fake_open.write_text(
+        '#!/bin/sh\nprintf "%s\\0" "$@" > "$OPEN_RECEIPT.tmp" && /bin/mv "$OPEN_RECEIPT.tmp" "$OPEN_RECEIPT"\n'
+    )
+    fake_open.chmod(0o755)
+    draft = "quoted ' draft with $ and spaces.txt"
+    args = [draft, "--tui", "--copy"]
+    for argv0, checkout in [(str(binary), False), (str(ROOT / "deslop.py"), True)]:
+        receipt = work / f"open-{checkout}.bin"
+        result = subprocess.run(
+            [argv0, *args],
+            executable=binary,
+            capture_output=True,
+            cwd=work,
+            env={
+                "PATH": str(fake_bin),
+                "HOME": str(work),
+                "OPEN_RECEIPT": str(receipt),
+            },
+            timeout=5,
+        )
+        assert (result.returncode, result.stdout, result.stderr) == (
+            0,
+            b"",
+            b"Opened in Ghostty.\n",
+        )
+        deadline = time.monotonic() + 3
+        while not receipt.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        fields = [
+            os.fsdecode(field) for field in receipt.read_bytes().split(b"\0")[:-1]
+        ]
+        assert fields[:2] == ["-n", "-a"] and fields[2].endswith("/Ghostty.app")
+        assert fields[3:-1] == [
+            "--args",
+            "--wait-after-command=true",
+            "--window-width=170",
+            "--window-height=50",
+            "-e",
+            "/bin/zsh",
+            "-c",
+        ]
+        expected = ["cd", str(work), "&&", "exec"]
+        if checkout:
+            expected.extend(["-a", argv0])
+        assert shlex.split(fields[-1]) == [*expected, str(binary.resolve()), *args]
 
 
 def check_commands(prefix: Path, work: Path) -> None:
@@ -75,6 +133,7 @@ def check_commands(prefix: Path, work: Path) -> None:
 
     assert not any(prefix.rglob("*.py")), "the installation contains Python source"
     check_ui(deslop, work)
+    check_ghostty(deslop, work)
     print(
         "All six launchers, offline exit codes, policy rebuild, saved run and native setup/help passed."
     )

@@ -7,7 +7,7 @@ Use the watcher to see which texts are waiting, which are in progress, and how a
 Open a terminal in the deslopify-me folder. Use the path to the [run folder](../learn/run-records.md#the-run-folder) that you want to watch.
 
 ```sh
-uv run python observe.py watch runs/20261202-141503
+deslop-observe watch runs/20261202-141503
 ```
 
 For a benchmark, give the benchmark folder instead. The watcher lists its texts by name and shows the state of each one. If there are no texts, check that you selected the correct folder and that the run has started.
@@ -16,7 +16,7 @@ For a benchmark, give the benchmark folder instead. The watcher lists its texts 
 
 A **try** is a proposed edit. The watcher shows how many tries finished in the current **round**, or batch of tries. After scoring, the watcher lists the parameters that are below their **floors**. A floor is the lowest score a parameter accepts. [Tries](../learn/tries.md) and [Parameters](../learn/parameters.md#floors) explain the checks.
 
-After a run ends, read its **outcome** to see whether the result passed final validation. Read the **run verdict** to see whether writer problems limited the run. The log at the end of the details shows recent messages. Use [`observe.py report`](../reference/tools.md#observe.py-report) to read the full report.
+After a run ends, read its **outcome** to see whether the result passed final validation. Read the **run verdict** to see whether writer problems limited the run. The log at the end of the details shows recent messages. Use [`deslop-observe report`](../reference/tools.md#observe.py-report) to read the full report.
 
 ## Move around
 

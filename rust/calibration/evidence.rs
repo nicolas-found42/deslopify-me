@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde_json::{Map, Value, json};
@@ -16,12 +16,12 @@ use super::{
     probability, read_text, served_models, text_hash, validate_dataset, word_count, write_jsonl,
 };
 
-fn read_json(path: &Path) -> Result<Value> {
+pub(super) fn read_json(path: &Path) -> Result<Value> {
     let text = read_text(path)?;
     serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn score_provenance(root: &Path, metadata: &Value, context: &Value) -> Result<Value> {
+fn legacy_score_provenance(root: &Path, metadata: &Value, context: &Value) -> Result<Value> {
     if ["evaluator_adapter", "evidence_origin"]
         .into_iter()
         .any(|key| metadata[key] != "typesafe_sdk")
@@ -54,6 +54,18 @@ fn score_provenance(root: &Path, metadata: &Value, context: &Value) -> Result<Va
             return Err("saved typed request has no response evidence".into());
         }
         let request = read_json(&path)?;
+        if [
+            "evaluator_endpoint",
+            "score_binding",
+            "evidence_origin",
+            "evaluator_adapter",
+            "sdk_version",
+        ]
+        .into_iter()
+        .any(|field| request.get(field).is_some())
+        {
+            return Err("native wire receipts cannot be relabeled as Python SDK evidence".into());
+        }
         let response = read_json(&response_path)?;
         if request["model"] != context["model"] {
             return Err("saved request model differs from the scoring context".into());
@@ -127,6 +139,56 @@ fn score_provenance(root: &Path, metadata: &Value, context: &Value) -> Result<Va
     }))
 }
 
+fn canonical_directory(path: &Path) -> Result<PathBuf> {
+    let directory = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    match fs::canonicalize(directory) {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = directory.parent().ok_or_else(|| error.to_string())?;
+            let name = directory.file_name().ok_or_else(|| error.to_string())?;
+            Ok(canonical_directory(parent)?.join(name))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(super) fn parent_directory(file: &Path) -> Result<PathBuf> {
+    if file.exists() {
+        let canonical = fs::canonicalize(file).map_err(|error| error.to_string())?;
+        return Ok(canonical
+            .parent()
+            .ok_or("file has no parent directory")?
+            .to_owned());
+    }
+    canonical_directory(file.parent().unwrap_or(Path::new(".")))
+}
+
+pub(super) fn relative_to(path: &Path, base: &Path) -> Result<String> {
+    let mut prefix = base;
+    let mut relative = PathBuf::new();
+    loop {
+        if let Ok(suffix) = path.strip_prefix(prefix) {
+            relative.push(suffix);
+            break;
+        }
+        prefix = prefix
+            .parent()
+            .ok_or("receipt path is outside the filesystem root")?;
+        relative.push("..");
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    relative
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "evidence and dataset paths must be UTF-8".into())
+}
+
 pub(super) fn prepare(args: &Value) -> Result<()> {
     let cases_path = path_arg(args, "cases");
     let cases = jsonl(&read_text(&cases_path)?)?;
@@ -159,10 +221,22 @@ pub(super) fn prepare(args: &Value) -> Result<()> {
             return Err("document-family leakage in case manifest".into());
         }
         let root = parent.join(case["run_dir"].as_str().unwrap());
-        let original = read_text(&root.join("input.txt"))?;
-        let text = read_text(&root.join("best.txt"))?;
         let saved = read_json(&root.join("evaluation.json"))?;
         let (metadata, returned) = (&saved["metadata"], &saved["returned_text"]);
+        let scored_context = &metadata["scoring_context"];
+        battery::validate_scoring_context(scored_context, battery::installed(), true)?;
+        let evaluator = battery::validate_receipt_scorer(metadata, scored_context)?;
+        let is_native = evaluator == battery::ProductionScorer::NativeRust;
+        let read = |name: &str| {
+            let path = root.join(name);
+            if is_native {
+                fs::read_to_string(path).map_err(|error| error.to_string())
+            } else {
+                read_text(&path)
+            }
+        };
+        let original = read("input.txt")?;
+        let text = read("best.txt")?;
         if metadata["source_hash"] != text_hash(&original)
             || returned["candidate_hash"] != text_hash(&text)
         {
@@ -170,36 +244,37 @@ pub(super) fn prepare(args: &Value) -> Result<()> {
                 "{id}: saved evidence is not bound to the input and returned text"
             ));
         }
-        let scored_context = &metadata["scoring_context"];
-        battery::validate_scoring_context(scored_context, battery::installed(), true)?;
-        let provenance = score_provenance(&root, metadata, scored_context)?;
+        let provenance = if is_native {
+            let wire_receipt = super::native::read_receipt(&root.join("evaluation.json"))?;
+            if wire_receipt != saved {
+                return Err("native evaluator receipt changed while it was being read".into());
+            }
+            super::native::verify_saved(
+                &root,
+                &wire_receipt,
+                &original,
+                &text,
+                battery::installed(),
+            )?
+        } else {
+            legacy_score_provenance(&root, metadata, scored_context)?
+        };
         if context.is_null() {
             context = scored_context.clone();
         } else if context != *scored_context {
             return Err("one calibration dataset cannot mix scoring configurations".into());
         }
-        let scores: Map<_, _> = param_ids
-            .iter()
-            .map(|&pid| {
-                let value = returned["parameters"][pid]["score"].clone();
-                if !value.is_null() && !probability(&value) {
-                    return Err(format!("{id}: malformed recorded probability"));
-                }
-                Ok((pid.clone(), value))
-            })
-            .collect::<Result<_>>()?;
-        let verified = [
-            "exact_preservation",
-            "semantic_preservation",
-            "repeatability_checked",
-            "final_verifier_checked",
-        ]
-        .into_iter()
-        .all(|key| returned[key] == true);
+        let scores = recorded_scores(returned, battery::installed())
+            .map_err(|error| format!("{id}: {error}"))?;
+        let verified = recorded_gates(returned);
         let evidence_dir = fs::canonicalize(&root).map_err(|error| error.to_string())?;
-        let evidence_dir = evidence_dir.to_str().ok_or_else(|| {
-            "'utf-8' codec can't encode surrogate characters in evidence directory".to_owned()
-        })?;
+        let evidence_dir = if is_native {
+            relative_to(&evidence_dir, &parent_directory(&path_arg(args, "out"))?)?
+        } else {
+            evidence_dir.into_os_string().into_string().map_err(|_| {
+                "'utf-8' codec can't encode surrogate characters in evidence directory".to_owned()
+            })?
+        };
         records.push(json!({
             "id": id, "family_id": case["family_id"], "split": split, "genre": case["genre"],
             "word_count": word_count(&text), "original": original, "text": text,
@@ -231,13 +306,42 @@ pub(super) fn prepare(args: &Value) -> Result<()> {
     )
 }
 
+pub(super) fn recorded_scores(
+    returned: &Value,
+    params: &[battery::Param],
+) -> Result<Map<String, Value>> {
+    let mut ids: Vec<_> = params.iter().map(|p| &p.id).collect();
+    ids.sort();
+    ids.into_iter()
+        .map(|pid| {
+            let value = returned["parameters"][pid]["score"].clone();
+            if !value.is_null() && !probability(&value) {
+                return Err("malformed recorded probability".into());
+            }
+            Ok((pid.clone(), value))
+        })
+        .collect()
+}
+
+pub(super) fn recorded_gates(returned: &Value) -> bool {
+    [
+        "exact_preservation",
+        "semantic_preservation",
+        "repeatability_checked",
+        "final_verifier_checked",
+    ]
+    .into_iter()
+    .all(|key| returned[key] == true)
+}
+
 pub(super) fn freeze(args: &Value) -> Result<()> {
-    let text = read_text(&path_arg(args, "annotations"))?;
+    let input = path_arg(args, "annotations");
+    let text = read_text(&input)?;
     let mut items = jsonl(&text)?.into_iter();
     let mut meta = items
         .next()
         .ok_or_else(|| "annotation file is empty".to_owned())?;
-    let records: Vec<_> = items.collect();
+    let mut records: Vec<_> = items.collect();
     if meta["label_source"] != "human" {
         return Err(
             "only independently human-labeled annotations can be frozen for calibration".into(),
@@ -262,8 +366,17 @@ pub(super) fn freeze(args: &Value) -> Result<()> {
         meta["frozen_at"] = json!(timestamp);
     }
     meta["annotation_status"] = json!("adjudicated_and_frozen");
-    validate_dataset(&meta, &records, battery::installed(), false)?;
+    let base = parent_directory(&input)?;
+    validate_dataset(&meta, &records, battery::installed(), false, &base)?;
     let out = path_arg(args, "out");
+    if battery::production_scorer(&meta["scorer"])? == battery::ProductionScorer::NativeRust {
+        let destination = parent_directory(&out)?;
+        for row in &mut records {
+            let root = fs::canonicalize(base.join(row["evidence_directory"].as_str().unwrap()))
+                .map_err(|error| error.to_string())?;
+            row["evidence_directory"] = json!(relative_to(&root, &destination)?);
+        }
+    }
     write_jsonl(&out, std::iter::once(&meta).chain(&records))?;
     print_with_path(
         &format!(

@@ -1,5 +1,6 @@
 mod evidence;
 mod math;
+mod native;
 mod plan;
 mod report;
 
@@ -52,15 +53,17 @@ pub(crate) fn read_text(path: &Path) -> Result<String> {
 }
 
 pub(crate) fn jsonl(text: &str) -> Result<Vec<Value>> {
+    jsonl_with(text, |line| serde_json::from_str(line).ok())
+}
+
+fn jsonl_with(text: &str, parse: impl Fn(&str) -> Option<Value>) -> Result<Vec<Value>> {
     text.split([
         '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
         '\u{2029}',
     ])
     .enumerate()
     .filter(|(_, line)| !line.trim_matches(python_whitespace).is_empty())
-    .map(|(n, line)| {
-        serde_json::from_str(line).map_err(|_| format!("invalid JSON on line {}", n + 1))
-    })
+    .map(|(n, line)| parse(line).ok_or_else(|| format!("invalid JSON on line {}", n + 1)))
     .collect()
 }
 
@@ -168,6 +171,14 @@ fn score_provenance(value: &Value) -> Result<()> {
 }
 
 fn load_dataset(path: &Path, diagnostic: bool) -> Result<(Value, Vec<Value>, String)> {
+    load_dataset_for(path, battery::installed(), diagnostic)
+}
+
+fn load_dataset_for(
+    path: &Path,
+    params: &[Param],
+    diagnostic: bool,
+) -> Result<(Value, Vec<Value>, String)> {
     let text = read_text(path)?;
     let items = jsonl(&text)?;
     let mut iter = items.into_iter();
@@ -176,7 +187,13 @@ fn load_dataset(path: &Path, diagnostic: bool) -> Result<(Value, Vec<Value>, Str
         .filter(|meta| meta["type"] == "metadata")
         .ok_or_else(|| "first JSONL record must be metadata".to_owned())?;
     let records: Vec<_> = iter.collect();
-    validate_dataset(&meta, &records, battery::installed(), diagnostic)?;
+    validate_dataset(
+        &meta,
+        &records,
+        params,
+        diagnostic,
+        &evidence::parent_directory(path)?,
+    )?;
     Ok((meta, records, text_hash(text)))
 }
 
@@ -191,6 +208,7 @@ fn validate_dataset(
     records: &[Value],
     params: &[Param],
     diagnostic: bool,
+    evidence_base: &Path,
 ) -> Result<()> {
     let ids: HashSet<&str> = params.iter().map(|p| p.id.as_str()).collect();
     if meta["type"] != "metadata" {
@@ -210,6 +228,8 @@ fn validate_dataset(
         );
     }
     battery::validate_scoring_context(&meta["scorer"], params, human)?;
+    let native = human
+        && battery::production_scorer(&meta["scorer"])? == battery::ProductionScorer::NativeRust;
     if !nonempty(&meta["frozen_at"]) || !nonempty(&meta["annotation_protocol"]) {
         return Err("frozen_at and annotation_protocol are required".into());
     }
@@ -331,6 +351,17 @@ fn validate_dataset(
                 ));
             }
             score_provenance(&row["score_provenance"])?;
+            if native {
+                native::verify_row(row, &meta["scorer"], params, evidence_base)
+                    .map_err(|error| format!("{id}: {error}"))?;
+            } else if row["score_provenance"]
+                .get("native_score_receipt")
+                .is_some()
+            {
+                return Err(format!(
+                    "{id}: native score provenance cannot be mixed with Python SDK evidence"
+                ));
+            }
         }
     }
     if splits.len() != SPLITS.len() {
@@ -442,13 +473,11 @@ pub(crate) fn rounded(value: f64, digits: usize) -> f64 {
     format!("{value:.digits$}").parse().unwrap_or(value)
 }
 
-fn calibrate(args: &Value) -> Result<()> {
-    let (meta, records, digest) =
-        load_dataset(&path_arg(args, "dataset"), args["diagnostic"] == true)?;
+fn risk_policy(source: &Value, params: &[Param]) -> Result<report::Policy> {
     let policy = report::Policy {
-        false_accept: args["max_false_accept"].as_f64().unwrap_or(f64::NAN),
-        false_reject: args["max_false_reject"].as_f64().unwrap_or(f64::NAN),
-        confidence: args["confidence"].as_f64().unwrap_or(f64::NAN),
+        false_accept: source["max_false_accept"].as_f64().unwrap_or(f64::NAN),
+        false_reject: source["max_false_reject"].as_f64().unwrap_or(f64::NAN),
+        confidence: source["confidence"].as_f64().unwrap_or(f64::NAN),
     };
     if [policy.false_accept, policy.false_reject, policy.confidence]
         .into_iter()
@@ -458,13 +487,70 @@ fn calibrate(args: &Value) -> Result<()> {
             "risk targets and confidence must be finite and strictly between 0 and 1".into(),
         );
     }
-    let params = battery::installed();
-    let frozen_confidence = report::frozen_confidence(policy.confidence, params.len());
-    if (1.0 + frozen_confidence) / 2.0 >= 1.0 {
+    if (1.0 + report::frozen_confidence(policy.confidence, params.len())) / 2.0 >= 1.0 {
         return Err("p must be in the range 0.0 < p < 1.0".into());
     }
-    let report = report::create(&meta, &records, &digest, params, policy);
+    Ok(policy)
+}
+
+fn build_report(
+    dataset: &Path,
+    output: &Path,
+    params: &[Param],
+    policy_source: &Value,
+    diagnostic: bool,
+) -> Result<(Value, Vec<Value>)> {
+    let (meta, records, digest) = load_dataset_for(dataset, params, diagnostic)?;
+    let policy = risk_policy(policy_source, params)?;
+    let mut report = report::create(&meta, &records, &digest, params, policy);
+    if meta["label_source"] == "human"
+        && battery::production_scorer(&meta["scorer"])? == battery::ProductionScorer::NativeRust
+    {
+        let dataset = fs::canonicalize(dataset).map_err(|error| error.to_string())?;
+        let parent = evidence::parent_directory(output)?;
+        let dataset_path = evidence::relative_to(&dataset, &parent)?;
+        let mut verified: Vec<_> = records.iter().collect();
+        verified.sort_by_key(|row| row["id"].as_str());
+        let manifest: Vec<_> = verified
+            .into_iter()
+            .map(|row| json!({"id": row["id"], "receipt": row["score_provenance"]}))
+            .collect();
+        report["native_dataset_path"] = json!(dataset_path);
+        report["native_receipt_count"] = json!(manifest.len());
+        report["native_receipt_digest"] = json!(canonical_digest(&json!(manifest)));
+        report
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("report_digest");
+        report["report_digest"] = json!(canonical_digest(&report));
+    }
+    Ok((report, records))
+}
+
+pub(crate) fn verify_native_promotion(
+    report: &Value,
+    params: &[Param],
+    report_path: &Path,
+) -> Result<()> {
+    let dataset = report["native_dataset_path"]
+        .as_str()
+        .filter(|path| !path.is_empty() && !Path::new(path).is_absolute())
+        .ok_or_else(|| {
+            "native calibration requires a dataset path relative to the report".to_owned()
+        })?;
+    let dataset = evidence::parent_directory(report_path)?.join(dataset);
+    let (verified, _) = build_report(&dataset, report_path, params, &report["policy"], false)?;
+    if verified != *report {
+        return Err("native calibration report differs from verified dataset and receipts".into());
+    }
+    Ok(())
+}
+
+fn calibrate(args: &Value) -> Result<()> {
+    let dataset = path_arg(args, "dataset");
     let out = path_arg(args, "out");
+    let params = battery::installed();
+    let (report, records) = build_report(&dataset, &out, params, args, args["diagnostic"] == true)?;
     write_output(&out, dumps(&report, Some(2), false) + "\n", true)?;
     let families: HashSet<_> = records
         .iter()
@@ -502,4 +588,9 @@ pub fn run(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn replay_fixture_receipt(root: &Path) -> Result<()> {
+    native::replay_fixture_receipt(root)
 }

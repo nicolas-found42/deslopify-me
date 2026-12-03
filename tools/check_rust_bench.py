@@ -63,6 +63,7 @@ class Receipt:
     stdout: bytes
     artifacts: dict[str, bytes]
     exchanges: tuple[Exchange, ...]
+    base: str
 
 
 def environment(work: Path, base: str) -> dict[str, str]:
@@ -150,6 +151,7 @@ def receipt(
         result.stdout.removesuffix(path_line),
         files,
         tuple(fixture.exchanges),
+        base,
     )
 
 
@@ -238,11 +240,27 @@ def compare(left: Receipt, right: Receipt, *, empty: bool) -> None:
     )
     for name in ("h-clean-note/best.txt", "h-clean-note/history.json"):
         same(name, left.artifacts[name], right.artifacts[name])
-    for name, normalize in (
-        ("results.json", normalized_results),
-        ("summary.md", normalized_summary),
-    ):
-        same(name, normalize(left.artifacts[name]), normalize(right.artifacts[name]))
+    baseline = left.artifacts["results.json"]
+    native = right.artifacts["results.json"]
+    (row,) = json.loads(native)["rows"]
+    fingerprint = row["evaluation_metadata"]
+    endpoint = f"{right.base}/v1/systemone"
+    assert fingerprint["evaluator_endpoint"] == endpoint
+    assert fingerprint["evidence_origin"] == "typesafe_rust_fixture"
+    assert fingerprint["evaluator_adapter"] == "typesafe_rust"
+    # The native report appends its verified endpoint as the final metadata field.
+    extra = f',\n    "evaluator_endpoint": {json.dumps(endpoint)}'.encode()
+    assert native.count(extra) == 1 and extra not in baseline
+    same(
+        "results.json",
+        normalized_results(baseline),
+        normalized_results(native.replace(extra, b"")),
+    )
+    same(
+        "summary.md",
+        normalized_summary(left.artifacts["summary.md"]),
+        normalized_summary(right.artifacts["summary.md"]),
+    )
     events = "h-clean-note/events.jsonl"
     for name in ("observe.txt", "h-clean-note/observe.txt"):
         same(

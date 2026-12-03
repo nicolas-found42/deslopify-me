@@ -13,10 +13,20 @@ mod scorer;
 #[cfg(test)]
 mod tests;
 
+pub use crate::battery::{
+    DEFAULT_JUDGE, NATIVE_SCORER_ORIGIN as TRUSTED_JEV_ORIGIN,
+    NATIVE_SCORER_VERSION as NATIVE_EVALUATOR_VERSION,
+};
 pub(crate) use crate::cli::repr as python_repr;
 pub use chat::{ChatGenerator, Reply, Timing, WriterSpec, writer_spec};
-pub use jev::{DEFAULT_JUDGE, JevClient, JevResponse, choice, noul, score};
+pub use jev::{
+    DIAGNOSTIC_JEV_ORIGIN, FIXTURE_JEV_ORIGIN, JevClient, JevResponse, NATIVE_EVALUATOR_ADAPTER,
+    PRODUCTION_JEV_ENDPOINT, choice, noul, score,
+};
 pub use scorer::{JevScorer, ScoreRequest};
+pub(crate) use scorer::{
+    production_occurrence_questions, production_questions, receipt_score_state_matches,
+};
 
 /// Synchronous setup and calibration commands own no ambient async runtime.
 fn blocking<T>(operation: impl std::future::Future<Output = T>) -> T {
@@ -290,21 +300,21 @@ pub fn provider(id: &str) -> Option<&'static Provider> {
 
 /// Use a local fixture for byte comparisons through the normal CLI entry point.
 #[cfg(feature = "parity-fixtures")]
-fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
-    let value = match std::env::var("DESLOP_TEST_OPENROUTER_BASE") {
+fn fixture_base(name: &str) -> Result<Option<String>, ProviderError> {
+    let value = match std::env::var(name) {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) => return Ok(None),
         Err(_) => {
             return Err(ProviderError::new(
                 "ValueError",
-                "DESLOP_TEST_OPENROUTER_BASE must be UTF-8",
+                format!("{name} must be UTF-8"),
             ));
         }
     };
     let invalid = || {
         ProviderError::new(
             "ValueError",
-            "DESLOP_TEST_OPENROUTER_BASE must be a loopback HTTP or HTTPS URL",
+            format!("{name} must be a loopback HTTP or HTTPS URL"),
         )
     };
     let url = reqwest::Url::parse(&value).map_err(|_| invalid())?;
@@ -327,8 +337,18 @@ fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
 }
 
 #[cfg(not(feature = "parity-fixtures"))]
-fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
+fn fixture_base(name: &str) -> Result<Option<String>, ProviderError> {
+    if std::env::var_os(name).is_some() {
+        return Err(ProviderError::new(
+            "ValueError",
+            format!("{name} requires the parity-fixtures build"),
+        ));
+    }
     Ok(None)
+}
+
+fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
+    fixture_base("DESLOP_TEST_OPENROUTER_BASE")
 }
 
 pub fn provider_status() -> Vec<(&'static Provider, bool)> {
@@ -692,10 +712,10 @@ pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, P
             ),
         )
     })?;
-    let fixture_url = if provider.id == OPENROUTER {
-        fixture_openrouter_base()?
-    } else {
-        None
+    let fixture_url = match provider.id {
+        OPENROUTER => fixture_openrouter_base()?,
+        "groq" => fixture_base("DESLOP_TEST_GROQ_BASE")?,
+        _ => None,
     }
     .map(|base| format!("{base}/v1/models"));
     let models = list_models_at(

@@ -134,11 +134,12 @@ fn stdin_surrogateescape() -> bool {
     }
 }
 
-fn check_against(original: &str, input: &str) -> i32 {
+fn check_against(original: &str, input: &str, profile: &str) -> i32 {
     let checked = (|| {
         Ok::<_, ReadError>(crate::preservation::report(
             &read(original, true)?.value,
             &read(input, true)?.value,
+            profile,
         ))
     })();
     match checked {
@@ -224,7 +225,11 @@ pub fn run(args: &[String]) -> i32 {
     };
     let input = options["input"].as_str();
     if let Some(path) = options["check_against"].as_str() {
-        return check_against(path, input.filter(|s| !s.is_empty()).unwrap_or("-"));
+        return check_against(
+            path,
+            input.filter(|s| !s.is_empty()).unwrap_or("-"),
+            options["profile"].as_str().unwrap_or("general"),
+        );
     }
     let interactive = input.is_none() && io::stdin().is_terminal();
     let tui = interactive || options["tui"] == true;

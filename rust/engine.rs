@@ -4,7 +4,7 @@ mod artifact_parity;
 mod live;
 
 mod report;
-pub(crate) use report::write_report;
+pub(crate) use report::{file_failure, write_report};
 mod search;
 #[cfg(test)]
 mod search_parity;
@@ -20,7 +20,7 @@ use crate::{
 use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeSet, fmt, io, sync::Arc};
+use std::{borrow::Cow, collections::BTreeSet, fmt, io, sync::Arc};
 
 pub use live::LiveEngineApi;
 pub use state::{Candidate, RunState, Snapshot, WriterStats};
@@ -77,6 +77,8 @@ pub struct Config {
     pub lost_clause_checks: usize,
     pub endless: bool,
     pub battery: Vec<Param>,
+    /// CLI and preference counts too large to fit the search's machine counters.
+    pub requested_counts: IndexMap<&'static str, String>,
 }
 
 impl Default for Config {
@@ -122,17 +124,31 @@ impl Default for Config {
             lost_clause_checks: 2,
             endless: false,
             battery: battery::installed().to_vec(),
+            requested_counts: IndexMap::new(),
         }
     }
 }
 
 impl Config {
+    pub(crate) fn count_text(&self, key: &str, count: usize) -> Cow<'_, str> {
+        self.requested_counts.get(key).map_or_else(
+            || count.to_string().into(),
+            |value| Cow::Borrowed(value.as_str()),
+        )
+    }
+
+    pub(crate) fn count_value(&self, key: &str, count: usize) -> Value {
+        self.requested_counts
+            .get(key)
+            .map_or_else(|| json!(count), |value| json!(value))
+    }
+
     pub fn state_metadata(&self) -> Value {
         json!({
             "profile": self.profile, "audience": self.audience, "writers": self.writers,
-            "copies": self.copies, "jev_model": self.jev_model, "k": self.k,
-            "budget": self.budget, "patience": self.patience, "threshold": self.threshold,
-            "polish": self.polish, "max_iters": self.max_iters, "time_limit": self.time_limit,
+            "copies": self.copies, "jev_model": self.jev_model, "k": self.count_value("k", self.k),
+            "budget": self.budget, "patience": self.count_value("patience", self.patience), "threshold": self.threshold,
+            "polish": self.count_value("polish", self.polish), "max_iters": self.max_iters.map(|n| self.count_value("max_iters", n)), "time_limit": self.time_limit,
             "target_grade": self.target_grade, "tolerance": self.tolerance
         })
     }
@@ -377,6 +393,12 @@ pub trait EngineApi: Send + Sync {
     }
     fn evidence_origin(&self) -> &str {
         "injected"
+    }
+    fn evaluator_adapter(&self) -> &str {
+        self.evidence_origin()
+    }
+    fn evaluator_endpoint(&self) -> Option<&str> {
+        None
     }
     fn supports_scoped_audit(&self) -> bool {
         true

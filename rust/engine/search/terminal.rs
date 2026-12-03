@@ -34,6 +34,9 @@ impl<A: EngineApi> Context<'_, A> {
         success: bool,
     ) -> Result<String> {
         self.publish(islands)?;
+        if let Some(metadata) = self.state.lock().evaluation_metadata.as_object_mut() {
+            metadata.shift_remove("native_final_score_receipt");
+        }
         let snapshot = self.state.snapshot();
         let candidate = &snapshot.text;
         let candidate_hash = text_hash(candidate);
@@ -299,6 +302,23 @@ impl<A: EngineApi> Context<'_, A> {
             return Err(EngineError::evaluation(
                 "Assembled text changed while final evidence was being collected",
             ));
+        }
+        let origin = self.api.evidence_origin();
+        if origin == battery::NATIVE_SCORER_ORIGIN
+            || (cfg!(feature = "parity-fixtures") && origin == crate::providers::FIXTURE_JEV_ORIGIN)
+        {
+            self.state.lock().evaluation_metadata["native_final_score_receipt"] = json!({
+                "evidence_origin": origin,
+                "source_hash": text_hash(self.original),
+                "candidate_hash": candidate_hash,
+                "policy_hash": self.policy,
+                "audit_scope": scope,
+                "allow": self.config.allow,
+                "local_scores": local,
+                "final_scores": scored,
+                "final_recheck_readings": readings,
+                "semantic_probabilities": audit.probabilities,
+            });
         }
         let combined = self
             .floors

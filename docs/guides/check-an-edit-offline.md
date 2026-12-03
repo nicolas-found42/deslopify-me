@@ -7,7 +7,7 @@ This guide assumes [protected material](../learn/units.md#protected-material) an
 ## Run the check
 
 ```sh
-uv run deslop.py edited.md --check-against original.md
+deslop edited.md --check-against original.md
 ```
 
 [`--check-against`](../reference/cli.md#--check-against) runs the content gates on `edited.md` against `original.md`. Add [`--profile`](../reference/cli.md#--profile) `academic` for a paper.
@@ -34,5 +34,5 @@ The [exit statuses](../reference/cli.md#--check-against) say whether the checks 
 ## Use it in a script
 
 ```sh
-uv run deslop.py edited.md --check-against original.md > check.json || echo "protected material changed"
+deslop edited.md --check-against original.md > check.json || echo "protected material changed"
 ```

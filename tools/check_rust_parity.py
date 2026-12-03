@@ -346,6 +346,40 @@ def checks(reference_project: Path) -> Iterable[Case]:
     yield Case("deslop-observe", "saved run text", ("report", "prior run"), files=run)
     yield Case(
         "deslop-observe",
+        "saved run with arbitrary-size integer counts",
+        ("report", "prior run", "--json"),
+        files={
+            "prior run/events.jsonl": jsonl(
+                [
+                    {
+                        "kind": "run_start",
+                        "t": 10.0,
+                        "k": 10**350 + 123,
+                        "patience": 10**48 + 456,
+                    },
+                ]
+            )
+        },
+    )
+    yield Case(
+        "deslop-observe",
+        "older run with quoted count fields",
+        ("report", "prior run", "--json"),
+        files={
+            "prior run/events.jsonl": jsonl(
+                [
+                    {
+                        "kind": "run_start",
+                        "t": 10.0,
+                        "k": str(10**350 + 123),
+                        "patience": "\0deslop-count:100000000000000000001",
+                    },
+                ]
+            )
+        },
+    )
+    yield Case(
+        "deslop-observe",
         "event file JSON",
         ("report", "prior run/events.jsonl", "--json"),
         files=run,

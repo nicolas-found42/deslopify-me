@@ -21,7 +21,7 @@ All of them are provisional. None has been validated against independent human l
 You choose the acceptable false-acceptance and false-rejection rates before looking at results. If looking at the frozen test leads to a new rubric or prompt, that test becomes development data, and a new frozen test is needed. [`calibration.py`](../reference/tools.md#calibration.py-DATASET) reports each parameter's error rates with intervals, and the rate at which whole documents pass every parameter at once. Only a report with enough evidence can produce a validated battery with [`make_battery.py`](../reference/tools.md#make_battery.py---calibration).
 
 ::: aside Changing the judge
-A calibration belongs to one judge, rubric and battery. Changing any of them, including with [`--jev-model`](../reference/cli.md#--jev-model), does not carry an old calibration over.
+A calibration belongs to one judge, rubric, battery and scoring client. The Rust command can prepare recorded native runs and historical Python SDK runs. Each dataset uses a single client identity and version. Changing the judge with [`--jev-model`](../reference/cli.md#--jev-model) also changes the scoring configuration.
 :::
 
 [Calibrate the floors](../guides/calibrate-the-floors.md) runs the workflow.

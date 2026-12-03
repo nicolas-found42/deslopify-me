@@ -11,7 +11,7 @@ The run screen and the [report](../reference/run-folder.md#report.md) name the l
 ## Allow it
 
 ```sh
-uv run deslop.py analysis.md --allow robust,landscape
+deslop analysis.md --allow robust,landscape
 ```
 
 [`--allow`](../reference/cli.md#--allow) takes a comma-separated list. In the app, type the words into the **keep words** field.
@@ -21,7 +21,7 @@ The judge still decides each occurrence in context: an allowed word used as fill
 ## Name the audience too
 
 ```sh
-uv run deslop.py analysis.md --allow robust --audience "statistics researchers"
+deslop analysis.md --allow robust --audience "statistics researchers"
 ```
 
 When many field terms are flagged, [`--audience`](../reference/cli.md#--audience) is the better fix: the judge then reads the text as its readers do.

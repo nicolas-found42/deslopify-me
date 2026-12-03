@@ -7,15 +7,15 @@ This guide assumes [run records](../learn/run-records.md) and [the writer team](
 ## Run the held-out texts
 
 ```sh
-uv run python bench.py --set heldout --tag baseline
+deslop-bench --set heldout --tag baseline
 ```
 
-[`bench.py --set`](../reference/tools.md#bench.py---set) chooses the texts. Each text runs with a budget of $0.25 ([`bench.py --budget`](../reference/tools.md#bench.py---budget)). Results go to `bench/<timestamp>-baseline/`.
+[`deslop-bench --set`](../reference/tools.md#bench.py---set) chooses the texts. Each text runs with a budget of $0.25 ([`deslop-bench --budget`](../reference/tools.md#bench.py---budget)). Results go to `bench/<timestamp>-baseline/`.
 
 ## Compare a writer team
 
 ```sh
-uv run python bench.py --set heldout --writers opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4.1-flash --tag oc
+deslop-bench --set heldout --writers opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4.1-flash --tag oc
 ```
 
 Keep the set and the budget the same between runs, and change one thing.
@@ -27,7 +27,7 @@ Keep the set and the budget the same between runs, and change one thing.
 ## Find out why a text failed
 
 ```sh
-uv run python observe.py report bench/20261202-140000-oc
+deslop-observe report bench/20261202-140000-oc
 ```
 
 See [Find out why a run did not pass](why-a-run-did-not-pass.md).

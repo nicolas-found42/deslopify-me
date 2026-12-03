@@ -14,6 +14,9 @@ use sha2::{Digest, Sha256};
 pub mod evaluation;
 
 pub const DEFAULT_JUDGE: &str = "typesafe/jev-1.14-20261014";
+pub const PYTHON_SCORER_ORIGIN: &str = "typesafe_sdk";
+pub const NATIVE_SCORER_ORIGIN: &str = "typesafe_rust";
+pub const NATIVE_SCORER_VERSION: &str = concat!("native-rust/", env!("CARGO_PKG_VERSION"));
 pub const SCHEMA_VERSION: u32 = 3;
 pub const RUBRIC_VERSION: &str = "3.3";
 pub const DEFAULT_FLOOR: f64 = 0.70;
@@ -395,12 +398,17 @@ pub fn load(path: &Path) -> Result<Vec<Param>, String> {
     load_text(&fs::read_to_string(path).map_err(|e| file_error(&e, path))?)
 }
 
-pub fn load_text(input: &str) -> Result<Vec<Param>, String> {
+pub(crate) fn parse_unique_json(input: &str) -> Result<Value, String> {
     let mut decoder = serde_json::Deserializer::from_str(input);
     let document = RejectDuplicateKeys
         .deserialize(&mut decoder)
         .map_err(|e| e.to_string())?;
     decoder.end().map_err(|e| e.to_string())?;
+    Ok(document)
+}
+
+pub fn load_text(input: &str) -> Result<Vec<Param>, String> {
+    let document = parse_unique_json(input)?;
     if document.as_object().is_none_or(|entries| {
         entries.len() != 2 || !entries.contains_key("meta") || !entries.contains_key("parameters")
     }) {
@@ -543,8 +551,26 @@ fn apply_proxy_floors(params: &mut [Param], bytes: &[u8]) -> Result<Option<Strin
     Ok(applied.then_some(origin))
 }
 
+/// Promote a legacy Python SDK report that carries the complete report evidence.
 pub fn promote(params: &[Param], report: &Value) -> Result<Vec<Param>, String> {
-    validate_report_for_promotion(report, params)?;
+    promote_report(params, report, None)
+}
+
+/// Promote a report with access to the dataset and receipts it references.
+pub fn promote_at(
+    params: &[Param],
+    report: &Value,
+    report_path: &Path,
+) -> Result<Vec<Param>, String> {
+    promote_report(params, report, Some(report_path))
+}
+
+fn promote_report(
+    params: &[Param],
+    report: &Value,
+    report_path: Option<&Path>,
+) -> Result<Vec<Param>, String> {
+    validate_promotion(report, params, report_path)?;
     let evidence_id = &report["dataset_digest"];
     let evidence_id = evidence_id.as_str().ok_or("missing dataset digest")?;
     let context = report["scorer"]
@@ -566,7 +592,16 @@ pub fn promote(params: &[Param], report: &Value) -> Result<Vec<Param>, String> {
         .collect())
 }
 
+/// Validate an in-memory legacy Python SDK report.
 pub fn validate_report_for_promotion(report: &Value, params: &[Param]) -> Result<(), String> {
+    validate_promotion(report, params, None)
+}
+
+fn validate_promotion(
+    report: &Value,
+    params: &[Param],
+    report_path: Option<&Path>,
+) -> Result<(), String> {
     let Some(object) = report
         .as_object()
         .filter(|_| report["schema_version"].as_f64() == Some(1.0))
@@ -611,7 +646,108 @@ pub fn validate_report_for_promotion(report: &Value, params: &[Param]) -> Result
     if !within_risk(&frozen["mandatory_conjunction"], &report["policy"]) {
         return Err("complete mandatory-conjunction risk does not satisfy policy".into());
     }
+    let scorer = production_scorer(&report["scorer"])?;
+    if scorer == ProductionScorer::PythonSdk
+        && [
+            "native_receipt_digest",
+            "native_receipt_count",
+            "native_dataset_path",
+        ]
+        .into_iter()
+        .any(|key| report.get(key).is_some())
+    {
+        return Err(
+            "native calibration receipt metadata requires a native production scorer".into(),
+        );
+    }
+    if scorer == ProductionScorer::NativeRust {
+        if [
+            "dataset_digest",
+            "frozen_test_digest",
+            "native_receipt_digest",
+        ]
+        .into_iter()
+        .any(|key| !is_sha256_digest(&report[key]))
+        {
+            return Err(
+                "native calibration report requires valid dataset, frozen-test and receipt digests"
+                    .into(),
+            );
+        }
+        if !report["native_receipt_count"]
+            .as_u64()
+            .is_some_and(|count| count > 0)
+            || !nonempty(&report["native_dataset_path"])
+        {
+            return Err(
+                "native calibration report requires the verified receipt count and saved dataset"
+                    .into(),
+            );
+        }
+        let report_path =
+            report_path.ok_or("native calibration report requires its saved report location")?;
+        crate::calibration::verify_native_promotion(report, params, report_path)?;
+    }
     Ok(())
+}
+
+pub(crate) fn is_sha256_digest(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProductionScorer {
+    PythonSdk,
+    NativeRust,
+}
+
+/// Recognize a production identity independently of the workbook and its scores.
+pub fn production_scorer(context: &Value) -> Result<ProductionScorer, String> {
+    let adapter = context["evaluator_adapter"].as_str();
+    let origin = context["evidence_origin"].as_str();
+    let version = context["sdk_version"].as_str();
+    match (adapter, origin, version) {
+        (Some(PYTHON_SCORER_ORIGIN), Some(PYTHON_SCORER_ORIGIN), Some(version))
+            if version.as_bytes().first().is_some_and(u8::is_ascii_digit) =>
+        {
+            Ok(ProductionScorer::PythonSdk)
+        }
+        (Some(NATIVE_SCORER_ORIGIN), Some(NATIVE_SCORER_ORIGIN), Some(NATIVE_SCORER_VERSION)) => {
+            Ok(ProductionScorer::NativeRust)
+        }
+        _ => Err("production score provenance requires a matched TypeSafe SDK or native Rust evaluator; injected and fixture scores are diagnostic only".into()),
+    }
+}
+
+/// Cross-check the scorer fingerprint against the run's top-level receipt.
+pub fn validate_receipt_scorer(
+    metadata: &Value,
+    context: &Value,
+) -> Result<ProductionScorer, String> {
+    let scorer = production_scorer(context)?;
+    let native = scorer == ProductionScorer::NativeRust;
+    if ["evaluator_adapter", "evidence_origin"]
+        .into_iter()
+        .any(|key| metadata[key] != context[key])
+        || [("sdk_version", "sdk_version"), ("requested_model", "model")]
+            .into_iter()
+            .any(|(key, counterpart)| {
+                (native || metadata.get(key).is_some()) && metadata[key] != context[counterpart]
+            })
+    {
+        return Err("saved evaluator identity differs from its scoring context".into());
+    }
+    if native && metadata["evaluator_endpoint"] != crate::providers::PRODUCTION_JEV_ENDPOINT {
+        return Err(
+            "native evaluator receipt requires the recorded production Jev endpoint".into(),
+        );
+    }
+    if !native && metadata.get("evaluator_endpoint").is_some() {
+        return Err("native receipt endpoint metadata requires a native production scorer".into());
+    }
+    Ok(scorer)
 }
 
 pub fn validate_scoring_context(
@@ -648,12 +784,8 @@ pub fn validate_scoring_context(
     if !positive_decimal_integer(words) {
         return Err("scorer unit_words must be a positive integer string".into());
     }
-    if production
-        && ["evaluator_adapter", "evidence_origin"]
-            .iter()
-            .any(|k| context[*k] != "typesafe_sdk")
-    {
-        return Err("production score provenance requires the TypeSafe SDK; injected scores are diagnostic only".into());
+    if production {
+        production_scorer(context)?;
     }
     Ok(())
 }
@@ -777,7 +909,7 @@ fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
         }
         let text = fs::read_to_string(calibration).map_err(|e| file_error(&e, calibration))?;
         let report: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-        params = promote(&baseline, &report)?;
+        params = promote_at(&baseline, &report, calibration)?;
         notes.insert(
             "calibration_report".into(),
             calibration.to_string_lossy().as_ref().into(),
@@ -832,6 +964,208 @@ pub fn make_main(args: &[String], workspace: &Path) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scoring_context(origin: &str, version: &str) -> Value {
+        json!({
+            "model": DEFAULT_JUDGE,
+            "sdk_version": version,
+            "prompt_version": "3.0",
+            "rubric_hash": rubric_hash(bundled()),
+            "normalizer_version": "2.0",
+            "segmenter_version": "2.0",
+            "profile": "general",
+            "audience": "source",
+            "allow_hash": canonical_digest(&json!([])),
+            "unit_words": "220",
+            "semantic_audit_version": "2.0",
+            "semantic_floor": SEMANTIC_FLOOR.to_string(),
+            "evaluator_adapter": origin,
+            "evidence_origin": origin,
+        })
+    }
+
+    fn seal_report(report: &mut Value) {
+        report
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("report_digest");
+        report["report_digest"] = canonical_digest(report).into();
+    }
+
+    fn synthetic_promotion_report(origin: &str, version: &str) -> Value {
+        let params = bundled();
+        let metrics = json!({
+            "family_false_accept": {"upper_bound": 0.02},
+            "family_false_reject": {"upper_bound": 0.06}
+        });
+        let mut report = json!({
+            "schema_version": 1,
+            "status": "validated",
+            "label_source": "human",
+            "base_manifest_hash": manifest_hash(params),
+            "rubric_hash": rubric_hash(params),
+            "scorer": scoring_context(origin, version),
+            "dataset_digest": text_hash("synthetic promotion dataset"),
+            "frozen_test_digest": text_hash("synthetic frozen test"),
+            "thresholds": params.iter().map(|p| (p.id.clone(), json!(0.83))).collect::<Map<_, _>>(),
+            "policy": {"max_false_accept": 0.05, "max_false_reject": 0.10, "confidence": 0.95},
+            "evaluations": {"frozen_test": {
+                "per_parameter": params.iter().map(|p| (p.id.clone(), metrics.clone())).collect::<Map<_, _>>(),
+                "mandatory_conjunction": metrics,
+            }},
+        });
+        if origin == NATIVE_SCORER_ORIGIN {
+            report["native_receipt_digest"] = text_hash("synthetic receipt index").into();
+            report["native_receipt_count"] = json!(33);
+            report["native_dataset_path"] = "dataset.jsonl".into();
+        }
+        seal_report(&mut report);
+        report
+    }
+
+    #[test]
+    fn production_contexts_accept_legacy_and_native_and_reject_mixed_or_fixture_identities() {
+        let legacy = scoring_context(PYTHON_SCORER_ORIGIN, "0.7.2");
+        let native = scoring_context(NATIVE_SCORER_ORIGIN, NATIVE_SCORER_VERSION);
+        assert_eq!(production_scorer(&legacy), Ok(ProductionScorer::PythonSdk));
+        assert_eq!(production_scorer(&native), Ok(ProductionScorer::NativeRust));
+        for (field, value) in [
+            ("sdk_version", "native-rust/99.0.0"),
+            ("sdk_version", "0.7.2"),
+            ("evaluator_adapter", PYTHON_SCORER_ORIGIN),
+            ("evidence_origin", PYTHON_SCORER_ORIGIN),
+            ("evidence_origin", "typesafe_rust_fixture"),
+            ("evidence_origin", "injected"),
+        ] {
+            let mut changed = native.clone();
+            changed[field] = value.into();
+            assert!(validate_scoring_context(&changed, bundled(), true).is_err());
+            assert!(validate_scoring_context(&changed, bundled(), false).is_ok());
+        }
+        for version in [
+            NATIVE_SCORER_VERSION,
+            "offline-injected-scorer",
+            "test-fixture",
+        ] {
+            let invalid_legacy = scoring_context(PYTHON_SCORER_ORIGIN, version);
+            assert!(production_scorer(&invalid_legacy).is_err());
+        }
+    }
+
+    #[test]
+    fn native_receipt_context_binds_version_model_and_production_endpoint() {
+        let native = scoring_context(NATIVE_SCORER_ORIGIN, NATIVE_SCORER_VERSION);
+        let receipt = json!({
+            "evaluator_adapter": NATIVE_SCORER_ORIGIN,
+            "evidence_origin": NATIVE_SCORER_ORIGIN,
+            "sdk_version": NATIVE_SCORER_VERSION,
+            "requested_model": DEFAULT_JUDGE,
+            "evaluator_endpoint": crate::providers::PRODUCTION_JEV_ENDPOINT,
+        });
+        assert_eq!(
+            validate_receipt_scorer(&receipt, &native),
+            Ok(ProductionScorer::NativeRust),
+        );
+        for (field, value) in [
+            ("sdk_version", json!("native-rust/99.0.0")),
+            ("requested_model", json!("typesafe/jev-latest")),
+            ("evidence_origin", json!("typesafe_rust_fixture")),
+            (
+                "evaluator_endpoint",
+                json!("http://127.0.0.1:9000/v1/systemone"),
+            ),
+            ("evaluator_endpoint", Value::Null),
+        ] {
+            let mut changed = receipt.clone();
+            changed[field] = value;
+            assert!(validate_receipt_scorer(&changed, &native).is_err());
+        }
+        let legacy = scoring_context(PYTHON_SCORER_ORIGIN, "0.7.2");
+        let legacy_receipt = json!({
+            "evaluator_adapter": PYTHON_SCORER_ORIGIN,
+            "evidence_origin": PYTHON_SCORER_ORIGIN,
+        });
+        assert_eq!(
+            validate_receipt_scorer(&legacy_receipt, &legacy),
+            Ok(ProductionScorer::PythonSdk),
+        );
+        let mut mixed_receipt = legacy_receipt;
+        mixed_receipt["evaluator_endpoint"] = crate::providers::PRODUCTION_JEV_ENDPOINT.into();
+        assert!(validate_receipt_scorer(&mixed_receipt, &legacy).is_err());
+    }
+
+    #[test]
+    fn promotion_preserves_legacy_context_and_requires_bound_native_evidence() {
+        let params = bundled();
+        let legacy = synthetic_promotion_report(PYTHON_SCORER_ORIGIN, "0.7.2");
+        let promoted = promote(params, &legacy).unwrap();
+        for parameter in promoted {
+            assert_eq!(parameter.floor(), 0.83);
+            assert_eq!(parameter.calibration_status, "validated");
+            assert_eq!(json!(parameter.calibration_context), legacy["scorer"]);
+        }
+
+        let native = synthetic_promotion_report(NATIVE_SCORER_ORIGIN, NATIVE_SCORER_VERSION);
+        let mut mixed_report = native.clone();
+        mixed_report["scorer"] = scoring_context(PYTHON_SCORER_ORIGIN, "0.7.2");
+        seal_report(&mut mixed_report);
+        assert!(
+            promote(params, &mixed_report)
+                .unwrap_err()
+                .contains("requires a native production scorer")
+        );
+        assert_eq!(
+            promote(params, &native).unwrap_err(),
+            "native calibration report requires its saved report location",
+        );
+        for field in [
+            "dataset_digest",
+            "frozen_test_digest",
+            "native_receipt_digest",
+        ] {
+            let mut changed = native.clone();
+            changed[field] = "invalid".into();
+            assert_eq!(
+                promote(params, &changed).unwrap_err(),
+                "calibration report digest mismatch",
+            );
+            seal_report(&mut changed);
+            assert!(
+                promote(params, &changed)
+                    .unwrap_err()
+                    .contains("valid dataset")
+            );
+        }
+        let mut exceeded_risk = native.clone();
+        exceeded_risk["evaluations"]["frozen_test"]["mandatory_conjunction"]["family_false_accept"]
+            ["upper_bound"] = json!(0.11);
+        seal_report(&mut exceeded_risk);
+        assert!(
+            promote(params, &exceeded_risk)
+                .unwrap_err()
+                .contains("complete mandatory-conjunction risk")
+        );
+    }
+
+    #[test]
+    fn native_promotion_reopens_the_report_relative_dataset_after_digest_validation() {
+        let directory =
+            std::env::temp_dir().join(format!("deslop-native-report-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(directory.join("reports")).unwrap();
+        let dataset = directory.join("dataset.jsonl");
+        let invalid = "{\"type\":\"not_metadata\"}\n";
+        fs::write(&dataset, invalid).unwrap();
+        let mut report = synthetic_promotion_report(NATIVE_SCORER_ORIGIN, NATIVE_SCORER_VERSION);
+        report["native_dataset_path"] = "../dataset.jsonl".into();
+        report["dataset_digest"] = text_hash(invalid).into();
+        seal_report(&mut report);
+        let path = directory.join("reports/promotion.json");
+        fs::write(&path, report.to_string()).unwrap();
+
+        let result = promote_at(bundled(), &report, &path);
+        fs::remove_dir_all(directory).unwrap();
+        assert_eq!(result.unwrap_err(), "first JSONL record must be metadata");
+    }
 
     #[test]
     fn installed_policy_is_validated_and_kept_separate_from_the_builder() {

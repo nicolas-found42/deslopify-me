@@ -18,7 +18,7 @@ export OLLAMA_CLOUD_API_KEY=...
 ## List the writers
 
 ```sh
-uv run deslop.py draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash,deepseek/deepseek-v4-flash
+deslop draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash,deepseek/deepseek-v4-flash
 ```
 
 [`--writers`](../reference/cli.md#--writers) takes `provider:model` specs, as [the writer team](../learn/writer-team.md#writers-and-providers) describes. In the app, press [`a`](../reference/keys.md#team-add) to pick models from each provider's live list.
@@ -26,7 +26,7 @@ uv run deslop.py draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1
 ## Give more tries to one writer
 
 ```sh
-uv run deslop.py draft.md --writers groq:openai/gpt-oss-20b,groq:openai/gpt-oss-20b,deepseek/deepseek-v4-flash
+deslop draft.md --writers groq:openai/gpt-oss-20b,groq:openai/gpt-oss-20b,deepseek/deepseek-v4-flash
 ```
 
 Here the Groq model is listed twice, so it writes two of every three tries.
@@ -34,7 +34,7 @@ Here the Groq model is listed twice, so it writes two of every three tries.
 ## Price a model with no known price
 
 ```sh
-uv run deslop.py draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
+deslop draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
 ```
 
 [`--price`](../reference/cli.md#--price) gives its dollars per million input and output tokens, or `=free` or `=skip`; see [prices](../learn/writer-team.md#prices). In the app, select the model and press [`p`](../reference/keys.md#team-price).
@@ -46,5 +46,5 @@ In the app, press [`ctrl+t`](../reference/keys.md#setup-ctrl+t). Each writer get
 ## The complete command
 
 ```sh
-uv run deslop.py draft.md --writers groq:openai/gpt-oss-20b,groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash --budget 0.25 -o edited.md
+deslop draft.md --writers groq:openai/gpt-oss-20b,groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash --budget 0.25 -o edited.md
 ```

@@ -9,7 +9,10 @@ use serde_json::{Map, Value, json};
 
 use crate::battery::Param;
 use crate::preservation::Audit;
-use crate::providers::{ChatGenerator, JevScorer, ProviderError, ScoreRequest as ProviderRequest};
+use crate::providers::{
+    ChatGenerator, JevScorer, NATIVE_EVALUATOR_ADAPTER, NATIVE_EVALUATOR_VERSION, ProviderError,
+    ScoreRequest as ProviderRequest,
+};
 
 use super::{
     EngineApi, EngineError, Reply, ScoreRequest, ScoreResponse, Scores, StreamSink, Timing,
@@ -127,11 +130,19 @@ impl EngineApi for LiveEngineApi {
     }
 
     fn sdk_version(&self) -> &str {
-        concat!("native-rust/", env!("CARGO_PKG_VERSION"))
+        NATIVE_EVALUATOR_VERSION
     }
 
     fn evidence_origin(&self) -> &str {
-        "typesafe_rust"
+        self.scorer.evidence_origin()
+    }
+
+    fn evaluator_adapter(&self) -> &str {
+        NATIVE_EVALUATOR_ADAPTER
+    }
+
+    fn evaluator_endpoint(&self) -> Option<&str> {
+        Some(self.scorer.evaluator_endpoint())
     }
 
     fn supports_chains(&self) -> bool {
