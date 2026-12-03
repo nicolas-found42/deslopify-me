@@ -1,6 +1,6 @@
 # Environment variables
 
-deslopify-me reads keys from the environment only. It never prints a key and never writes one to a file. Export keys in `~/.zshenv` and run under zsh, so every session has them. [The writer team](../learn/writer-team.md#writers-and-providers) explains providers.
+Launch deslopify-me from zsh to use direct API keys already exported by `~/.zshenv`. CLI writers use their own sign-in or credential configuration. [The writer team](../learn/writer-team.md#writers-and-providers) explains providers.
 
 ## Keys
 
@@ -34,7 +34,31 @@ Read for [`meta`](providers.md#meta) when `META_MUSE_API_KEY` is not set. See [t
 
 ### `OPENCODE_API_KEY`
 
-The key for [`opencode-go`](providers.md#opencode-go) writers. See [the writer team](../learn/writer-team.md).
+The key for [`opencode-go`](providers.md#opencode-go) and `opencode-console` writers. See [the writer team](../learn/writer-team.md).
+
+### `DEEPSEEK_API_KEY`
+
+The key for `deepseek` writers. See [the writer team](../learn/writer-team.md#writers-and-providers).
+
+### `OPENAI_API_KEY`
+
+The key for `openai` writers. See [the writer team](../learn/writer-team.md#writers-and-providers).
+
+### `ANTHROPIC_API_KEY`
+
+The key for `anthropic` writers. See [the writer team](../learn/writer-team.md#writers-and-providers).
+
+### `MISTRAL_API_KEY`
+
+The key for `mistral` writers. See [the writer team](../learn/writer-team.md#writers-and-providers).
+
+### `DESLOP_CUSTOM_BASE_URL`
+
+The base URL for `custom` writers, such as `http://127.0.0.1:8000/v1`. See [the writer team](../learn/writer-team.md#writers-and-providers).
+
+### `DESLOP_CUSTOM_API_KEY`
+
+An optional bearer key for the server at `DESLOP_CUSTOM_BASE_URL`. See [the writer team](../learn/writer-team.md#writers-and-providers).
 
 ## The app
 

@@ -20,6 +20,7 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     let runner = read("rust/runner.rs")?;
     let dashboard = read("rust/ui/dashboard.rs")?;
     let entry = read("rust/deslop.rs")?;
+    let providers = read("rust/providers.rs")?;
     let mut environment = deslopify_me::providers::PROVIDERS
         .iter()
         .flat_map(|provider| provider.env.iter().map(|env| env.to_string()))
@@ -30,6 +31,7 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
         source_function(&entry, "pub fn run("),
         source_function(&runner, "fn preferences_path("),
         source_function(&app, "fn reduced_motion("),
+        source_function(&providers, "fn base("),
     ] {
         environment.extend(
             ENV_READ

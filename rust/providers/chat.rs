@@ -98,6 +98,7 @@ enum OptionalField {
     ExtraBody,
     ResponseFormat,
     StreamOptions,
+    Temperature,
 }
 
 impl OptionalField {
@@ -106,6 +107,7 @@ impl OptionalField {
             Self::ExtraBody => "extra_body",
             Self::ResponseFormat => "response_format",
             Self::StreamOptions => "stream_options",
+            Self::Temperature => "temperature",
         }
     }
 }
@@ -147,7 +149,7 @@ impl ChatGenerator {
             key,
             system_override,
             profile,
-            fixture_url.as_deref().unwrap_or(prov.base_url),
+            fixture_url.as_deref().unwrap_or(&prov.base()?),
         )
     }
 
@@ -173,17 +175,42 @@ impl ChatGenerator {
             );
             system.push_str(crate::preservation::ACADEMIC_INSTRUCTIONS);
         }
+        if provider(&member.provider).is_some_and(|p| p.cli.is_some())
+            && (member.model.starts_with('-') || member.model.as_bytes().contains(&0))
+        {
+            return Err(ProviderError::new(
+                "ValueError",
+                "Invalid CLI writer model ID.",
+            ));
+        }
         let session = provider(&member.provider)
             .and_then(|p| p.session_header)
             .map(|name| (name, format!("deslopify-me-{}", uuid::Uuid::new_v4())));
+        let redirect = if member.provider == "anthropic" {
+            // reqwest strips Bearer authorization on cross-origin redirects, but an x-api-key
+            // header is provider-specific.
+            reqwest::redirect::Policy::none()
+        } else {
+            reqwest::redirect::Policy::limited(20)
+        };
+        let mut client = http::client_builder(Duration::from_secs(35), 100)?.redirect(redirect);
+        if provider(&member.provider).is_some_and(|p| p.billing == "local") {
+            client = client.no_proxy();
+        }
+        let client = client.build().map_err(|error| {
+            ProviderError::transport(error, "APIConnectionError", "APITimeoutError")
+        })?;
         Ok(Self {
-            client: http::client_builder(Duration::from_secs(35), 100)?
-                .redirect(reqwest::redirect::Policy::limited(20))
-                .build()
-                .map_err(|error| {
-                    ProviderError::transport(error, "APIConnectionError", "APITimeoutError")
-                })?,
-            endpoint: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+            client,
+            endpoint: format!(
+                "{}/{}",
+                base_url.trim_end_matches('/'),
+                if member.provider == "anthropic" {
+                    "messages"
+                } else {
+                    "chat/completions"
+                }
+            ),
             key: key.to_owned(),
             model: member.model.clone(),
             system,
@@ -200,6 +227,13 @@ impl ChatGenerator {
     }
 
     fn request(&self, prompt: &str, temperature: f64) -> (Value, Vec<OptionalField>) {
+        if self.member.provider == "anthropic" {
+            return (
+                json!({"model":self.model, "system":self.system, "max_tokens":self.spec.max_tokens,
+                "messages":[{"role":"user","content":prompt}]}),
+                vec![],
+            );
+        }
         let dropped = self.dropped.lock().unwrap();
         let mut fields = Map::new();
         fields.insert("model".into(), json!(self.model));
@@ -211,8 +245,13 @@ impl ChatGenerator {
                 {"role": "user", "content": prompt},
             ]),
         );
+        let max_field = if self.member.provider == "openai" {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
         fields.insert(
-            "max_tokens".into(),
+            max_field.into(),
             json!(reasoning::output_budget(&self.member, self.spec.max_tokens)),
         );
 
@@ -229,8 +268,13 @@ impl ChatGenerator {
             present.push(OptionalField::StreamOptions);
             fields.insert("stream_options".into(), json!({"include_usage": true}));
         }
-        if reasoning::allows_temperature(&self.member) {
+        if reasoning::allows_temperature(&self.member)
+            && !dropped.contains(&OptionalField::Temperature)
+        {
             fields.insert("temperature".into(), json!(temperature));
+            if self.member.provider == "openai" {
+                present.push(OptionalField::Temperature);
+            }
         }
         if !dropped.contains(&OptionalField::ExtraBody)
             && let Some(extra) = self.spec.extra_body.as_ref().and_then(Value::as_object)
@@ -302,6 +346,13 @@ impl ChatGenerator {
                 "Out of range float values are not JSON compliant",
             ));
         }
+        if let Some(provider) = provider(&self.member.provider).filter(|p| p.cli.is_some()) {
+            let started = Instant::now();
+            let result =
+                super::subprocess::rewrite(provider, &self.model, &self.system, prompt, &mut sink)
+                    .await?;
+            return result.reply(&self.member, started.elapsed());
+        }
         loop {
             let (body, present) = self.request(prompt, temperature);
             let started = Instant::now();
@@ -329,13 +380,19 @@ impl ChatGenerator {
         let mut request = self
             .client
             .post(&self.endpoint)
-            .bearer_auth(&self.key)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .header("User-Agent", user_agent)
             .header("X-Stainless-Retry-Count", "0")
             .header("X-Stainless-Read-Timeout", "35")
             .body(crate::json::compact(body, false));
+        if self.member.provider == "anthropic" {
+            request = request
+                .header("x-api-key", &self.key)
+                .header("anthropic-version", "2023-06-01");
+        } else if !self.key.is_empty() {
+            request = request.bearer_auth(&self.key);
+        }
         if let Some((name, value)) = &self.session {
             request = request.header(*name, value);
         }
@@ -388,6 +445,29 @@ impl ChatGenerator {
             error.http_message = Some(redact(&full_message, &self.key));
             return Err(error);
         }
+        if self.member.provider == "anthropic" {
+            let mut bytes = Vec::new();
+            body.read_to_end(&mut bytes).await.map_err(body_error)?;
+            let payload: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                ProviderError::new("JSONDecodeError", "Invalid Anthropic response.")
+            })?;
+            let text: String = payload["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            sink(&text);
+            return Ok(StreamResult {
+                text,
+                first: Some(started.elapsed().as_secs_f64()),
+                usage: Some(
+                    json!({"prompt_tokens":payload["usage"]["input_tokens"], "completion_tokens":payload["usage"]["output_tokens"]}),
+                ),
+                finish_reason: payload["stop_reason"].as_str().map(str::to_owned),
+            });
+        }
         let mut decoder = SseDecoder::default();
         let mut result = StreamResult::default();
         let mut receive = |data: &str| result.ingest(data, started, sink, &self.key);
@@ -425,10 +505,10 @@ pub(super) fn redact(message: &str, key: &str) -> String {
 }
 
 #[derive(Default)]
-struct StreamResult {
-    text: String,
-    first: Option<f64>,
-    usage: Option<Value>,
+pub(super) struct StreamResult {
+    pub(super) text: String,
+    pub(super) first: Option<f64>,
+    pub(super) usage: Option<Value>,
     finish_reason: Option<String>,
 }
 
@@ -510,7 +590,7 @@ impl StreamResult {
             });
         }
         let cost = match member.billing() {
-            "flat" | "unmetered" => 0.0,
+            "flat" | "unmetered" | "external" | "local" => 0.0,
             "reported" => numeric(&usage["cost"])
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .ok_or_else(|| {

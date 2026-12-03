@@ -38,6 +38,8 @@ chrono = "0.4"
 async-compression = { version = "0.4", features = ["tokio", "gzip", "zlib", "deflate", "zstd"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "process", "net", "sync", "time"] }
+tempfile = "3"
+toml = "0.9"
 tokio-util = { version = "0.7", features = ["io"] }
 uuid = { version = "1", features = ["v4"] }
 indexmap = { version = "2", features = ["serde"] }

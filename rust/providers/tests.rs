@@ -17,6 +17,7 @@ fn ollama_model_detail_lookup_posts_the_requested_model() {
         json_response(json!({"thinking":{"values":[false,true],"default":true}}))
     });
     let result = catalog_json(
+        provider("ollama").unwrap(),
         &format!("{url}/api/show"),
         "synthetic",
         Some(&json!({"model":"some/model:tag"})),
@@ -1366,4 +1367,73 @@ fn endpoint_resolution_cannot_promote_injected_provenance() {
             "child did not run the requested check"
         );
     }
+}
+
+#[test]
+fn anthropic_uses_native_messages_and_model_catalog_authentication() {
+    let (url, worker) = fixture(2, |index, _| {
+        if index == 0 {
+            json_response(json!({"data": [{"id": "claude-test", "display_name": "Claude Test"}]}))
+        } else {
+            json_response(json!({
+                "content": [
+                    {"type": "thinking", "thinking": "hidden"},
+                    {"type": "text", "text": "{\"text\":\"A clear sentence.\",\"change\":\"Clarified.\"}"}
+                ],
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+                "stop_reason": "end_turn"
+            }))
+        }
+    });
+    let member = Member::from_spec("anthropic:claude-test").with_price(Some(2.0), Some(4.0), false);
+    let models = list_models_at(
+        provider("anthropic").unwrap(),
+        &format!("{url}/models"),
+        "synthetic",
+    )
+    .unwrap();
+    assert_eq!(models[0].spec(), member.spec());
+    let writer = ChatGenerator::for_member_at(
+        &member,
+        "synthetic",
+        Some("Edit the draft."),
+        "general",
+        &url,
+    )
+    .unwrap();
+    let reply = writer.rewrite("Draft", 0.2, |_| {}).unwrap();
+    assert_eq!(reply.text, "A clear sentence.");
+    assert_eq!(reply.cost, 0.0004);
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[0].line, "GET /models HTTP/1.1");
+    assert_eq!(requests[1].line, "POST /messages HTTP/1.1");
+    for request in &requests {
+        assert_eq!(request.headers["x-api-key"], "synthetic");
+        assert_eq!(request.headers["anthropic-version"], "2023-06-01");
+        assert!(!request.headers.contains_key("authorization"));
+    }
+    let body: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(body["messages"], json!([{"role":"user","content":"Draft"}]));
+    assert!(
+        body["system"]
+            .as_str()
+            .unwrap()
+            .starts_with("Edit the draft.")
+    );
+}
+
+#[test]
+fn local_writer_uses_openai_compatible_transport_without_credentials() {
+    let (url, worker) = fixture(1, |_, _| writer_reply());
+    let member = Member::from_spec("ollama-local:gemma4:26b");
+    assert_eq!(member.billing(), "local");
+    let writer = ChatGenerator::for_member_at(&member, "", None, "general", &url).unwrap();
+    assert_eq!(writer.rewrite("Draft", 0.2, |_| {}).unwrap().cost, 0.0);
+    let requests = worker.join().unwrap();
+    assert!(!requests[0].headers.contains_key("authorization"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[0].body).unwrap()["model"],
+        "gemma4:26b"
+    );
+    assert_eq!(canonical("ollama-cloud:gemma4:26b"), "ollama:gemma4:26b");
 }

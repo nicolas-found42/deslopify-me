@@ -11,6 +11,7 @@ mod jev;
 mod ollama_reasoning;
 mod reasoning;
 mod scorer;
+mod subprocess;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -101,7 +102,10 @@ pub(crate) fn classify_error(kind: &str, status: Option<u16>, message: &str) -> 
         "model_not_found",
         "does not exist",
     ];
-    if matches!(status, Some(401..=404)) || FATAL_WORDS.iter().any(|word| message.contains(word)) {
+    if kind == "AuthenticationError"
+        || matches!(status, Some(401..=404))
+        || FATAL_WORDS.iter().any(|word| message.contains(word))
+    {
         "fatal"
     } else if matches!(
         kind,
@@ -207,6 +211,8 @@ pub struct Provider {
     pub concurrency: Option<usize>,
     pub note: &'static str,
     pub session_header: Option<&'static str>,
+    cli: Option<subprocess::Cli>,
+    default_model: Option<&'static str>,
 }
 
 pub(crate) fn openrouter_key() -> Result<String, String> {
@@ -225,6 +231,106 @@ impl Provider {
     pub fn env_hint(&self) -> &'static str {
         self.env[0]
     }
+
+    pub fn setup_problem(&self) -> Option<String> {
+        if let Some(cli) = self.cli {
+            return cli.executable().is_none().then(|| cli.install_hint());
+        }
+        if self.id == "custom" {
+            return self.base().err().map(|error| error.message);
+        }
+        (!self.env.is_empty() && self.key().is_none()).then(|| {
+            format!(
+                "{} is not set. Set it and reopen the app from that terminal.",
+                self.env_hint()
+            )
+        })
+    }
+
+    pub fn ready(&self) -> bool {
+        self.setup_problem().is_none()
+    }
+
+    pub fn connection_label(&self) -> &'static str {
+        match (self.cli.is_some(), self.id, self.ready()) {
+            (true, _, true) => "CLI installed",
+            (true, _, false) => "CLI missing",
+            (_, "custom", true) => "URL set",
+            (_, "custom", false) => "URL needed",
+            (_, _, _) if self.env.is_empty() => "Local server",
+            (_, _, true) => "API key found",
+            _ => "API key missing",
+        }
+    }
+
+    pub fn show_connection_help(&self) -> bool {
+        self.cli.is_some() || !self.ready()
+    }
+
+    pub fn connection_help(&self) -> String {
+        if let Some(problem) = self.setup_problem() {
+            return problem;
+        }
+        self.cli.map_or_else(
+            || self.connection_label().into(),
+            |cli| format!("CLI installed. If asked to sign in, {}", cli.signin),
+        )
+    }
+
+    fn base(&self) -> Result<String, ProviderError> {
+        if self.id != "custom" {
+            return Ok(self.base_url.into());
+        }
+        let invalid = || {
+            ProviderError::new(
+                "ProviderError",
+                "Set DESLOP_CUSTOM_BASE_URL to your OpenAI-compatible API base URL (for example http://127.0.0.1:8000/v1) and reopen the app.",
+            )
+        };
+        let value = std::env::var("DESLOP_CUSTOM_BASE_URL").map_err(|_| invalid())?;
+        let url = reqwest::Url::parse(value.trim()).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(url.as_str().trim_end_matches('/').into())
+    }
+
+    const fn api(
+        id: &'static str,
+        label: &'static str,
+        env: &'static [&'static str],
+        base_url: &'static str,
+        billing: &'static str,
+        default_model: Option<&'static str>,
+    ) -> Self {
+        Self {
+            id,
+            label,
+            env,
+            base_url,
+            billing,
+            default_model,
+            models_url: "",
+            concurrency: None,
+            note: "",
+            session_header: None,
+            cli: None,
+        }
+    }
+
+    const fn command(id: &'static str, label: &'static str, cli: subprocess::Cli) -> Self {
+        Self {
+            cli: Some(cli),
+            concurrency: Some(1),
+            ..Self::api(id, label, &[], "", "external", Some("default"))
+        }
+    }
 }
 
 pub static PROVIDERS: &[Provider] = &[
@@ -238,6 +344,8 @@ pub static PROVIDERS: &[Provider] = &[
         concurrency: None,
         note: "also hosts the Jev judge",
         session_header: None,
+        cli: None,
+        default_model: None,
     },
     Provider {
         id: "groq",
@@ -249,6 +357,8 @@ pub static PROVIDERS: &[Provider] = &[
         concurrency: Some(4),
         note: "",
         session_header: None,
+        cli: None,
+        default_model: None,
     },
     Provider {
         id: "zai",
@@ -260,6 +370,8 @@ pub static PROVIDERS: &[Provider] = &[
         concurrency: Some(3),
         note: "pay-as-you-go API; needs a balance",
         session_header: None,
+        cli: None,
+        default_model: None,
     },
     Provider {
         id: "zai-coding",
@@ -271,6 +383,8 @@ pub static PROVIDERS: &[Provider] = &[
         concurrency: Some(2),
         note: "subscription; Z.ai licenses it for coding tools, so check its terms before using it for other work",
         session_header: None,
+        cli: None,
+        default_model: None,
     },
     Provider {
         id: "ollama",
@@ -282,6 +396,8 @@ pub static PROVIDERS: &[Provider] = &[
         concurrency: Some(2),
         note: "",
         session_header: None,
+        cli: None,
+        default_model: None,
     },
     Provider {
         id: "meta",
@@ -293,6 +409,8 @@ pub static PROVIDERS: &[Provider] = &[
         concurrency: Some(4),
         note: "",
         session_header: None,
+        cli: None,
+        default_model: None,
     },
     Provider {
         id: "opencode-go",
@@ -303,8 +421,95 @@ pub static PROVIDERS: &[Provider] = &[
         billing: "flat",
         concurrency: Some(4),
         session_header: Some("x-opencode-session"),
+        cli: None,
+        default_model: None,
         note: "subscription with 5-hour, weekly and monthly usage limits; each writer sends its own stable session ID",
     },
+    Provider::api(
+        "deepseek",
+        "DeepSeek",
+        &["DEEPSEEK_API_KEY"],
+        "https://api.deepseek.com/v1",
+        "metered",
+        Some("deepseek-chat"),
+    ),
+    Provider::api(
+        "openai",
+        "OpenAI",
+        &["OPENAI_API_KEY"],
+        "https://api.openai.com/v1",
+        "metered",
+        Some("gpt-5"),
+    ),
+    Provider::api(
+        "anthropic",
+        "Anthropic",
+        &["ANTHROPIC_API_KEY"],
+        "https://api.anthropic.com/v1",
+        "metered",
+        None,
+    ),
+    Provider::api(
+        "mistral",
+        "Mistral",
+        &["MISTRAL_API_KEY"],
+        "https://api.mistral.ai/v1",
+        "metered",
+        Some("ministral-8b-latest"),
+    ),
+    Provider {
+        session_header: Some("x-opencode-session"),
+        ..Provider::api(
+            "opencode-console",
+            "OpenCode Console",
+            &["OPENCODE_API_KEY"],
+            "https://opencode.ai/inference/openai/v1",
+            "metered",
+            Some("deepseek-v4.1-flash"),
+        )
+    },
+    Provider::api(
+        "ollama-local",
+        "Ollama (local)",
+        &[],
+        "http://127.0.0.1:11434/v1",
+        "local",
+        None,
+    ),
+    Provider::api(
+        "lmstudio",
+        "LM Studio (local)",
+        &[],
+        "http://127.0.0.1:1234/v1",
+        "local",
+        None,
+    ),
+    Provider::api(
+        "llamacpp",
+        "llama.cpp (local)",
+        &[],
+        "http://127.0.0.1:8080/v1",
+        "local",
+        None,
+    ),
+    Provider::api(
+        "custom",
+        "Custom API",
+        &["DESLOP_CUSTOM_API_KEY"],
+        "",
+        "metered",
+        None,
+    ),
+    Provider::command("claude", "Claude (subscription)", subprocess::CLAUDE),
+    Provider::command("codex", "ChatGPT (subscription)", subprocess::CODEX),
+    Provider::command("cursor", "Cursor Agent", subprocess::CURSOR),
+    Provider::command("kimi", "Kimi Code", subprocess::KIMI),
+    Provider::command("antigravity", "Antigravity CLI", subprocess::ANTIGRAVITY),
+    Provider::command("opencode", "OpenCode CLI", subprocess::OPENCODE),
+    Provider::command("zcode", "ZCode CLI", subprocess::ZCODE),
+    Provider::command("omp", "Oh My Pi", subprocess::OMP),
+    Provider::command("muse", "Muse Code", subprocess::MUSE),
+    Provider::command("vibe", "Mistral Vibe", subprocess::VIBE),
 ];
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
@@ -368,7 +573,7 @@ fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
 }
 
 pub fn provider_status() -> Vec<(&'static Provider, bool)> {
-    PROVIDERS.iter().map(|p| (p, p.key().is_some())).collect()
+    PROVIDERS.iter().map(|p| (p, p.ready())).collect()
 }
 
 pub fn static_price(provider: &str, model: &str) -> Option<(f64, f64)> {
@@ -391,6 +596,8 @@ pub fn static_price(provider: &str, model: &str) -> Option<(f64, f64)> {
 pub fn parse_spec(spec: &str) -> (&str, &str) {
     let spec = spec.trim();
     match spec.split_once(':') {
+        Some(("chatgpt", rest)) if !rest.is_empty() => ("codex", rest),
+        Some(("ollama-cloud", rest)) if !rest.is_empty() => ("ollama", rest),
         Some((head, rest)) if provider(head).is_some() && !rest.is_empty() => (head, rest),
         _ => (OPENROUTER, spec),
     }
@@ -527,6 +734,8 @@ impl Member {
         match provider(&self.provider).map(|p| p.billing) {
             Some("reported") => "reported",
             Some("flat") => "flat",
+            Some("external") => "external",
+            Some("local") => "local",
             _ if self.price_in.is_some() && self.price_out.is_some() => "tokens",
             _ if self.unmetered => "unmetered",
             _ => "unpriced",
@@ -657,7 +866,7 @@ impl ModelInfo {
         format!("{}:{}", self.provider, self.id)
     }
 
-    fn new(provider: &str, id: String) -> Self {
+    pub(crate) fn new(provider: &str, id: String) -> Self {
         Self {
             provider: provider.to_owned(),
             id,
@@ -726,6 +935,17 @@ pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
                     info.price_in = per_million(&model["pricing"]["prompt"]);
                     info.price_out = per_million(&model["pricing"]["completion"]);
                 }
+                "anthropic" => {
+                    info.name = model["display_name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                }
+                "ollama-local"
+                    if info.id.starts_with("all-minilm") || info.id.contains("embed") =>
+                {
+                    return None;
+                }
                 "meta" => {
                     let name = info.id.strip_prefix("muse-")?;
                     if name.starts_with("image") || name.starts_with("voice") {
@@ -772,26 +992,45 @@ pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, P
     {
         return Ok(models.clone());
     }
-    let key = provider.key().ok_or_else(|| {
-        ProviderError::new(
-            "ProviderError",
-            format!(
-                "{} is not set (it is exported by ~/.zshenv, so start the app under zsh)",
-                provider.env_hint()
-            ),
-        )
-    })?;
-    let fixture_url = match provider.id {
-        OPENROUTER => fixture_openrouter_base()?,
-        "groq" => fixture_base("DESLOP_TEST_GROQ_BASE")?,
-        _ => None,
+    if let Some(problem) = provider.setup_problem() {
+        return Err(ProviderError::new("ProviderError", problem));
     }
-    .map(|base| format!("{base}/v1/models"));
-    let models = list_models_at(
-        provider,
-        fixture_url.as_deref().unwrap_or(provider.models_url),
-        &key,
-    )?;
+    let mut models = if provider.cli.is_some() {
+        vec![]
+    } else {
+        let fixture_url = match provider.id {
+            OPENROUTER => fixture_openrouter_base()?,
+            "groq" => fixture_base("DESLOP_TEST_GROQ_BASE")?,
+            _ => None,
+        };
+        let url = if let Some(base) = fixture_url {
+            format!("{base}/v1/models")
+        } else if provider.models_url.is_empty() {
+            format!("{}/models", provider.base()?)
+        } else {
+            provider.models_url.into()
+        };
+        match list_models_at(provider, &url, &provider.key().unwrap_or_default()) {
+            Ok(models) => models,
+            Err(error)
+                if provider.default_model.is_none()
+                    || error.status_code == Some(401)
+                    || error.status_code == Some(403) =>
+            {
+                return Err(error);
+            }
+            Err(_) => vec![],
+        }
+    };
+    if models.is_empty()
+        && let Some(id) = provider.default_model
+    {
+        let mut model = ModelInfo::new(provider.id, id.into());
+        if id == "default" {
+            model.name = "CLI default model".into();
+        }
+        models.push(model);
+    }
     CACHE
         .lock()
         .unwrap()
@@ -804,7 +1043,7 @@ pub fn list_models_at(
     url: &str,
     key: &str,
 ) -> Result<Vec<ModelInfo>, ProviderError> {
-    catalog_json(url, key, None).map(|payload| parse_models(provider, &payload))
+    catalog_json(provider, url, key, None).map(|payload| parse_models(provider, &payload))
 }
 
 pub(crate) fn lookup_model_reasoning(
@@ -821,6 +1060,7 @@ pub(crate) fn lookup_model_reasoning(
             )
         })?;
         let payload = catalog_json(
+            provider,
             "https://ollama.com/api/show",
             &key,
             Some(&serde_json::json!({"model": model})),
@@ -834,7 +1074,12 @@ pub(crate) fn lookup_model_reasoning(
         .find(|info| info.id == model))
 }
 
-fn catalog_json(url: &str, key: &str, body: Option<&Value>) -> Result<Value, ProviderError> {
+fn catalog_json(
+    provider: &Provider,
+    url: &str,
+    key: &str,
+    body: Option<&Value>,
+) -> Result<Value, ProviderError> {
     let target = reqwest::Url::parse(url)
         .map_err(|_| ProviderError::new("ProviderError", "Invalid models URL"))?;
     let host = target.host_str().unwrap_or_default();
@@ -865,6 +1110,12 @@ fn catalog_json(url: &str, key: &str, body: Option<&Value>) -> Result<Value, Pro
         .no_deflate()
         .no_zstd()
         .retry(reqwest::retry::never());
+    if provider.id == "anthropic" {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    if provider.billing == "local" {
+        builder = builder.no_proxy();
+    }
     if let Some(roots) = http::custom_roots(true)? {
         builder = builder.tls_built_in_root_certs(false);
         for root in roots {
@@ -880,16 +1131,32 @@ fn catalog_json(url: &str, key: &str, body: Option<&Value>) -> Result<Value, Pro
     .header("User-Agent", "deslopify-me")
     .header("Accept", "application/json")
     .header("Connection", "close");
-    if !key.is_empty() {
+    if provider.id == "anthropic" {
+        request = request
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01");
+    } else if !key.is_empty() {
         request = request.bearer_auth(key);
     }
     let response = request.send().map_err(unreachable)?;
     let status = response.status();
     if !status.is_success() {
-        return Err(ProviderError::new(
-            "ProviderError",
-            format!("HTTP {} from {host}", status.as_u16()),
-        ));
+        let message = if matches!(status.as_u16(), 401 | 403) {
+            format!(
+                "HTTP {status} from {host}. Check {} if your account requires a key.",
+                provider
+                    .env
+                    .first()
+                    .copied()
+                    .unwrap_or("the server credentials")
+            )
+        } else {
+            format!("HTTP {} from {host}", status.as_u16())
+        };
+        return Err(ProviderError {
+            status_code: Some(status.as_u16()),
+            ..ProviderError::new("ProviderError", message)
+        });
     }
     let bytes = response.bytes().map_err(unreachable)?;
     let payload = serde_json::from_str(&String::from_utf8_lossy(&bytes))
