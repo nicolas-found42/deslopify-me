@@ -10,10 +10,12 @@ pub mod deslop;
 pub mod engine;
 pub mod json;
 pub mod observe;
+mod output;
 pub mod preservation;
 pub mod providers;
 pub mod runner;
 pub mod spec;
+mod stdio;
 pub mod ui;
 pub mod units;
 
@@ -122,7 +124,7 @@ pub fn main_for(name: &str) -> i32 {
     if name != "observe"
         && let Err(error) = battery::active_policy()
     {
-        crate::arguments::print_stderr(format_args!("Invalid acceptance policy: {error}"));
+        output::print_stderr(format_args!("Invalid acceptance policy: {error}"));
         return 1;
     }
     let args: Vec<String> = std::env::args_os()
@@ -138,7 +140,7 @@ pub fn main_for(name: &str) -> i32 {
         "corpus_floors" => corpus_floors::run(&args),
         _ => unreachable!("unknown compiled entry point"),
     };
-    arguments::flush_command_output(status)
+    output::finish_command(status)
 }
 
 pub fn command_name() -> &'static str {

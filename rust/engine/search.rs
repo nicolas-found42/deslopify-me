@@ -1,6 +1,6 @@
 use super::{
     Candidate, Config, EngineApi, EngineError, LOW_CONFIDENCE, RECHECK_BAND, Reply, RunState,
-    ScoreRequest, Scores, StreamSink, WriterStats,
+    ScoreRequest, Scores, StreamSink, StyleRechecks, StyleScore, StyleStage, WriterStats,
     archive::{Archive, Entry, Mt19937, failing, mean, n_failing},
     duration_text, prefix,
     report::write_report,
@@ -485,20 +485,17 @@ impl<'a, A: EngineApi> Context<'a, A> {
         validate_scores(&scores, self.floors.keys().map(String::as_str))
     }
 
-    fn uncertain(
-        &self,
-        candidate: &str,
-        scores: &Scores,
-        ids: impl IntoIterator<Item = String>,
-    ) -> Vec<String> {
+    fn style_scores<'s>(&self, candidate: &str, scores: &'s Scores) -> Vec<StyleScore<'s>> {
         let confidence = locked(&self.low_confidence);
         let low = confidence.get(&text_hash(candidate));
-        ids.into_iter()
-            .filter(|id| {
-                id != "faithful"
-                    && judged(self.parameter(id))
-                    && ((scores[id] - self.floors[id]).abs() < RECHECK_BAND
-                        || low.is_some_and(|set| set.contains(id)))
+        scores
+            .iter()
+            .map(|(id, &value)| StyleScore {
+                id,
+                value,
+                floor: self.floors[id],
+                judged: id != "faithful" && judged(self.parameter(id)),
+                low_confidence: low.is_some_and(|set| set.contains(id)),
             })
             .collect()
     }
@@ -508,30 +505,22 @@ impl<'a, A: EngineApi> Context<'a, A> {
         island: &Island,
         candidate: &str,
         mut scores: Scores,
-        ids: Vec<String>,
+        mut rechecks: StyleRechecks,
         stage: &str,
         iteration: usize,
     ) -> Result<Scores> {
-        let mut readings: IndexMap<String, Vec<f64>> = ids
-            .iter()
-            .map(|id| (id.clone(), vec![scores[id]]))
-            .collect();
-        let mut open = ids;
         let mut seed = iteration as u64 * 7 + 1;
-        while !open.is_empty() {
+        while rechecks.needs_reply() {
             let again = self
                 .full_score(island, candidate, scores["faithful"], stage, Some(seed))
                 .await?;
             seed += 1;
             self.state.count("rechecks", 1);
-            open.retain(|id| {
-                let row = readings.get_mut(id).unwrap();
-                row.push(again[id]);
-                let (value, more) = super::recheck_merge(row, self.floors[id]);
-                scores[id] = value;
-                more
-            });
+            rechecks.record(|id| again[id]);
         }
+        let readings = rechecks
+            .finish(|id, value| scores[id] = value)
+            .expect("all requested style scores collected");
         self.record_recheck(stage, &island.key, candidate, &readings, &scores);
         Ok(scores)
     }
@@ -615,27 +604,10 @@ impl<'a, A: EngineApi> Context<'a, A> {
         let mut audit = self
             .one_audit(original, candidate, stage, unit, scope, &expected)
             .await?;
-        let floor = preservation::AUTO_ACCEPT;
-        let failing: Vec<_> = audit
-            .checked()
-            .iter()
-            .filter(|(_, value)| value.as_f64().is_some_and(|score| score < floor))
-            .map(|(id, _)| id.clone())
-            .collect();
-        if !failing.is_empty()
-            && failing.iter().all(|id| {
-                audit.probabilities[id]
-                    .as_f64()
-                    .is_some_and(|score| score >= floor - RECHECK_BAND)
-            })
+        if let Some(mut rechecks) = super::AuditRechecks::start(&audit)
+            && rechecks.needs_reply()
         {
-            let mut readings: IndexMap<String, Vec<f64>> = failing
-                .iter()
-                .map(|id| (id.clone(), vec![audit.probabilities[id].as_f64().unwrap()]))
-                .collect();
-            let mut merged = Scores::new();
-            let mut open = failing;
-            while !open.is_empty() {
+            while rechecks.needs_reply() {
                 let again = self
                     .one_audit(
                         original,
@@ -646,17 +618,13 @@ impl<'a, A: EngineApi> Context<'a, A> {
                         &expected,
                     )
                     .await?;
-                for id in &open {
-                    let score = battery::evaluation::probability(&again.probabilities[id], id)
-                        .map_err(EngineError::evaluation)?;
-                    readings.get_mut(id).unwrap().push(score);
-                }
-                open.retain(|id| {
-                    let (value, more) = super::recheck_merge(&readings[id], floor);
-                    merged.insert(id.clone(), value);
-                    more
-                });
+                rechecks = rechecks
+                    .with_reply(|id| battery::evaluation::probability(&again.probabilities[id], id))
+                    .map_err(EngineError::evaluation)?;
             }
+            let (readings, merged) = rechecks
+                .finish(&mut audit)
+                .expect("all requested replies collected");
             self.record_recheck(
                 &format!("{stage}_audit"),
                 unit,
@@ -664,9 +632,6 @@ impl<'a, A: EngineApi> Context<'a, A> {
                 &readings,
                 &merged,
             );
-            for (id, value) in merged {
-                audit.probabilities.insert(id, json!(value));
-            }
         }
         let accepted = audit.accepted();
         self.state.event("semantic_audit", json!({
@@ -839,23 +804,26 @@ impl<A: EngineApi> Context<'_, A> {
                 break;
             }
             let text = entry.text.clone();
-            let uncertain = self.uncertain(&text, &entry.scores, entry.scores.keys().cloned());
+            let rechecks = StyleRechecks::plan(
+                StyleStage::Repeatability,
+                &self.style_scores(&text, &entry.scores),
+            );
             island.confirmed.insert(text.clone());
-            if uncertain.is_empty() {
+            if !rechecks.needs_reply() {
                 self.state.log(format!("{label}all mandatory floors pass with margin; document verification remains"), "green");
                 continue;
             }
             self.state.lock().phase = format!(
                 "{label}re-checking {} near-floor parameters",
-                uncertain.len()
+                rechecks.ids().len()
             );
-            self.state.log(format!("{label}all mandatory floors pass; re-checking {} within {RECHECK_BAND:.2} of their floor", uncertain.len()), "cyan");
+            self.state.log(format!("{label}all mandatory floors pass; re-checking {} within {RECHECK_BAND:.2} of their floor", rechecks.ids().len()), "cyan");
             let merged = self
                 .recheck(
                     island,
                     &text,
                     entry.scores.clone(),
-                    uncertain,
+                    rechecks,
                     "repeatability",
                     iteration,
                 )

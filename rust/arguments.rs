@@ -3,15 +3,13 @@
 //! An invalid byte is carried as U+FFFF followed by a private-use tag. A
 //! literal U+FFFF is doubled so it cannot be mistaken for a byte escape.
 
+pub use crate::output::print_paths as print_stdout;
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
-use std::fmt::{Arguments, Write as _};
-use std::io::{self, IsTerminal, Write};
+use std::fmt::Write as _;
+use std::io::IsTerminal;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
-
-mod stdio;
 
 const ESCAPE: char = '\u{ffff}';
 const TAG_BASE: u32 = 0xe000;
@@ -138,43 +136,8 @@ pub(crate) struct InputText {
     pub(crate) invalid_utf8_at: Option<usize>,
 }
 
-static STREAM_STYLE: LazyLock<stdio::Stdio> = LazyLock::new(stdio::Stdio::current);
 pub(crate) fn decode_stdin(bytes: &[u8], offline: bool) -> Result<InputText, ()> {
-    STREAM_STYLE.decode(bytes, offline)
-}
-
-fn encode_stdout(text: &str) -> io::Result<Cow<'_, [u8]>> {
-    STREAM_STYLE.stdout_bytes(text).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Cannot write standard output with the locale encoding.",
-        )
-    })
-}
-
-pub fn print_stdout(args: Arguments<'_>) -> io::Result<()> {
-    write_command_bytes(&encode(&args.to_string()))
-}
-
-pub(crate) fn write_report_stdout(text: &str) -> io::Result<()> {
-    io::stdout().lock().write_all(&encode(text))
-}
-
-pub(crate) fn write_stdio_stdout(text: &str) -> io::Result<()> {
-    io::stdout().lock().write_all(&encode_stdout(text)?)
-}
-
-pub(crate) fn print_flushed_line(args: Arguments<'_>) {
-    println!("{args}");
-    let _ = io::stdout().flush();
-}
-
-pub(crate) fn print_stderr(args: Arguments<'_>) {
-    let _ = writeln!(io::stderr().lock(), "{args}");
-}
-
-pub(crate) fn print_argument_stderr(args: Arguments<'_>) {
-    print_stderr(format_args!("{}", backslash_replace(&args.to_string())));
+    crate::stdio::STREAM_STYLE.decode(bytes, offline)
 }
 
 pub(crate) fn color_enabled(stream: &impl IsTerminal) -> bool {
@@ -182,66 +145,6 @@ pub(crate) fn color_enabled(stream: &impl IsTerminal) -> bool {
     !setting("NO_COLOR")
         && (setting("FORCE_COLOR")
             || (!std::env::var("TERM").is_ok_and(|value| value == "dumb") && stream.is_terminal()))
-}
-
-pub(crate) fn print_stdio_stderr(text: &str) {
-    let line = format!("{}\n", backslash_replace(text));
-    let bytes = STREAM_STYLE
-        .stderr_bytes(&line)
-        .unwrap_or(Cow::Borrowed(line.as_bytes()));
-    let _ = io::stderr().lock().write_all(&bytes);
-}
-
-fn write_command_bytes(bytes: &[u8]) -> io::Result<()> {
-    if io::IsTerminal::is_terminal(&io::stdout()) {
-        io::stdout().lock().write_all(bytes)
-    } else {
-        COMMAND_OUTPUT.with_borrow_mut(|out| out.write_all(bytes))
-    }
-}
-
-thread_local! {
-    static COMMAND_OUTPUT: std::cell::RefCell<io::BufWriter<io::Stdout>> =
-        std::cell::RefCell::new(io::BufWriter::with_capacity(128 * 1024, io::stdout()));
-}
-
-pub(crate) fn print_line(args: Arguments<'_>) -> Result<(), String> {
-    let mut line = args.to_string();
-    line.push('\n');
-    write_command_bytes(line.as_bytes()).map_err(|error| error.to_string())
-}
-
-pub(crate) fn flush_command_output(status: i32) -> i32 {
-    flush_result(COMMAND_OUTPUT.with_borrow_mut(Write::flush), status)
-}
-
-/// Flush command output before exit so a closed pipe is reported.
-pub(crate) fn finish_stdout(bytes: &[u8], status: i32) -> i32 {
-    let mut out = io::stdout().lock();
-    flush_result(out.write_all(bytes).and_then(|_| out.flush()), status)
-}
-
-pub(crate) fn finish_stdio_stdout(text: &str, status: i32) -> i32 {
-    match encode_stdout(text) {
-        Ok(bytes) => finish_stdout(&bytes, status),
-        Err(error) => {
-            print_stdio_stderr(&error.to_string());
-            1
-        }
-    }
-}
-
-fn flush_result(result: io::Result<()>, status: i32) -> i32 {
-    match result {
-        Ok(()) => status,
-        Err(error) => {
-            print_stderr(format_args!(
-                "Cannot flush standard output: {}",
-                crate::os_reason(&error)
-            ));
-            120
-        }
-    }
 }
 
 #[cfg(test)]

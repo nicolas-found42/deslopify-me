@@ -217,7 +217,7 @@ impl Parser {
     }
 
     fn error(&self, message: &str) -> i32 {
-        arguments::print_argument_stderr(format_args!(
+        crate::output::print_argument_stderr(format_args!(
             "{}\n{}: error: {message}",
             self.usage(width(), color_enabled()),
             self.prog
@@ -643,7 +643,7 @@ fn store(
 ) -> Result<(), Outcome> {
     if action.kind == "Help" {
         let help = parser.help(width(), color_enabled());
-        return Err(Outcome::Exit(arguments::finish_stdout(help.as_bytes(), 0)));
+        return Err(Outcome::Exit(crate::output::finish_help(&help)));
     }
     let value = if let Some(text) = argument {
         action.value(text).map_err(Outcome::Error)?

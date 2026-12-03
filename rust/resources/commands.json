@@ -1,7 +1,7 @@
 {
  "deslop": {
   "prog": "deslop",
-  "description": "Edit formulaic writing while keeping its meaning. To paste a draft and choose settings, open the app from a terminal with: deslop --here",
+  "description": "Edit formulaic writing while keeping its meaning. To paste a draft and choose settings, open the app from a terminal with: deslop",
   "raw": true,
   "epilog": "Edit a UTF-8 plain-text file: deslop draft.txt -o edited.txt\nCheck protected details offline: deslop edited.txt --check-against draft.txt\nOnline editing sends the text to your writers and the Jev checker. The checker requires OPENROUTER_API_KEY. Open F1 help in the app for connection instructions.",
   "usage": [
@@ -227,17 +227,7 @@
       " ",
       "terminal",
       " ",
-      "instead",
-      " ",
-      "of",
-      " ",
-      "a",
-      " ",
-      "new",
-      " ",
-      "Ghostty",
-      " ",
-      "window"
+      "(default)"
      ],
      "indent": 2
     }

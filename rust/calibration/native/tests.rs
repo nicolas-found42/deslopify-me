@@ -74,7 +74,7 @@ fn style(
     params: &[Param],
     sequence: u64,
     stage: &str,
-    fail: bool,
+    readings: &[(&str, f64, f64)],
 ) -> BTreeMap<String, f64> {
     let (source, candidate) = texts;
     let binding = json!({"sequence": sequence, "stage": stage, "source_hash": text_hash(source), "candidate_hash": text_hash(candidate)});
@@ -99,17 +99,28 @@ fn style(
         } else {
             json!({"unit_index": 0, "unit_count": 1, "audience": "source"})
         };
+        let reading = readings.iter().find(|(id, _, _)| *id == pid);
         let raw = if question["type"] == "score" {
             let levels = question["criteria"].as_array().unwrap();
             let final_index = levels.len() - 1;
-            scores.insert(pid.clone(), 1.0);
+            let (mass, confidence) =
+                reading.map_or((1.0, 0.99), |&(_, score, confidence)| (score, confidence));
+            scores.insert(pid.clone(), mass);
+            let probabilities = (0..levels.len()).map(|i| {
+                let probability = match i {
+                    0 => 1.0 - mass,
+                    i if i == final_index => mass,
+                    _ => 0.0,
+                };
+                (i.to_string(), json!(probability))
+            });
             json!({
-                "type": "score", "score": final_index, "confidence": 0.99,
+                "type": "score", "score": final_index as f64 * mass, "confidence": confidence,
                 "legend": levels.iter().enumerate().map(|(i, value)| (i.to_string(), value.clone())).collect::<Map<_, _>>(),
-                "probabilities": (0..levels.len()).map(|i| (i.to_string(), json!(f64::from(u8::from(i == final_index))))).collect::<Map<_, _>>(),
+                "probabilities": probabilities.collect::<Map<_, _>>(),
             })
         } else {
-            let defect = if fail && pid == "voice" { 0.9 } else { 0.01 };
+            let defect = reading.map_or(0.01, |&(_, score, _)| 1.0 - score);
             scores.insert(pid.clone(), 1.0 - defect);
             json!({"type":"noul","noul":defect})
         };
@@ -185,21 +196,52 @@ fn fixture(root: &Path, source: &str, fail: bool) -> Value {
     if source != candidate {
         semantic(root, &mut ordinal, source, candidate);
     }
-    let local = style(root, &mut ordinal, texts, params, 1, "search", false);
+    let local = style(root, &mut ordinal, texts, params, 1, "search", &[]);
     let semantic = semantic(root, &mut ordinal, source, candidate);
-    let final_style = style(
+    let mut final_style = style(
         root,
         &mut ordinal,
         texts,
         params,
         2,
         "final_verification",
-        fail,
+        if fail {
+            &[("voice", 0.125, 0.99), ("plain", 1.0, 0.1)]
+        } else {
+            &[]
+        },
     );
     let mut readings = json!({});
     if fail {
-        let again = style(root, &mut ordinal, texts, params, 3, "final_recheck", true);
+        let again = style(
+            root,
+            &mut ordinal,
+            texts,
+            params,
+            3,
+            "final_recheck",
+            &[
+                ("voice", 0.25, 0.99),
+                ("plain", 0.0, 0.99),
+                ("pep", 0.0625, 0.99),
+            ],
+        );
+        let last = style(
+            root,
+            &mut ordinal,
+            texts,
+            params,
+            4,
+            "final_recheck",
+            &[
+                ("voice", 0.0625, 0.99),
+                ("plain", 0.875, 0.99),
+                ("pep", 0.0625, 0.99),
+            ],
+        );
         readings["voice"] = json!([final_style["voice"], again["voice"]]);
+        readings["plain"] = json!([final_style["plain"], again["plain"], last["plain"]]);
+        final_style.insert("plain".into(), last["plain"]);
     }
     let combined: BTreeMap<_, _> = floors
         .keys()
@@ -430,6 +472,34 @@ fn native_semantic_replay_requires_both_waivers_and_rechecks_only_mandatory_answ
 }
 
 #[test]
+fn semantic_replay_requires_exactly_the_replies_the_initial_audit_calls_for() {
+    let replay = |first: &[f64], second: &[f64]| {
+        replay_audit(BTreeMap::from([
+            ("preserved_0".into(), first.to_vec()),
+            ("document_scope".into(), second.to_vec()),
+        ]))
+    };
+    for (first, second, reason) in [
+        (&[0.50][..], &[0.99][..], "missing a mandatory repeat"),
+        (&[0.53, 0.70], &[0.99, 0.10], "missing a mandatory repeat"),
+        (&[0.55, 0.20], &[0.99, 0.10], "unused replies"),
+        (&[0.53, 0.52, 0.99], &[0.99, 0.10, 0.10], "unused replies"),
+        (&[0.53, 0.52], &[0.99, 0.10], "failed the mandatory checks"),
+        (&[0.53], &[0.49], "failed its mandatory floor"),
+        (&[0.53, 0.56], &[0.99], "lacks complete ordered replies"),
+    ] {
+        let error = replay(first, second).unwrap_err();
+        assert!(error.contains(reason), "{first:?}, {second:?}: {error}");
+    }
+
+    // Only the split question gets a third reading. The other failure
+    // settles on the lower of its first two readings and still fails.
+    let error = replay(&[0.53, 0.70, 0.80], &[0.52, 0.51, 0.99]).unwrap_err();
+    assert!(error.contains("document_scope: uncertain; review required (0.510)"));
+    assert!(!error.contains("preserved_0"));
+}
+
+#[test]
 fn native_receipt_rejects_changed_candidate_scores_endpoint_and_disconnected_responses() {
     let scratch = Scratch::new();
     let root = &scratch.0;
@@ -499,4 +569,154 @@ fn native_receipt_rejects_changed_candidate_scores_endpoint_and_disconnected_res
             .unwrap_err()
             .contains("served model")
     );
+}
+
+#[test]
+fn final_style_rechecks_bind_each_reading_to_the_matching_typed_round() {
+    let scratch = Scratch::new();
+    let root = &scratch.0;
+    let source = "The pressure valve on the cooling tank opened.";
+    let saved = fixture(root, source, true);
+    let params = battery::installed();
+    let verify = |saved: &Value| verify_saved(root, saved, source, source, params);
+    verify(&saved).unwrap();
+
+    let receipt = &saved["metadata"]["native_final_score_receipt"];
+    assert_eq!(receipt["local_scores"]["voice"], 0.99);
+    assert_eq!(receipt["final_scores"]["voice"], 0.125);
+    assert_eq!(receipt["final_scores"]["plain"], 0.875);
+    assert_eq!(receipt["final_scores"]["pep"], 0.99);
+    let field = "final_recheck_readings";
+    let mut altered = saved.clone();
+    for (readings, reason) in [
+        (json!({"voice": [0.125, 0.25]}), "requiring a repeat"),
+        (
+            json!({"voice": [0.125, 0.25], "plain": [1.0, 0.0, 0.75]}),
+            "differs from the typed response",
+        ),
+        (
+            json!({"voice": [0.125, 0.25, 0.0625], "plain": [1.0, 0.0, 0.875]}),
+            "unused responses",
+        ),
+    ] {
+        altered["metadata"]["native_final_score_receipt"][field] = readings;
+        let error = verify(&altered).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+
+    let requests = root.join("requests");
+    let request_paths = request_files(&requests, "-request.json").unwrap();
+    let mut extra_ordinal = request_paths.len();
+    let (&last_round_start, _) = request_paths
+        .iter()
+        .find(|(_, path)| read_receipt(path).unwrap()["score_binding"]["sequence"] == 4)
+        .unwrap();
+    style(
+        root,
+        &mut extra_ordinal,
+        (source, source),
+        params,
+        5,
+        "final_recheck",
+        &[],
+    );
+    assert!(
+        verify(&saved)
+            .unwrap_err()
+            .contains("extra recheck receipt")
+    );
+
+    for ordinal in last_round_start..=extra_ordinal {
+        for suffix in ["request", "response"] {
+            fs::remove_file(requests.join(format!("{ordinal:05}-{suffix}.json"))).unwrap();
+        }
+    }
+    assert!(
+        verify(&saved)
+            .unwrap_err()
+            .contains("rechecks are incomplete")
+    );
+}
+
+#[test]
+fn unit_style_rechecks_use_all_failures_and_the_latest_search_confidence() {
+    let params = battery::installed();
+    let source = "The cooling tank contained water.";
+    let edited = "The cooling tank held water.";
+    let metadata = json!({
+        "requested_model": DEFAULT_JUDGE, "served_models": [DEFAULT_JUDGE],
+        "evaluator_endpoint": PRODUCTION_JEV_ENDPOINT, "evidence_origin": NATIVE_SCORER_ORIGIN,
+        "evaluator_adapter": NATIVE_SCORER_ORIGIN, "sdk_version": NATIVE_SCORER_VERSION,
+    });
+    type Round<'a> = (&'a str, &'a [(&'a str, f64, f64)]);
+    let replay = |candidate: &str, rounds: &[Round<'_>]| {
+        let scratch = Scratch::new();
+        let root = &scratch.0;
+        let mut ordinal = 0;
+        for (index, &(stage, readings)) in rounds.iter().enumerate() {
+            style(
+                root,
+                &mut ordinal,
+                (source, candidate),
+                params,
+                index as u64 + 1,
+                stage,
+                readings,
+            );
+        }
+        let pairs = load_pairs(root, &metadata).unwrap();
+        let sets = score_sets(&pairs).unwrap();
+        replay_unit_style(
+            &sets.values().collect::<Vec<_>>(),
+            source,
+            candidate,
+            "general",
+            &[],
+            params,
+        )
+    };
+
+    let near_failure: Round<'_> = ("search", &[("voice", 0.28125, 0.99)]);
+    let clear_failure: Round<'_> = ("search", &[("voice", 0.28125, 0.99), ("pep", 0.125, 0.99)]);
+    let recheck: Round<'_> = ("search_recheck", &[("voice", 0.3125, 0.99)]);
+    let tiebreak: Round<'_> = (
+        "search_recheck",
+        &[("voice", 0.3125, 0.99), ("plain", 1.0, 0.1)],
+    );
+    let confirm: Round<'_> = (
+        "repeatability",
+        &[("voice", 0.34375, 0.99), ("plain", 0.875, 0.99)],
+    );
+
+    let settled = replay(edited, &[near_failure, recheck, tiebreak, confirm]).unwrap();
+    assert_eq!(settled["voice"], 0.3125);
+    assert_eq!(settled["plain"], 0.875);
+    assert!(
+        replay(edited, &[near_failure, recheck, tiebreak])
+            .unwrap_err()
+            .contains("incomplete")
+    );
+
+    assert_eq!(replay(edited, &[clear_failure]).unwrap()["voice"], 0.28125);
+    assert!(
+        replay(edited, &[clear_failure, recheck])
+            .unwrap_err()
+            .contains("unexpected")
+    );
+    assert_eq!(replay(source, &[near_failure]).unwrap()["voice"], 0.28125);
+    assert!(
+        replay(source, &[near_failure, recheck])
+            .unwrap_err()
+            .contains("unexpected")
+    );
+
+    let near_pass: Round<'_> = ("search", &[("voice", 0.3125, 0.99)]);
+    assert!(
+        replay(source, &[near_pass])
+            .unwrap_err()
+            .contains("incomplete")
+    );
+    let settled = replay(source, &[near_pass, confirm]).unwrap();
+    assert_eq!(settled["voice"], 0.3125);
+    assert_eq!(settled["plain"], 1.0);
 }

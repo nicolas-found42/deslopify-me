@@ -921,7 +921,7 @@ fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
         &params,
         notes,
     )?;
-    crate::arguments::print_line(format_args!(
+    crate::output::print_line(format_args!(
         "Wrote {} mandatory parameters; calibration={}; hash={}",
         params.len(),
         params[0].calibration_status,
@@ -954,7 +954,7 @@ pub fn make_main(args: &[String], workspace: &Path) -> i32 {
     match execute_make(&options, workspace) {
         Ok(()) => 0,
         Err(error) => {
-            crate::arguments::print_stderr(format_args!("deslop-make-battery: {error}"));
+            crate::output::print_stderr(format_args!("deslop-make-battery: {error}"));
             1
         }
     }

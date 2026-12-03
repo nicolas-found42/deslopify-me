@@ -2,6 +2,7 @@ mod archive;
 #[cfg(test)]
 mod artifact_parity;
 mod live;
+mod recheck;
 
 mod report;
 pub(crate) use report::write_report;
@@ -27,7 +28,9 @@ pub use state::{Candidate, RunState, Snapshot, WriterStats};
 
 pub use archive::closeness_lex;
 pub(crate) use archive::{Mt19937, opcodes};
-pub use archive::{Objective, RootDiff, objective, recheck_merge, root_diff};
+pub use archive::{Objective, RootDiff, objective, root_diff};
+pub use recheck::recheck_merge;
+pub(crate) use recheck::{AuditRechecks, StyleRechecks, StyleScore, StyleStage};
 pub use search::run;
 
 pub type Scores = IndexMap<String, f64>;

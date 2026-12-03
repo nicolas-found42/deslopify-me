@@ -305,8 +305,6 @@ reference/environment/#META_MUSE_API_KEY
 reference/environment/#MODEL_API_KEY
 reference/environment/#OPENCODE_API_KEY
 reference/environment/#the-app
-reference/environment/#DESLOP_NO_GHOSTTY
-reference/environment/#TERM_PROGRAM
 reference/environment/#TEXTUAL_ANIMATIONS
 reference/environment/#XDG_CONFIG_HOME
 reference/tools/

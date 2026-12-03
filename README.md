@@ -29,7 +29,7 @@ cargo install --locked --path .
 deslop --help
 ```
 
-To start the terminal editor from this checkout, run `cargo run --locked --bin deslop -- --here`.
+To start the terminal editor from this checkout, run `cargo run --locked --bin deslop`.
 
 | Command | Purpose |
 |---|---|

@@ -621,7 +621,7 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
         })?;
     }
     if options["copy"] == true {
-        crate::arguments::print_stderr(format_args!(
+        crate::output::print_stderr(format_args!(
             "{}",
             if crate::clipboard::write(&output) {
                 "copied to the clipboard"

@@ -1,24 +1,27 @@
-use super::InputText;
 use crate::arguments;
+use crate::arguments::InputText;
 use std::{
     borrow::Cow,
     env,
     ffi::{CStr, CString},
     io,
+    sync::LazyLock,
 };
+
+pub(crate) static STREAM_STYLE: LazyLock<Stdio> = LazyLock::new(Stdio::current);
 
 enum Codec {
     Utf8,
     Locale(CString),
 }
 
-pub(super) struct Stdio {
+pub(crate) struct Stdio {
     codec: Codec,
     preserve_input_bytes: bool,
 }
 
 impl Stdio {
-    pub(super) fn current() -> Self {
+    fn current() -> Self {
         let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
             .iter()
             .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()))
@@ -44,7 +47,7 @@ impl Stdio {
         }
     }
 
-    pub(super) fn decode(&self, bytes: &[u8], offline: bool) -> Result<InputText, ()> {
+    pub(crate) fn decode(&self, bytes: &[u8], offline: bool) -> Result<InputText, ()> {
         let bytes = match &self.codec {
             Codec::Utf8 => Cow::Borrowed(bytes),
             Codec::Locale(codeset) => {
@@ -65,11 +68,11 @@ impl Stdio {
         })
     }
 
-    pub(super) fn stdout_bytes<'a>(&self, text: &'a str) -> Option<Cow<'a, [u8]>> {
+    pub(crate) fn stdout_bytes<'a>(&self, text: &'a str) -> Option<Cow<'a, [u8]>> {
         self.encode(text, false)
     }
 
-    pub(super) fn stderr_bytes<'a>(&self, text: &'a str) -> Option<Cow<'a, [u8]>> {
+    pub(crate) fn stderr_bytes<'a>(&self, text: &'a str) -> Option<Cow<'a, [u8]>> {
         self.encode(text, true)
     }
 

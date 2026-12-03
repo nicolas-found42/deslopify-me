@@ -1,6 +1,6 @@
 //! Public command contracts exercised from a working directory outside the checkout.
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, io, path::PathBuf, process::Command};
 use uuid::Uuid;
 
 struct WorkingDir(PathBuf);
@@ -12,15 +12,19 @@ impl WorkingDir {
         Self(path)
     }
 
-    fn run(&self, binary: &str, args: &[&str], code: i32) -> String {
-        let output = Command::new(binary)
+    fn command(&self, binary: &str, args: &[&str]) -> Command {
+        let mut command = Command::new(binary);
+        command
             .args(args)
             .current_dir(&self.0)
             .env_clear()
             .env("HOME", &self.0)
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap();
+            .env("NO_COLOR", "1");
+        command
+    }
+
+    fn run(&self, binary: &str, args: &[&str], code: i32) -> String {
+        let output = self.command(binary, args).output().unwrap();
         assert_eq!(
             output.status.code(),
             Some(code),
@@ -78,6 +82,32 @@ fn offline_preservation_identifies_changed_numbers() {
         let result: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(result["deterministic_checks_passed"], passed);
         assert_eq!(result["problems"].as_array().unwrap().is_empty(), passed);
+    }
+}
+
+#[test]
+fn closed_stdout_preserves_command_exit_and_diagnostic() {
+    let dir = WorkingDir::new();
+    fs::write(dir.0.join("events.jsonl"), "").unwrap();
+    fs::write(dir.0.join("source.txt"), "The study enrolled 42 students.").unwrap();
+    let observe = env!("CARGO_BIN_EXE_deslop-observe");
+    let diagnostic = "Cannot flush standard output: Broken pipe\n";
+    for (binary, args, status, stderr) in [
+        (observe, &["--help"][..], 120, diagnostic),
+        (observe, &["report", "."][..], 1, ""),
+        (observe, &["report", "--json", "."][..], 120, diagnostic),
+        (
+            env!("CARGO_BIN_EXE_deslop"),
+            &["source.txt", "--check-against", "source.txt"][..],
+            120,
+            diagnostic,
+        ),
+    ] {
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let output = dir.command(binary, args).stdout(writer).output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{binary} {args:?}");
+        assert_eq!(output.stderr, stderr.as_bytes(), "{binary} {args:?}");
     }
 }
 

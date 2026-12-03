@@ -291,7 +291,7 @@ fn run_floors(args: &Value, data: &Path) -> Result<()> {
         false,
     )?;
     let params = result["parameters"].as_object().unwrap();
-    crate::arguments::print_line(format_args!(
+    crate::output::print_line(format_args!(
         "{} floors from {} human / {} AI texts; held-out human pass-all {:.1}%, AI {:.1}%",
         params.len(),
         result["counts"]["human"],
@@ -305,7 +305,7 @@ fn run_floors(args: &Value, data: &Path) -> Result<()> {
         .map(|(id, _)| id.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    crate::arguments::print_line(format_args!(
+    crate::output::print_line(format_args!(
         "cannot reach the target even at 0.30: {clamped}"
     ))
 }
@@ -318,7 +318,7 @@ struct Stats {
 }
 
 fn report_progress(message: impl AsRef<str>) {
-    crate::arguments::print_flushed_line(format_args!("{}", message.as_ref()));
+    crate::output::print_progress(format_args!("{}", message.as_ref()));
 }
 
 fn run_score(args: &Value, data: &Path) -> Result<()> {
@@ -479,7 +479,7 @@ pub fn run(args: &[String]) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            crate::arguments::print_stderr(format_args!("{error}"));
+            crate::output::print_stderr(format_args!("{error}"));
             1
         }
     }

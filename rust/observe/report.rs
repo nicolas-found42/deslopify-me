@@ -630,5 +630,5 @@ pub(super) fn print(single: bool, summaries: &Map<String, Value>) -> io::Result<
         terminal && !dumb,
         no_color,
     );
-    crate::arguments::write_report_stdout(&formatted)
+    crate::output::write_report(&formatted)
 }

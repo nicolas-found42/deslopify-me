@@ -71,10 +71,8 @@ impl Terminal {
         }
         let original = terminal_flags(&slave)?;
         let child = Command::new(env!("CARGO_BIN_EXE_deslop"))
-            .args(["--here", "--out-dir", "runs"])
             .current_dir(&work.0)
             .env_clear()
-            .env("DESLOP_NO_GHOSTTY", "1")
             .env("PATH", &work.0)
             .env("HOME", &work.0)
             .env("XDG_CONFIG_HOME", work.0.join("config"))
@@ -191,6 +189,7 @@ fn setup_edits_a_draft_and_restores_the_terminal_after_help() {
     let work = WorkingDir::new();
     let (mut terminal, original) = Terminal::launch(&work).unwrap();
     let startup = terminal.read_until("Text to edit", true);
+    assert!(!String::from_utf8_lossy(&startup).contains("Ghostty"));
     assert!(startup.windows(8).any(|bytes| bytes == b"\x1b[?1049h"));
 
     terminal.send(b"Offline draft?");

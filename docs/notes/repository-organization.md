@@ -24,6 +24,22 @@ Proselint bundles prose rules with its executable and uses paired examples to ex
 
 The reorganization first identified the public entry points, output paths, and run artifacts that needed to survive a fresh installation. The native port replaced the runtime while retaining the run-folder format and the terminal workflow. [Run folder](../reference/run-folder.md) · [Port verification](rust-port.md)
 
+## Meaning audit re-checks
+
+The editor can fetch another judge reply. Calibration has to decide whether the replies in a saved run justify its result. These paths once disagreed about which passage checks a waiver exempts. They now use the same module to select near-floor failures, request a tiebreak for split readings, and merge the answers. The first reply determines the waiver for the entire audit. [Earlier waiver fix](https://github.com/nicolas-found42/deslopify-me/commit/5ae82e24bf71e352864f991bd2f766456fd43674) · [Re-check policy](../../rust/engine/recheck.rs)
+
+The editor owns provider calls and event order. Replay checks each saved reply against the original question and rejects missing or surplus replies. Both paths have tests for a split reading. Replay also checks that a settled question keeps its value while another question goes to a tiebreak. [Editor tests](../../rust/engine/tests.rs) · [Replay tests](../../rust/calibration/native/tests.rs)
+
+## Style score re-checks
+
+The editor and calibration replay use the same rules to choose which style scores to repeat. During search, all failing scores must be uncertain before the editor requests another reading. A passing unit repeats uncertain scores. Final document verification also repeats a score that passed on the unit and failed on the document. Each parameter settles separately, so one parameter can need a third reading after another has settled on two. [Re-check policy](../../rust/engine/recheck.rs) · [Editor tests](../../rust/engine/tests.rs)
+
+The editor chooses the shuffle seeds and records readings in request order. Replay compares recorded readings against the typed replies, including the number of readings used for each parameter. [Final verification](../../rust/engine/search/terminal.rs) · [Receipt replay tests](../../rust/calibration/native/tests.rs)
+
+## Command output
+
+The output module chooses the encoding, buffering and exit behavior for each kind of command output. An observer text report writes directly. When its reader closes the pipe, the observer exits 1 silently. A small JSON report redirected to the same pipe fails on the final flush, emits a diagnostic, and exits 120. Process tests exercise both paths, help output and the offline preservation check. [Output delivery](../../rust/output.rs) · [Command tests](../../tests/offline_commands.rs)
+
 ## Developer checks
 
 ```sh

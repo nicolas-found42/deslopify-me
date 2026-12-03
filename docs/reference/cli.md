@@ -64,7 +64,7 @@ Opens the app instead of printing a log. With a file, the run starts at once; wi
 deslop --here
 ```
 
-Opens the app in this terminal instead of a new Ghostty window. [`DESLOP_NO_GHOSTTY`](environment.md#DESLOP_NO_GHOSTTY) does the same for every run. See [Quick start: the app](../quick-start/app.md#open-the-app) and [writers and the judge](../learn/writers-and-judge.md).
+The editor uses the current terminal by default. Existing commands can still pass this flag. See [Quick start: the app](../quick-start/app.md#open-the-app) and [writers and the judge](../learn/writers-and-judge.md).
 
 ### `--no-hold`
 

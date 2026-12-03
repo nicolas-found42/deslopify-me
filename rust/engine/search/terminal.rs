@@ -255,37 +255,19 @@ impl<A: EngineApi> Context<'_, A> {
             shuffle_seed,
         };
         let mut scored = self.score(request("final_verification", None)).await?;
-        let mut rechecks: indexmap::IndexSet<_> = self
-            .uncertain(candidate, &scored, scored.keys().cloned())
-            .into_iter()
-            .collect();
-        rechecks.extend(
-            scored
-                .iter()
-                .filter(|(id, score)| {
-                    judged(self.parameter(id))
-                        && **score < self.floors[id.as_str()]
-                        && self.floors[id.as_str()] <= local[id.as_str()]
-                })
-                .map(|(id, _)| id.clone()),
+        let mut rechecks = StyleRechecks::plan(
+            StyleStage::Document(local),
+            &self.style_scores(candidate, &scored),
         );
-        let mut readings: IndexMap<_, _> = rechecks
-            .iter()
-            .map(|id| (id.clone(), vec![scored[id]]))
-            .collect();
-        let mut next = rechecks.into_iter().collect::<Vec<_>>();
         let mut seed = 101;
-        while !next.is_empty() {
+        while rechecks.needs_reply() {
             let reading = self.score(request("final_recheck", Some(seed))).await?;
             seed += 1;
-            next.retain(|id| {
-                let values = readings.get_mut(id).unwrap();
-                values.push(reading[id]);
-                let (score, more) = super::super::recheck_merge(values, self.floors[id]);
-                scored[id] = score;
-                more
-            });
+            rechecks.record(|id| reading[id]);
         }
+        let readings = rechecks
+            .finish(|id, value| scored[id] = value)
+            .expect("all requested document scores collected");
         if !readings.is_empty() {
             self.record_recheck("final_recheck", "document", candidate, &readings, &scored);
         }

@@ -73,7 +73,7 @@ pub(crate) fn path_arg(args: &Value, key: &str) -> PathBuf {
 
 fn print_with_path(before: &str, path: &Path, after: &str) -> Result<()> {
     let path = crate::arguments::display(path);
-    crate::arguments::print_stdout(format_args!("{before}{path}{after}\n"))
+    crate::output::print_paths(format_args!("{before}{path}{after}\n"))
         .map_err(|error| error.to_string())
 }
 
@@ -461,7 +461,7 @@ fn compare_framing(args: &Value) -> Result<()> {
     }
     write_output(&out, encoded + "\n", true)?;
     for (framing, totals) in report["summary"].as_object().unwrap() {
-        crate::arguments::print_line(format_args!(
+        crate::output::print_line(format_args!(
             "{framing:>7}: false accept {}/{}, false reject {}/{}",
             totals["false_accept"], totals["bad"], totals["false_reject"], totals["good"]
         ))?;
@@ -584,7 +584,7 @@ pub fn run(args: &[String]) -> i32 {
     match result {
         Ok(()) => 0,
         Err(error) => {
-            crate::arguments::print_stderr(format_args!("{error}"));
+            crate::output::print_stderr(format_args!("{error}"));
             1
         }
     }

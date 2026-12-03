@@ -765,16 +765,14 @@ impl<A: EngineApi> Context<'_, A> {
         task.status("scoring");
         let mut scores = self.full_score(island, &new, faith, "search", None).await?;
         task.lap("score");
-        let pending = failing(&scores, &self.floors);
-        if !pending.is_empty()
-            && self.uncertain(&new, &scores, pending.iter().cloned()).len() == pending.len()
-        {
+        let rechecks = StyleRechecks::plan(StyleStage::Search, &self.style_scores(&new, &scores));
+        if rechecks.needs_reply() {
             scores = self
                 .recheck(
                     island,
                     &new,
                     scores,
-                    pending,
+                    rechecks,
                     "search_recheck",
                     task.iteration,
                 )
@@ -784,9 +782,10 @@ impl<A: EngineApi> Context<'_, A> {
         let failed: BTreeSet<_> = failing(&scores, &self.floors).into_iter().collect();
         let prior: BTreeSet<_> = original_failures.into_iter().collect();
         let mut near: Vec<_> = self
-            .uncertain(&new, &scores, scores.keys().cloned())
+            .style_scores(&new, &scores)
             .into_iter()
-            .filter(|id| failed.contains(id))
+            .filter(|score| score.uncertain() && failed.contains(score.id))
+            .map(|score| score.id.to_owned())
             .collect();
         near.sort();
         set_fields(

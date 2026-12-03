@@ -71,19 +71,6 @@ pub(crate) fn n_failing(scores: &Scores, floors: &Scores) -> usize {
         .count()
 }
 
-pub fn recheck_merge(readings: &[f64], floor: f64) -> (f64, bool) {
-    match readings {
-        [value] => (*value, true),
-        [a, b] => (a.min(*b), (*a >= floor) != (*b >= floor)),
-        [a, b, c, ..] => {
-            let mut first = [*a, *b, *c];
-            first.sort_by(f64::total_cmp);
-            (first[1], false)
-        }
-        [] => (0.0, true),
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct Entry {
     pub text: String,

@@ -305,8 +305,8 @@ fn write_results(path: &Path, meta: Value, rows: Vec<Value>) -> Result<(), Strin
         observe::render_built(single, &summaries, 170),
     )
     .map_err(file_error)?;
-    crate::arguments::print_line(format_args!("{summary}"))?;
-    crate::arguments::print_stdout(format_args!(
+    crate::output::print_line(format_args!("{summary}"))?;
+    crate::output::print_paths(format_args!(
         "results: {}\n",
         crate::arguments::display(path)
     ))
@@ -410,7 +410,7 @@ pub fn run(args: &[String]) -> i32 {
     match execute(&args) {
         Ok(()) => 0,
         Err(message) => {
-            crate::arguments::print_stderr(format_args!("{message}"));
+            crate::output::print_stderr(format_args!("{message}"));
             1
         }
     }

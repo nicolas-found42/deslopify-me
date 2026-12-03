@@ -218,7 +218,7 @@ pub fn run(args: &[String]) -> i32 {
                 crate::battery::active_policy().map_err(std::io::Error::other)?;
             }
             if truth(&parsed["json"]) {
-                crate::arguments::print_stdout(format_args!(
+                crate::output::print_paths(format_args!(
                     "{}\n",
                     crate::json::dumps_path_keys(&Value::Object(summaries), Some(1))
                 ))
@@ -227,14 +227,7 @@ pub fn run(args: &[String]) -> i32 {
             }
         })
     };
-    match result {
-        Ok(()) => 0,
-        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 1,
-        Err(error) => {
-            crate::arguments::print_stderr(format_args!("deslop-observe: {error}"));
-            1
-        }
-    }
+    crate::output::finish_observer(result)
 }
 
 fn string(value: &Value) -> &str {

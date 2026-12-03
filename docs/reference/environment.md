@@ -38,14 +38,6 @@ The key for [`opencode-go`](providers.md#opencode-go) writers. See [the writer t
 
 ## The app
 
-### `DESLOP_NO_GHOSTTY`
-
-Any value keeps the app in the current terminal instead of opening a Ghostty window, like [`--here`](cli.md#--here). See [Quick start: the app](../quick-start/app.md#open-the-app) and [the writer team](../learn/writer-team.md).
-
-### `TERM_PROGRAM`
-
-Set by the terminal. When it is `ghostty`, the app is already in Ghostty and opens in place. See [Quick start: the app](../quick-start/app.md#open-the-app) and [the writer team](../learn/writer-team.md).
-
 ### `TEXTUAL_ANIMATIONS`
 
 `none` turns off the run screen's fading and blinking. See [the search](../learn/search.md#the-best-text-and-the-archive).

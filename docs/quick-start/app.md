@@ -26,10 +26,10 @@ Use the same terminal for the next command. If you open another terminal later, 
 ## Open the app
 
 ```sh
-deslop --here
+deslop
 ```
 
-[`--here`](../reference/cli.md#--here) opens Setup in the same terminal. On macOS, the app can open in a new Ghostty window when you leave out this option. Choose **How to use the app** or press [**F1**](../reference/keys.md#app-help) for help.
+Setup opens in the terminal where you run the command. Choose **How to use the app** or press [**F1**](../reference/keys.md#app-help) for help.
 
 ![Setup with the text box, Start run button, and optional writer team and run settings](../assets/tui-setup.svg)
 

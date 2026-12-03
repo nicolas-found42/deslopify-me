@@ -1,70 +1,12 @@
 //! Command-line editing, offline preservation checks and interactive launch.
-use crate::{arguments, cli, json, runner};
+use crate::{arguments, cli, json, output, runner};
 use std::{
-    env, fs,
+    fs,
     io::{self, IsTerminal, Read},
-    path::PathBuf,
-    process::{Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
-
-fn shell_quote(value: &str) -> String {
-    if !value.is_empty()
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
-    {
-        value.into()
-    } else {
-        format!("'{}'", value.replace('\'', "'\"'\"'"))
-    }
-}
-
-fn open_ghostty(args: &[String]) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let apps = [
-        PathBuf::from("/Applications/Ghostty.app"),
-        crate::home_dir()
-            .unwrap_or_default()
-            .join("Applications/Ghostty.app"),
-    ];
-    let Some(app) = apps.iter().find(|p| p.exists()) else {
-        return false;
-    };
-    let (Ok(exe), Ok(cwd)) = (env::current_exe(), env::current_dir()) else {
-        return false;
-    };
-    let command = format!(
-        "cd {} && exec {}",
-        shell_quote(&arguments::display(&cwd)),
-        std::iter::once(shell_quote(&arguments::display(&exe)))
-            .chain(args.iter().map(|s| shell_quote(s)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    Command::new("open")
-        .args(["-n", "-a"])
-        .arg(app)
-        .args([
-            "--args",
-            "--wait-after-command=true",
-            "--window-width=170",
-            "--window-height=50",
-            "-e",
-            "/bin/zsh",
-            "-c",
-        ])
-        .arg(arguments::os_string(&command))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
-}
 
 enum ReadError {
     Encoding(String),
@@ -107,17 +49,17 @@ fn check_against(original: &str, input: &str, profile: &str) -> i32 {
     match checked {
         Ok(report) => {
             let output = json::dumps_escaped(&report, Some(2)) + "\n";
-            arguments::finish_stdio_stdout(
+            output::finish_check(
                 &output,
                 i32::from(report["deterministic_checks_passed"] != true),
             )
         }
         Err(ReadError::Encoding(message)) => {
-            arguments::print_stdio_stderr(&message);
+            output::print_stdio_stderr(&message);
             2
         }
         Err(ReadError::Io(e)) => {
-            arguments::print_stdio_stderr(&format!(
+            output::print_stdio_stderr(&format!(
                 "Cannot read check input: {}",
                 crate::os_reason(&e)
             ));
@@ -146,7 +88,7 @@ fn wait(run: &mut runner::Run) -> Result<String, String> {
         if !stopping {
             let snap = run.state.snapshot();
             for (time, msg, _) in snap.logq.iter().skip(shown) {
-                arguments::print_stderr(format_args!("[{time:5.1}s] {msg}"));
+                output::print_stderr(format_args!("[{time:5.1}s] {msg}"));
             }
             shown = snap.logq.len();
         }
@@ -157,11 +99,11 @@ fn wait(run: &mut runner::Run) -> Result<String, String> {
         if receiver.recv_timeout(interval).is_ok() {
             if stopping {
                 run.state.request_abort();
-                arguments::print_stderr(format_args!("stopping now: dropping the tries in flight"));
+                output::print_stderr(format_args!("stopping now: dropping the tries in flight"));
                 deadline = Some(Instant::now() + Duration::from_secs(60));
             } else {
                 run.state.request_stop();
-                arguments::print_stderr(format_args!(
+                output::print_stderr(format_args!(
                     "stop requested: finishing this round, then writing the report (Ctrl-C again to stop now)"
                 ));
                 deadline = Some(Instant::now() + Duration::from_secs(120));
@@ -170,7 +112,7 @@ fn wait(run: &mut runner::Run) -> Result<String, String> {
         }
     }
     for (time, msg, _) in run.state.snapshot().logq.iter().skip(shown) {
-        arguments::print_stderr(format_args!("[{time:5.1}s] {msg}"));
+        output::print_stderr(format_args!("[{time:5.1}s] {msg}"));
     }
     handler.close();
     let _ = listener.join();
@@ -201,29 +143,15 @@ pub fn run(args: &[String]) -> i32 {
     }
     let interactive = input.is_none() && io::stdin().is_terminal();
     let tui = interactive || options["tui"] == true;
-    if tui
-        && input != Some("-")
-        && options["here"] != true
-        && env::var("TERM_PROGRAM").as_deref() != Ok("ghostty")
-        && env::var_os("DESLOP_NO_GHOSTTY").is_none_or(|s| s.is_empty())
-    {
-        if open_ghostty(args) {
-            arguments::print_stderr(format_args!("Opened in Ghostty."));
-            return 0;
-        }
-        arguments::print_stderr(format_args!(
-            "Ghostty was not found or would not open; using this terminal."
-        ));
-    }
     if input == Some("-") && io::stdin().is_terminal() {
-        arguments::print_stderr(format_args!(
+        output::print_stderr(format_args!(
             "Give a file, or pipe text in: pbpaste | {} -   (or run with no input to open the app)",
             crate::command_name()
         ));
         return 2;
     }
     if tui && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        arguments::print_stderr(format_args!(
+        output::print_stderr(format_args!(
             "The app needs a terminal for its keyboard and screen, so it cannot read its text from a pipe or write to one. Give a file, or run it in a terminal."
         ));
         return 2;
@@ -236,16 +164,16 @@ pub fn run(args: &[String]) -> i32 {
     } else {
         match read(input.filter(|s| !s.is_empty()).unwrap_or("-"), false) {
             Ok(text) if crate::preservation::is_blank(&text.value) => {
-                arguments::print_stdio_stderr("The input is empty.");
+                output::print_stdio_stderr("The input is empty.");
                 return 2;
             }
             Ok(text) => text,
             Err(ReadError::Encoding(error)) => {
-                arguments::print_stdio_stderr(&error);
+                output::print_stdio_stderr(&error);
                 return 2;
             }
             Err(ReadError::Io(e)) => {
-                arguments::print_stdio_stderr(&format!(
+                output::print_stdio_stderr(&format!(
                     "Cannot read {}: {}. Give the path of a text file, or pipe text in with -",
                     arguments::backslash_replace(input.unwrap_or("None")),
                     crate::os_reason(&e)
@@ -257,7 +185,7 @@ pub fn run(args: &[String]) -> i32 {
     let settings = match runner::settings_from_args(&options, interactive) {
         Ok(s) => s,
         Err(e) => {
-            arguments::print_stdio_stderr(&e);
+            output::print_stdio_stderr(&e);
             return 2;
         }
     };
@@ -266,10 +194,10 @@ pub fn run(args: &[String]) -> i32 {
         if let Err(error) =
             runner::reserve_unencodable_input(&settings, &input_text.value, out_dir.as_deref())
         {
-            arguments::print_stderr(format_args!("{}", arguments::backslash_replace(&error)));
+            output::print_stderr(format_args!("{}", arguments::backslash_replace(&error)));
             return 2;
         }
-        arguments::print_stderr(format_args!(
+        output::print_stderr(format_args!(
             "Cannot save input.txt: standard input contains invalid UTF-8 at byte {offset}. Convert the input to UTF-8 and try again."
         ));
         return 1;
@@ -281,7 +209,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut run = match runner::start(&settings, &text, out_dir.as_deref()) {
         Ok(r) => r,
         Err(e) => {
-            arguments::print_stdio_stderr(&e);
+            output::print_stdio_stderr(&e);
             return 2;
         }
     };
@@ -295,12 +223,12 @@ pub fn run(args: &[String]) -> i32 {
         } else {
             snap.outcome
         };
-        arguments::print_stderr(format_args!("{error}"));
+        output::print_stderr(format_args!("{error}"));
         return 1;
     }
     match runner::deliver(&run, &options) {
         Ok(false) => {
-            arguments::print_stderr(format_args!(
+            output::print_stderr(format_args!(
                 "no result: {}",
                 if snap.outcome.is_empty() {
                     snap.status
@@ -311,18 +239,18 @@ pub fn run(args: &[String]) -> i32 {
             return 1;
         }
         Err(error) => {
-            arguments::print_stderr(format_args!("{error}"));
+            output::print_stderr(format_args!("{error}"));
             return 1;
         }
         Ok(true) => {}
     }
     if options["output"].is_null() && options["copy"] != true {
-        if let Err(e) = arguments::write_stdio_stdout(&run.output()) {
-            arguments::print_stdio_stderr(&e.to_string());
+        if let Err(e) = output::write_edit(&run.output()) {
+            output::print_stdio_stderr(&e.to_string());
             return 1;
         }
     }
-    arguments::print_stderr(format_args!(
+    output::print_stderr(format_args!(
         "{}\nreport: {}  cost: ${:.4}",
         snap.outcome,
         arguments::backslash_replace(&arguments::display(&run.out_dir.join("report.md"))),

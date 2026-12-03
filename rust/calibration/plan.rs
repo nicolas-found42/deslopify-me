@@ -171,7 +171,7 @@ pub(super) fn run_plan(args: &Value, default_parameters: usize) -> Result<()> {
     } else {
         human_format(&result)
     };
-    crate::arguments::print_line(format_args!("{output}"))
+    crate::output::print_line(format_args!("{output}"))
 }
 
 pub(super) fn run_template(args: &Value) -> Result<()> {

@@ -15,6 +15,7 @@ enum Scenario {
     UncertainMeaning,
     FailedDocument,
     ContradictsUnit,
+    MixedFinalRechecks,
     WrongScoreBinding,
     Unpriced,
 }
@@ -56,13 +57,44 @@ impl EngineApi for Fixture {
         {
             scores.insert("voice".into(), 0.2);
         }
-        let records =
-            matches!(self.scenario, Scenario::WrongScoreBinding).then(|| {
-                scores.iter().map(|(id, score)| (id.clone(), json!({
-                "parameter": id, "score": score, "candidate_hash": "other candidate",
-                "original_hash": battery::text_hash(request.original)
-            }))).collect()
-            });
+        let mixed_final = matches!(self.scenario, Scenario::MixedFinalRechecks)
+            && matches!(request.stage, "final_verification" | "final_recheck");
+        let mut plain_confidence = 0.99;
+        if mixed_final {
+            let (voice, plain, pep) = match (request.stage, request.shuffle_seed) {
+                ("final_verification", None) => {
+                    plain_confidence = 0.1;
+                    (0.1, 1.0, 0.999)
+                }
+                ("final_recheck", Some(101)) => (0.2, 0.0, 0.1),
+                ("final_recheck", Some(102)) => (0.01, 0.9, 0.1),
+                _ => panic!("unexpected final style recheck: {:?}", request.shuffle_seed),
+            };
+            for (id, score) in [("voice", voice), ("plain", plain), ("pep", pep)] {
+                scores.insert(id.into(), score);
+            }
+        }
+        let wrong_binding = matches!(self.scenario, Scenario::WrongScoreBinding);
+        let records = (wrong_binding || mixed_final).then(|| {
+            let candidate_hash = if wrong_binding {
+                "other candidate".into()
+            } else {
+                battery::text_hash(request.text)
+            };
+            scores
+                .iter()
+                .map(|(id, score)| {
+                    (
+                        id.clone(),
+                        json!({
+                            "parameter": id, "score": score, "candidate_hash": candidate_hash,
+                            "original_hash": battery::text_hash(request.original),
+                            "confidence": if id == "plain" { plain_confidence } else { 0.99 },
+                        }),
+                    )
+                })
+                .collect()
+        });
         Ok(ScoreResponse {
             scores,
             cost: 0.001,
@@ -141,6 +173,14 @@ impl EngineApi for Fixture {
             },
             timing: None,
         })
+    }
+
+    fn evidence_origin(&self) -> &str {
+        if matches!(self.scenario, Scenario::MixedFinalRechecks) {
+            crate::providers::FIXTURE_JEV_ORIGIN
+        } else {
+            "injected"
+        }
     }
 }
 
@@ -338,6 +378,39 @@ async fn failed_global_verification_cannot_inherit_unit_acceptance() {
         fixture.called().last().unwrap(),
         &format!("score:final_recheck:{REWRITE}")
     );
+}
+
+#[tokio::test]
+async fn final_style_rechecks_record_only_the_rounds_each_score_needs() {
+    let (config, state) = setup(SOURCE);
+    let fixture = Fixture::new(Scenario::MixedFinalRechecks);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        REWRITE
+    );
+    let final_state = state.snapshot();
+    assert_eq!(final_state.outcome_code, "FAIL");
+    assert_eq!(final_state.scores["voice"], 0.1);
+    assert_eq!(final_state.scores["plain"], 0.9);
+    assert_eq!(final_state.scores["pep"], 0.999);
+    #[cfg(feature = "parity-fixtures")]
+    {
+        let receipt = &final_state.evaluation_metadata["native_final_score_receipt"];
+        assert_eq!(
+            receipt["evidence_origin"],
+            crate::providers::FIXTURE_JEV_ORIGIN
+        );
+        assert_eq!(receipt["local_scores"]["voice"], 0.999);
+        let readings = &receipt["final_recheck_readings"];
+        assert_eq!(
+            readings.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["plain", "voice"]
+        );
+        assert_eq!(
+            *readings,
+            json!({"plain": [1.0, 0.0, 0.9], "voice": [0.1, 0.2]})
+        );
+    }
 }
 
 #[tokio::test]

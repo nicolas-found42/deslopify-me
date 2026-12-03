@@ -1,1 +1,3 @@
 # Pages and anchors that moved: "<old url> <new url>", one per line. Keep every line for good.
+reference/environment/#DESLOP_NO_GHOSTTY quick-start/app/#open-the-app
+reference/environment/#TERM_PROGRAM quick-start/app/#open-the-app

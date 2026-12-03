@@ -12,7 +12,7 @@ use crate::{
         self, NATIVE_SCORER_ORIGIN, Param, ProductionScorer, canonical_digest,
         evaluation::{AnswerOptions, Evaluate, SCHEMA_VERSION, answer_record, evaluate},
     },
-    engine::{LOW_CONFIDENCE, RECHECK_BAND, recheck_merge},
+    engine::{AuditRechecks, LOW_CONFIDENCE, Scores, StyleRechecks, StyleScore, StyleStage},
     preservation,
     providers::{
         noul, production_occurrence_questions, production_questions, receipt_score_state_matches,
@@ -404,33 +404,17 @@ fn replay_audit(values: BTreeMap<String, Vec<f64>>) -> Result<preservation::Audi
             .map(|(id, readings)| (id.clone(), json!(readings[0])))
             .collect(),
     };
-    // The editor repeats only the failed mandatory checks near the floor. Waiver
-    // questions always keep their initial typed replies, including low answers.
-    let floor = preservation::AUTO_ACCEPT;
-    let mut pending: Vec<_> = audit
-        .checked()
-        .into_iter()
-        .filter_map(|(id, value)| (value.as_f64().unwrap() < floor).then_some(id))
-        .collect();
-    if pending
-        .iter()
-        .any(|id| values[id][0] < floor - RECHECK_BAND)
-    {
-        return Err("saved semantic evidence failed its mandatory floor".into());
-    }
-    for shot in 2..=shots {
-        if pending.is_empty() {
+    let mut rechecks =
+        AuditRechecks::start(&audit).ok_or("saved semantic evidence failed its mandatory floor")?;
+    for shot in 1..shots {
+        if !rechecks.needs_reply() {
             return Err("saved semantic evidence contains unused replies".into());
         }
-        pending.retain(|id| {
-            let (merged, again) = recheck_merge(&values[id][..shot], floor);
-            audit.probabilities.insert(id.clone(), json!(merged));
-            again
-        });
+        rechecks = rechecks.with_reply(|id| Ok(values[id][shot]))?;
     }
-    if !pending.is_empty() {
-        return Err("saved semantic audit is missing a mandatory repeat or tiebreaker".into());
-    }
+    rechecks
+        .finish(&mut audit)
+        .ok_or("saved semantic audit is missing a mandatory repeat or tiebreaker")?;
     if !audit.accepted() {
         return Err(format!(
             "saved semantic evidence failed the mandatory checks: {}",
@@ -493,6 +477,27 @@ fn low_confidence(set: &ScoreSet<'_>, id: &str) -> bool {
     })
 }
 
+fn style_recheck_inputs<'a>(
+    scores: &'a BTreeMap<String, f64>,
+    params: &[Param],
+    set: &ScoreSet<'_>,
+) -> Vec<StyleScore<'a>> {
+    scores
+        .iter()
+        .map(|(id, &value)| StyleScore {
+            id,
+            value,
+            floor: params
+                .iter()
+                .find(|p| &p.id == id)
+                .expect("verified style parameter")
+                .floor(),
+            judged: true, // style_scores has already selected the judged parameters.
+            low_confidence: low_confidence(set, id),
+        })
+        .collect()
+}
+
 fn replay_unit_style(
     sets: &[&ScoreSet<'_>],
     source: &str,
@@ -506,37 +511,21 @@ fn replay_unit_style(
         .filter(|(initial, _)| initial.stage == "search")
         .ok_or("saved unit lacks its first typed score set")?;
     let mut scores = style_scores(initial, params, source, candidate, profile, declared_allow)?;
-    let floors: BTreeMap<_, _> = params
-        .iter()
-        .map(|param| (param.id.as_str(), param.floor()))
-        .collect();
     let repeat = |sets: &[&ScoreSet<'_>],
-                  pending: Vec<String>,
+                  mut rechecks: StyleRechecks,
                   scores: &mut BTreeMap<String, f64>|
      -> Result<()> {
-        let mut reads: BTreeMap<_, _> = pending
-            .into_iter()
-            .map(|id| (id.clone(), vec![scores[&id]]))
-            .collect();
         for set in sets {
-            if reads.is_empty() {
+            if !rechecks.needs_reply() {
                 return Err("saved unit has unexpected repeatability scoring requests".into());
             }
             let typed = style_scores(set, params, source, candidate, profile, declared_allow)?;
-            reads.retain(|id, seen| {
-                seen.push(typed[id]);
-                let (value, pending) = recheck_merge(seen, floors[id.as_str()]);
-                scores.insert(id.clone(), value);
-                pending
-            });
+            rechecks.record(|id| typed[id]);
         }
-        if !reads.is_empty() {
-            return Err("saved unit repeatability scoring requests are incomplete".into());
-        }
+        rechecks
+            .finish(|id, value| *scores.get_mut(id).unwrap() = value)
+            .ok_or("saved unit repeatability scoring requests are incomplete")?;
         Ok(())
-    };
-    let uncertain = |set: &ScoreSet<'_>, scores: &BTreeMap<String, f64>, id: &str| {
-        (scores[id] - floors[id]).abs() < RECHECK_BAND || low_confidence(set, id)
     };
     let search_end = remaining
         .iter()
@@ -546,29 +535,21 @@ fn replay_unit_style(
     if repeated.iter().any(|set| set.stage != "repeatability") {
         return Err("saved unit mixes repeatability and unrelated style requests".into());
     }
-    let mut failing: Vec<_> = scores
-        .iter()
-        .filter(|(id, score)| **score < floors[id.as_str()])
-        .map(|(id, _)| id.clone())
-        .collect();
-    if source == candidate || failing.iter().any(|id| !uncertain(initial, &scores, id)) {
-        failing.clear();
-    }
-    repeat(search, failing, &mut scores)?;
-    let last_search = search.last().unwrap_or(initial);
-    let pending = if scores
-        .iter()
-        .all(|(id, score)| *score >= floors[id.as_str()])
-    {
-        scores
-            .keys()
-            .filter(|id| uncertain(last_search, &scores, id))
-            .cloned()
-            .collect()
+    let search_plan = if source == candidate {
+        StyleRechecks::default()
     } else {
-        Vec::new()
+        StyleRechecks::plan(
+            StyleStage::Search,
+            &style_recheck_inputs(&scores, params, initial),
+        )
     };
-    repeat(repeated, pending, &mut scores)?;
+    repeat(search, search_plan, &mut scores)?;
+    let last_search = search.last().unwrap_or(initial);
+    let repeatability = StyleRechecks::plan(
+        StyleStage::Repeatability,
+        &style_recheck_inputs(&scores, params, last_search),
+    );
+    repeat(repeated, repeatability, &mut scores)?;
     Ok(scores)
 }
 
@@ -694,25 +675,23 @@ fn fresh_scores(
     let evidence = saved["final_recheck_readings"]
         .as_object()
         .ok_or("invalid final recheck receipts")?;
-    let mut required = HashSet::new();
-    for (id, score) in &scores {
-        let floor = params.iter().find(|p| &p.id == id).unwrap().floor();
-        let low_confidence = low_confidence(first, id);
-        let local = saved["local_scores"][id]
-            .as_f64()
-            .ok_or("missing local score at final verification")?;
-        if (score - floor).abs() < RECHECK_BAND
-            || low_confidence
-            || (*score < floor && floor <= local)
-        {
-            required.insert(id.as_str());
-        }
-    }
-    if evidence.len() != required.len() || !evidence.keys().all(|id| required.contains(id.as_str()))
+    let local = scores
+        .keys()
+        .map(|id| {
+            let value = saved["local_scores"][id]
+                .as_f64()
+                .ok_or("missing local score at final verification")?;
+            Ok((id.clone(), value))
+        })
+        .collect::<Result<Scores>>()?;
+    let mut rechecks = StyleRechecks::plan(
+        StyleStage::Document(&local),
+        &style_recheck_inputs(&scores, params, first),
+    );
+    if evidence.len() != rechecks.ids().len() || !rechecks.ids().all(|id| evidence.contains_key(id))
     {
         return Err("saved final rechecks do not cover the parameters requiring a repeat".into());
     }
-    let mut open = BTreeMap::new();
     for (id, values) in evidence {
         let readings = values
             .as_array()
@@ -723,40 +702,32 @@ fn fresh_scores(
                 "{id}: final recheck is disconnected from the initial score"
             ));
         }
-        open.insert(id.as_str(), vec![scores[id]]);
     }
     for set in matches {
-        if set.stage != "final_recheck" || !check_scope(set) || open.is_empty() {
+        if set.stage != "final_recheck" || !check_scope(set) || !rechecks.needs_reply() {
             return Err("unexpected final score set or extra recheck receipt".into());
         }
         let reading = style_scores(set, params, source, candidate, profile, declared_allow)?;
-        let mut finish = Vec::new();
-        for (&id, observed) in &mut open {
+        // Report faults in saved receipts in parameter order.
+        let mut pending: Vec<_> = rechecks.pending().collect();
+        pending.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        for (id, row) in pending {
             let expected = evidence[id].as_array().unwrap();
             let value = reading[id];
-            if expected.get(observed.len()).and_then(Value::as_f64) != Some(value) {
+            if expected.get(row.len()).and_then(Value::as_f64) != Some(value) {
                 return Err(format!(
                     "{id}: saved final recheck differs from the typed response"
                 ));
             }
-            observed.push(value);
-            let floor = params.iter().find(|p| p.id == id).unwrap().floor();
-            let (merged, more) = recheck_merge(observed, floor);
-            if !more {
-                if expected.len() != observed.len() {
-                    return Err(format!("{id}: saved final recheck has unused responses"));
-                }
-                scores.insert(id.to_owned(), merged);
-                finish.push(id);
+            row.push(value);
+            if !row.needs_reply() && row.len() != expected.len() {
+                return Err(format!("{id}: saved final recheck has unused responses"));
             }
         }
-        for id in finish {
-            open.remove(id);
-        }
     }
-    if !open.is_empty() {
-        return Err("saved final rechecks are incomplete".into());
-    }
+    rechecks
+        .finish(|id, value| *scores.get_mut(id).unwrap() = value)
+        .ok_or("saved final rechecks are incomplete")?;
     let audit_scope = if alternatives_for(source, context)?.len() > 1 {
         "document"
     } else {
