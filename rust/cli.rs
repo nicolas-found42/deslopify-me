@@ -465,9 +465,8 @@ impl Action {
 }
 
 enum Outcome {
-    Help,
     Error(String),
-    ChildError(i32),
+    Exit(i32),
 }
 
 #[derive(Clone, Copy)]
@@ -658,8 +657,11 @@ fn store(
     attrs: &mut Map<String, Value>,
 ) -> Result<(), Outcome> {
     if action.kind == "Help" {
-        print!("{}", parser.help(width(), color_enabled()));
-        return Err(Outcome::Help);
+        let help = parser.help(width(), color_enabled());
+        return Err(Outcome::Exit(crate::arguments::finish_stdout(
+            help.as_bytes(),
+            0,
+        )));
     }
     let value = if let Some(text) = argument {
         action.value(text).map_err(Outcome::Error)?
@@ -734,8 +736,7 @@ fn consume(
                     index = start + 1;
                     if let Some(child) = parser.children.get(value) {
                         attrs.extend(defaults(child));
-                        consume(child, &args[index..], attrs, extras)
-                            .map_err(Outcome::ChildError)?;
+                        consume(child, &args[index..], attrs, extras).map_err(Outcome::Exit)?;
                         break;
                     }
                     if matches!(tokens.get(index), Some(Token::Delimiter)) {
@@ -762,9 +763,8 @@ fn consume(
     })();
     match result {
         Ok(()) => Ok(()),
-        Err(Outcome::Help) => Err(0),
         Err(Outcome::Error(message)) => Err(parser.error(&message)),
-        Err(Outcome::ChildError(code)) => Err(code),
+        Err(Outcome::Exit(code)) => Err(code),
     }
 }
 

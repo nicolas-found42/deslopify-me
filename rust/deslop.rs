@@ -144,8 +144,11 @@ fn check_against(original: &str, input: &str, profile: &str) -> i32 {
     })();
     match checked {
         Ok(report) => {
-            println!("{}", json::dumps_escaped(&report, Some(2)));
-            i32::from(report["deterministic_checks_passed"] != true)
+            let output = json::dumps_escaped(&report, Some(2)) + "\n";
+            arguments::finish_stdout(
+                output.as_bytes(),
+                i32::from(report["deterministic_checks_passed"] != true),
+            )
         }
         Err(ReadError::Encoding(message)) => {
             eprintln!("{}", arguments::backslash_replace(&message));

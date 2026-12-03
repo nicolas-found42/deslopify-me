@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -26,6 +27,7 @@ class Case:
     columns: str = "80"
     symlinks: dict[str, str] = field(default_factory=dict)
     environment: dict[str, str] = field(default_factory=dict)
+    closed_stdout: bool = False
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,9 @@ def supports_raw_paths() -> bool:
 def checks(reference_project: Path) -> Iterable[Case]:
     for command in COMMANDS:
         yield Case(command, "help", ("--help",))
+        yield Case(
+            command, "help with a closed pipe", ("--help",), 120, closed_stdout=True
+        )
         yield Case(command, "help at narrower width", ("--help",), columns="56")
         yield Case(command, "help at very narrow width", ("--help",), columns="20")
         yield Case(command, "help at wide width", ("--help",), columns="140")
@@ -65,6 +70,15 @@ def checks(reference_project: Path) -> Iterable[Case]:
     sample = b"The sample had 24 participants.\n"
     original = {"original.txt": sample}
     offline = ("--check-against", "original.txt")
+    yield Case(
+        "deslop",
+        "offline report with a closed pipe",
+        offline,
+        120,
+        files=original,
+        stdin=sample,
+        closed_stdout=True,
+    )
     yield Case(
         "deslop",
         "unchanged file",
@@ -522,14 +536,21 @@ def run(launch: Launcher, case: Case, work: Path) -> Receipt:
         **case.environment,
     }
     try:
-        process = subprocess.run(
-            [*launch(case), *case.args],
-            cwd=work,
-            env=env,
-            capture_output=True,
-            input=case.stdin,
-            timeout=30,
-        )
+        with ExitStack() as streams:
+            output = subprocess.PIPE
+            if case.closed_stdout:
+                reader, writer = os.pipe()
+                os.close(reader)
+                output = streams.enter_context(os.fdopen(writer, "wb"))
+            process = subprocess.run(
+                [*launch(case), *case.args],
+                cwd=work,
+                env=env,
+                stdout=output,
+                stderr=subprocess.PIPE,
+                input=case.stdin,
+                timeout=30,
+            )
         paths = list(work.rglob("*"))
         files = {
             path.relative_to(work).as_posix()
@@ -545,7 +566,7 @@ def run(launch: Launcher, case: Case, work: Path) -> Receipt:
             if path.is_symlink()
         }
         return Receipt(
-            process.returncode, process.stdout, process.stderr, files, symlinks
+            process.returncode, process.stdout or b"", process.stderr, files, symlinks
         )
     finally:
         shutil.rmtree(work)

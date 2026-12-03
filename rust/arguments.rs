@@ -151,6 +151,26 @@ pub fn print_stdout(args: Arguments<'_>) -> io::Result<()> {
     io::stdout().lock().write_all(&encode(&text))
 }
 
+/// The reference buffers ordinary command output and reports a failed final
+/// stdout flush with exit status 120. A pipe reader can exit before we write.
+pub(crate) fn finish_stdout(bytes: &[u8], status: i32) -> i32 {
+    let mut out = io::stdout().lock();
+    if let Err(error) = out.write_all(bytes).and_then(|_| out.flush()) {
+        let class = match error.kind() {
+            io::ErrorKind::BrokenPipe => "BrokenPipeError",
+            _ => "OSError",
+        };
+        let mut err = io::stderr().lock();
+        let _ = writeln!(err, "Exception ignored while flushing sys.stdout:");
+        let number = error
+            .raw_os_error()
+            .map_or(String::new(), |n| format!("[Errno {n}] "));
+        let _ = writeln!(err, "{class}: {number}{}", crate::os_reason(&error));
+        return 120;
+    }
+    status
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
