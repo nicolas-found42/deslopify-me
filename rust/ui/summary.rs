@@ -1,6 +1,6 @@
 //! Console report printed after leaving the terminal app.
 
-use super::policy::{Parameter, parameters};
+use super::policy::{ParameterScore, Scorecard, valid_score};
 use super::terminal::width;
 use crate::{engine::Snapshot, observe::wrap_terminal, preservation::word_count};
 use std::{
@@ -123,12 +123,14 @@ impl Console {
         }
     }
 
-    fn low_scores(&self, output: &mut String, low: &[(&Parameter<'_>, Option<f64>, Option<f64>)]) {
+    fn low_scores(&self, output: &mut String, low: &[(ParameterScore<'_>, Option<f64>)]) {
         let headings = ["score", "needs", "best any candidate", "parameter"];
         let mut data = vec![headings.map(str::to_owned)];
-        for &(param, score, best) in low {
+        for &(row, best) in low {
+            let param = row.parameter;
             data.push([
-                score.map_or_else(|| "missing/invalid".into(), |n| format!("{n:.2}")),
+                row.value
+                    .map_or_else(|| "missing/invalid".into(), |n| format!("{n:.2}")),
                 format!("{:.2}", param.floor),
                 best.map_or_else(|| "—".into(), |n| format!("{n:.2}")),
                 param.question.to_owned(),
@@ -190,10 +192,6 @@ impl Console {
     }
 }
 
-fn valid(score: Option<&f64>) -> Option<f64> {
-    score.copied().filter(|n| (0.0..=1.0).contains(n))
-}
-
 pub fn print(st: &Snapshot, out_dir: &std::path::Path) {
     let out = render(st, out_dir, Console::new());
     let _ = io::stdout().lock().write_all(out.as_bytes());
@@ -224,44 +222,35 @@ fn render(st: &Snapshot, out_dir: &std::path::Path, console: Console) -> String 
         word_count(&st.text)
     );
     console.panel(&mut out, &title, &st.text, "36", "");
-    let params = parameters(st);
-    let scores: Vec<_> = params
-        .iter()
-        .map(|param| valid(st.scores.get(param.id)))
-        .collect();
-    let passing = scores
-        .iter()
-        .zip(params.iter())
-        .filter(|(score, param)| score.is_some_and(|n| n >= param.floor))
-        .count();
-    let mean = if scores.iter().all(Option::is_some) && !scores.is_empty() {
-        format!(
-            "{:.3}",
-            scores.iter().flatten().sum::<f64>() / scores.len() as f64
-        )
-    } else {
-        "unavailable".into()
-    };
+    let card = Scorecard::document(st);
+    let (passing, total) = card.pass_count();
+    let mean = card
+        .diagnostic_mean()
+        .map_or_else(|| "unavailable".into(), |mean| format!("{mean:.3}"));
     let overview = format!(
-        "{} · {passing}/{} mandatory parameters pass · diagnostic mean {mean} · rounds {} · {} · ${:.4}",
+        "{} · {passing}/{total} mandatory parameters pass · diagnostic mean {mean} · rounds {} · {} · ${:.4}",
         st.outcome_code,
-        params.len(),
         st.iteration,
         super::dashboard::mmss(st.elapsed),
         st.cost_jev + st.cost_gen
     );
     console.highlight(&mut out, &overview);
-    let mut low: Vec<_> = params
-        .iter()
-        .zip(scores)
-        .filter(|(param, score)| score.is_none_or(|n| n < param.floor))
-        .map(|(param, score)| (param, score, valid(st.best_seen.get(param.id))))
+    let mut low: Vec<_> = card
+        .rows
+        .into_iter()
+        .filter(|row| !row.passes())
+        .map(|row| {
+            (
+                row,
+                st.best_seen
+                    .get(row.parameter.id)
+                    .copied()
+                    .filter(valid_score),
+            )
+        })
         .collect();
     if !low.is_empty() {
-        let margin = |param: &Parameter<'_>, score: Option<f64>| {
-            score.map_or(f64::NEG_INFINITY, |n| n - param.floor)
-        };
-        low.sort_by(|a, b| margin(a.0, a.1).total_cmp(&margin(b.0, b.1)));
+        low.sort_by(|(a, _), (b, _)| a.by_margin(b));
         console.low_scores(&mut out, &low);
     }
     if st
@@ -304,6 +293,39 @@ fn render(st: &Snapshot, out_dir: &std::path::Path, console: Console) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_orders_missing_and_invalid_scores_before_measured_failures() {
+        let mut st = super::super::policy::custom_snapshot();
+        st.evaluation_metadata["parameters"] = serde_json::json!([
+            {"id":"low", "label":"Low", "q":"Measured failure", "threshold":0.7},
+            {"id":"absent", "label":"Absent", "q":"Missing score", "threshold":0.1},
+            {"id":"bad", "label":"Bad", "q":"Invalid score", "threshold":0.3},
+            {"id":"equal", "label":"Equal", "q":"At floor", "threshold":0.0}
+        ]);
+        st.scores.extend([
+            ("low".into(), 0.4),
+            ("bad".into(), f64::NAN),
+            ("equal".into(), 0.0),
+        ]);
+        let shown = render(
+            &st,
+            std::path::Path::new("run"),
+            Console {
+                width: 150,
+                styles: false,
+                color: false,
+                truecolor: false,
+            },
+        );
+        assert!(shown.contains("1/4 mandatory parameters pass"));
+        assert!(shown.contains("diagnostic mean unavailable"));
+        let missing = shown.find("Missing score").unwrap();
+        let invalid = shown.find("Invalid score").unwrap();
+        let low = shown.find("Measured failure").unwrap();
+        assert!(missing < invalid && invalid < low);
+        assert!(!shown.contains("At floor"));
+    }
 
     #[test]
     fn custom_policy_controls_summary_pass_count_and_failure_question() {

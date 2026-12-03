@@ -1,6 +1,6 @@
 //! Fail-closed scoring records and certification.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
@@ -31,6 +31,18 @@ pub fn validate_scores<'a>(
     scores: &Value,
     expected: impl IntoIterator<Item = &'a str>,
 ) -> Result<Map<String, Value>, String> {
+    collect_scores(scores, expected)
+}
+
+// JSON records and numeric maps share one manifest check and one ID order.
+pub(crate) fn collect_scores<'a, V, M>(
+    scores: &Value,
+    expected: impl IntoIterator<Item = &'a str>,
+) -> Result<M, String>
+where
+    V: From<f64>,
+    M: FromIterator<(String, V)>,
+{
     let Some(scores) = scores.as_object() else {
         return Err("Scores must be a mapping keyed by every parameter ID".into());
     };
@@ -287,13 +299,11 @@ pub fn evaluate(scores: &Value, floors: &Value, options: Evaluate<'_>) -> Value 
     let mut parameters = Map::new();
     let empty = Map::new();
     let floors = floors.as_object().unwrap_or(&empty);
-    let checked = match validate_scores(scores, floors.keys().map(String::as_str)) {
-        Ok(checked) => !checked.is_empty(),
-        Err(error) => {
-            errors.push(error);
-            false
-        }
-    };
+    let checked: Result<BTreeMap<String, f64>, _> =
+        collect_scores(scores, floors.keys().map(String::as_str));
+    if let Err(error) = &checked {
+        errors.push(error.clone());
+    }
     if floors.is_empty() {
         errors.push("No mandatory criteria configured".into());
     }
@@ -304,7 +314,11 @@ pub fn evaluate(scores: &Value, floors: &Value, options: Evaluate<'_>) -> Value 
                     "{pid}.floor: a mandatory acceptance floor must be greater than zero"
                 ));
             }
-            let score = probability(&scores[pid], pid)?;
+            let score = match &checked {
+                Ok(values) => values[pid],
+                // Report every assessable row even when the full score map is invalid.
+                Err(_) => probability(&scores[pid], pid)?,
+            };
             let passed = score >= floor;
             Ok(json!({
                 "score": score,
@@ -333,7 +347,7 @@ pub fn evaluate(scores: &Value, floors: &Value, options: Evaluate<'_>) -> Value 
     {
         errors.push("Evaluation evidence belongs to a different candidate hash".into());
     }
-    let complete = checked && errors.is_empty();
+    let complete = errors.is_empty();
     let passed = complete
         && parameters
             .values()
@@ -441,6 +455,51 @@ mod tests {
             answer_record("plain", &raw, options()).unwrap_err(),
             "plain.probabilities.1: expected a numeric probability, not bool"
         );
+    }
+
+    #[test]
+    fn validated_scores_follow_manifest_id_order_and_normalize_numbers() {
+        let scores = json!({"z": 0, "a": 1});
+        let checked = validate_scores(&scores, ["z", "a", "z"]).unwrap();
+        assert_eq!(checked.keys().collect::<Vec<_>>(), ["a", "z"]);
+        assert!(checked["a"].is_f64());
+        assert_eq!(checked["z"], json!(0.0));
+    }
+
+    #[test]
+    fn incomplete_evaluation_preserves_rows_and_diagnostic_order() {
+        let floors = json!({"z": true, "a": 0.5, "valid": 0.8});
+        let mut scores = json!({"z": -1, "a": false, "valid": 0.8});
+        let result = evaluate(&scores, &floors, Evaluate::default());
+        assert_eq!(result["status"], "INCOMPLETE");
+        assert_eq!(
+            result["errors"],
+            json!([
+                "a: expected a numeric probability, not bool",
+                "z.floor: expected a numeric probability, not bool",
+            ])
+        );
+        assert_eq!(
+            result["parameters"]["valid"],
+            json!({
+                "status": "PASS", "score": 0.8, "floor": 0.8, "margin": 0.0, "passed": true
+            })
+        );
+        assert_eq!(result["parameters"]["z"]["floor"], true);
+        assert_eq!(result["parameters"]["a"]["score"], Value::Null);
+
+        scores.as_object_mut().unwrap().shift_remove("a");
+        scores["extra"] = json!(1);
+        let result = evaluate(&scores, &floors, Evaluate::default());
+        assert_eq!(
+            result["errors"],
+            json!([
+                "Score IDs differ from the manifest; missing=['a'], unexpected=['extra']",
+                "z.floor: expected a numeric probability, not bool",
+                "a: expected a numeric probability, not NoneType",
+            ])
+        );
+        assert_eq!(result["parameters"]["valid"]["passed"], true);
     }
 
     #[test]

@@ -67,6 +67,32 @@ enum Framing {
     Clean,
 }
 
+/// The manifest follows definition order. Dispatch groups questions by the text they evaluate.
+pub(crate) struct TypedAudit {
+    expected: Vec<String>,
+    pub(crate) requests: Vec<preservation::AuditRequest>,
+}
+
+impl TypedAudit {
+    pub(crate) fn prepare(
+        original: &str,
+        rewrite: &str,
+        scope: &str,
+    ) -> Result<Self, &'static str> {
+        let (definitions, mut requests) =
+            preservation::audit_manifest_and_requests(original, rewrite, scope)?;
+        for (_, questions) in &mut requests {
+            for question in questions.values_mut() {
+                *question = noul(question["instructions"].take(), question["criteria"].take());
+            }
+        }
+        Ok(Self {
+            expected: definitions.into_iter().map(|(id, _)| id).collect(),
+            requests,
+        })
+    }
+}
+
 pub struct JevScorer {
     client: JevClient,
     framing: Framing,
@@ -331,27 +357,16 @@ impl JevScorer {
         text: &str,
         scope: &str,
     ) -> Result<(preservation::Audit, f64), ProviderError> {
-        let (_, definitions) = preservation::audit_request(original, text, scope)
+        let plan = TypedAudit::prepare(original, text, scope)
             .map_err(|error| ProviderError::new("ValueError", error))?;
-        if definitions.is_empty() {
+        if plan.expected.is_empty() {
             return Err(ProviderError::new(
                 "ValueError",
                 "No assertions available for semantic audit",
             ));
         }
         let mut responses = Vec::new();
-        for (state, scoped) in preservation::audit_requests(original, text, scope)
-            .map_err(|error| ProviderError::new("ValueError", error))?
-        {
-            let questions = scoped
-                .into_iter()
-                .map(|(key, value)| {
-                    (
-                        key,
-                        noul(value["instructions"].clone(), value["criteria"].clone()),
-                    )
-                })
-                .collect();
+        for (state, questions) in plan.requests {
             responses.extend(self.client.batches(&state, &questions).await?);
         }
         let mut probabilities = Map::new();
@@ -379,12 +394,12 @@ impl JevScorer {
         }
         validate_scores(
             &Value::Object(probabilities.clone()),
-            definitions.keys().map(String::as_str),
+            plan.expected.iter().map(String::as_str),
         )
         .map_err(evaluation_error)?;
         let audit = preservation::Audit {
             probabilities,
-            expected: definitions.into_iter().map(|(key, _)| key).collect(),
+            expected: plan.expected,
         };
         Ok((audit, response_cost(&responses)?))
     }

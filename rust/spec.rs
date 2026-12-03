@@ -1,6 +1,6 @@
 //! Prose diagnostics and candidate spans shared by editing, calibration, and judging.
 
-use crate::preservation::{IndexedText, compile, mask_spans, trim};
+use crate::preservation::{IndexedText, ProtectedText, compile, trim};
 use fancy_regex::{Match, Regex};
 use focaccia::CaseFold;
 use serde_json::{Map, Value, json};
@@ -518,8 +518,9 @@ struct Finding<'a> {
 }
 
 pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
-    let source = IndexedText::new(text);
-    let view = mask(text);
+    let parsed = ProtectedText::new(text);
+    let source = parsed.source();
+    let (view, sentences) = parsed.analyze_sentences(false);
     let indexed = IndexedText::new(&view);
     let allowed: Vec<_> = allow.iter().map(|word| curly(word)).collect();
     let mut findings: Vec<Finding> = Vec::new();
@@ -549,7 +550,6 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
             });
         }
     }
-    let sentences = sentence_spans(text, false);
     let openers: Vec<_> = sentences
         .iter()
         .map(|sentence| sentence.words().into_iter().next().unwrap_or_default())
@@ -580,7 +580,7 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
         }
         start = end;
     }
-    add_format_findings(&source, &mut findings);
+    add_format_findings(&parsed, &mut findings);
     findings.sort_by_key(|finding| (finding.start, finding.end, finding.parameter_id));
     findings
         .iter()
@@ -589,14 +589,19 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
 }
 
 pub fn format_view(text: &str) -> String {
-    let spans = crate::preservation::protected_spans(text);
-    mask_spans(text, &spans, false, |span| span.kind != "heading")
+    format_view_of(&ProtectedText::new(text))
+}
+
+fn format_view_of(parsed: &ProtectedText<'_>) -> String {
+    parsed
+        .masked(false, |span| span.kind != "heading")
         .into_iter()
         .collect()
 }
 
-fn add_format_findings<'a>(source: &IndexedText<'a>, output: &mut Vec<Finding<'a>>) {
-    let view = format_view(source.text);
+fn add_format_findings<'a>(parsed: &ProtectedText<'a>, output: &mut Vec<Finding<'a>>) {
+    let source = parsed.source();
+    let view = format_view_of(parsed);
     let indexed = IndexedText::new(&view);
     let mut add = |parameter, start, end, reason: &str| {
         let start = indexed.offset(start);
@@ -819,4 +824,22 @@ pub fn content_recall(source: &str, candidate: &str) -> f64 {
 
 pub fn analysis_view(text: &str, _profile: &str, semantic: bool) -> String {
     crate::preservation::analysis_view(text, semantic)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn findings_locate_markup_in_the_original_unicode_text() {
+        let source = "# Título\r\n\n\n1. **Label**: R&D’s trial.\n2. Second item.";
+        let found = findings(source, &[], "general");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["parameter_id"], "bold_leadin");
+        assert_eq!(
+            (found[0]["start"].as_u64(), found[0]["end"].as_u64()),
+            (Some(15), Some(25))
+        );
+        assert_eq!(found[0]["text"], "**Label**:");
+    }
 }

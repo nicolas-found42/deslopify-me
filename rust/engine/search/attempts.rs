@@ -1,15 +1,29 @@
 use super::*;
 use crate::chains;
-use prompts::{ALL_SMALL, CONTRAST, CROSS, local_prompt, prompt, repair, string};
+use prompts::{ALL_SMALL, CONTRAST, CROSS, Slot, local_prompt, prompt, repair, string};
 
-pub(super) struct Attempt {
+pub(super) struct Attempt<'a> {
     pub island: usize,
-    pub entries: Vec<Entry>,
+    pub entries: &'a [Entry],
     pub slot: Slot,
     pub key: usize,
 }
 
+impl Attempt<'_> {
+    pub(super) fn candidate(&self, island: &Island) -> Candidate {
+        Candidate::new(
+            self.key,
+            self.slot.focus,
+            &self.slot.model,
+            self.slot.label,
+            self.slot.parent,
+            &island.name,
+        )
+    }
+}
+
 pub(super) struct AttemptResult {
+    pub island: usize,
     pub candidate: Candidate,
     pub outcome: String,
     pub retry: Option<f64>,
@@ -41,10 +55,10 @@ impl Round {
 
 struct ActiveAttempt<'a> {
     state: &'a RunState,
-    attempt: &'a Attempt,
+    attempt: &'a Attempt<'a>,
     island: &'a Island,
     iteration: usize,
-    result: AttemptResult,
+    result: &'a mut AttemptResult,
     record: Map<String, Value>,
     stages: IndexMap<&'static str, f64>,
     begun: f64,
@@ -55,30 +69,18 @@ struct ActiveAttempt<'a> {
 impl<'a> ActiveAttempt<'a> {
     fn new(
         state: &'a RunState,
-        attempt: &'a Attempt,
+        attempt: &'a Attempt<'a>,
         island: &'a Island,
         iteration: usize,
+        result: &'a mut AttemptResult,
     ) -> Self {
-        let slot = &attempt.slot;
-        let candidate = Candidate::new(
-            attempt.key,
-            slot.focus,
-            &slot.model,
-            slot.label,
-            slot.parent,
-            &island.name,
-        );
         let begun = state.now();
         Self {
             state,
             attempt,
             island,
             iteration,
-            result: AttemptResult {
-                candidate,
-                outcome: "unknown".into(),
-                retry: None,
-            },
+            result,
             record: Map::new(),
             stages: IndexMap::new(),
             begun,
@@ -191,11 +193,18 @@ fn span_bounds(value: &Value) -> Option<(usize, usize)> {
 impl<A: EngineApi> Context<'_, A> {
     pub(super) async fn attempt(
         &self,
-        plan: &Attempt,
+        plan: &Attempt<'_>,
         island: &Island,
         round: &Round,
     ) -> Result<AttemptResult> {
-        let mut attempt = ActiveAttempt::new(self.state, plan, island, round.iteration);
+        let mut outcome = AttemptResult {
+            island: plan.island,
+            candidate: plan.candidate(island),
+            outcome: "unknown".into(),
+            retry: None,
+        };
+        let mut attempt =
+            ActiveAttempt::new(self.state, plan, island, round.iteration, &mut outcome);
         let tag = format!(
             "{} {}{}",
             plan.key + 1,
@@ -220,17 +229,14 @@ impl<A: EngineApi> Context<'_, A> {
                 .log(format!("  try {tag} error: {reason}"), "red");
         }
         attempt.emit();
+        drop(attempt);
         if let Err(error) = result
             && error.kind == "CostUnavailable"
         {
             return Err(error);
         }
         self.state.check_events()?;
-        Ok(AttemptResult {
-            candidate: attempt.result.candidate.clone(),
-            outcome: attempt.result.outcome.clone(),
-            retry: attempt.result.retry,
-        })
+        Ok(outcome)
     }
 
     async fn generate(
@@ -417,9 +423,7 @@ impl<A: EngineApi> Context<'_, A> {
                 }
             }
         } else if slot.label == chains::RECOMBINE {
-            code = self
-                .recombine(island, parent, &task.attempt.entries)
-                .await?;
+            code = self.recombine(island, parent, task.attempt.entries).await?;
         }
         if matches!(slot.label, chains::SELECT | chains::RECOMBINE) && code.is_none() {
             task.rejected("skipped", "no_variant", "no variant to try");

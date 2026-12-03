@@ -119,6 +119,17 @@ pub fn path_string(raw: &str) -> String {
     }
 }
 
+/// Define a binary entry point that exits with the selected command's status.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! command_main {
+    ($name:literal) => {
+        fn main() {
+            ::std::process::exit($crate::main_for($name));
+        }
+    };
+}
+
 pub fn main_for(name: &str) -> i32 {
     // The observer only needs the policy when it renders parameter labels.
     if name != "observe"

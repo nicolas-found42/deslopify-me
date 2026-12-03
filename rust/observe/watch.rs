@@ -1,5 +1,7 @@
 //! Watch event logs as they are appended. The report and watcher use the same summaries.
 mod terminal;
+#[cfg(test)]
+mod tests;
 
 use std::io;
 use std::path::Path;
@@ -13,8 +15,9 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use super::report::{
-    Lines, Style, add_outcomes, bold, cost_line, fmt_seconds, heading, parameter_label,
-    recorded_outcome, stage_label, text, verdict_text,
+    Lines, StageView, Style, add_stage_times, add_time_and_cost, add_try_outcomes,
+    add_verdict_reasons, bold, fmt_seconds, heading, parameter_label, recorded_outcome, text,
+    verdict_text,
 };
 use super::summary::WRITER_ERRORS;
 use super::{array, display, folder_name, folders, items, load, num, string, summarize, truth};
@@ -217,13 +220,7 @@ impl TextRun {
                 );
             }
         }
-        text(
-            &mut rows,
-            format!("Time since start {}", fmt_seconds(&live.elapsed)),
-        );
-        if let Some(cost) = cost_line(s) {
-            text(&mut rows, cost);
-        }
+        add_time_and_cost(&mut rows, &live.elapsed, s);
 
         heading(&mut rows, "Latest parameter check");
         let failing = array(&s["best_failing"]);
@@ -288,10 +285,7 @@ impl TextRun {
             }
         }
 
-        if truth(&s["outcomes"]) {
-            heading(&mut rows, "Where tries ended");
-            add_outcomes(&mut rows, &s["outcomes"]);
-        }
+        add_try_outcomes(&mut rows, &s["outcomes"]);
         if truth(&s["writer_calls"]) {
             heading(&mut rows, "Writer calls");
             text(
@@ -337,12 +331,7 @@ impl TextRun {
                 "The run verdict is pending."
             },
         );
-        for reason in array(&s["reasons"])
-            .iter()
-            .filter(|reason| *reason != "still running")
-        {
-            text(&mut rows, display(reason));
-        }
+        add_verdict_reasons(&mut rows, s);
 
         let rounds: Vec<_> = array(&s["round_table"])
             .iter()
@@ -384,20 +373,7 @@ impl TextRun {
             }
         }
 
-        let mut stages: Vec<_> = items(&s["stage_seconds"])
-            .filter(|(_, value)| num(value) >= 1.0)
-            .collect();
-        if !stages.is_empty() {
-            heading(&mut rows, "Time spent across all tries");
-            text(&mut rows, "Tries can run at the same time.");
-            stages.sort_by(|(_, left), (_, right)| num(right).total_cmp(&num(left)));
-            for (key, value) in stages {
-                text(
-                    &mut rows,
-                    format!("{} · {}", stage_label(key), fmt_seconds(value)),
-                );
-            }
-        }
+        add_stage_times(&mut rows, &s["stage_seconds"], StageView::Watch);
 
         if !live.recent.is_empty() {
             heading(&mut rows, "Recent log messages");

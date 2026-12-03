@@ -15,7 +15,8 @@ use crate::{
     engine::{AuditRechecks, LOW_CONFIDENCE, Scores, StyleRechecks, StyleScore, StyleStage},
     preservation,
     providers::{
-        noul, production_occurrence_questions, production_questions, receipt_score_state_matches,
+        TypedAudit, production_occurrence_questions, production_questions,
+        receipt_score_state_matches,
     },
     units,
 };
@@ -361,13 +362,9 @@ fn semantic_values(
     scope: &str,
 ) -> Result<BTreeMap<String, Vec<f64>>> {
     let mut values = BTreeMap::<String, Vec<f64>>::new();
-    let expected = preservation::audit_requests(source, candidate, scope)?;
-    for (state, questions) in expected {
-        for (id, question) in questions {
-            let expected_question = noul(
-                question["instructions"].clone(),
-                question["criteria"].clone(),
-            );
+    let plan = TypedAudit::prepare(source, candidate, scope)?;
+    for (state, questions) in plan.requests {
+        for (id, expected_question) in questions {
             for pair in pairs {
                 if pair.request["state"] == state
                     && pair.request["questions"][&id] == expected_question
@@ -462,11 +459,7 @@ fn alternatives_for(source: &str, context: &Value) -> Result<Vec<units::Unit>> {
 }
 
 fn exact_scores(value: &Value, params: &[Param]) -> Result<BTreeMap<String, f64>> {
-    let scores = battery::evaluation::validate_scores(value, params.iter().map(|p| p.id.as_str()))?;
-    Ok(scores
-        .into_iter()
-        .map(|(id, score)| (id, score.as_f64().unwrap()))
-        .collect())
+    battery::evaluation::collect_scores(value, params.iter().map(|p| p.id.as_str()))
 }
 
 fn low_confidence(set: &ScoreSet<'_>, id: &str) -> bool {

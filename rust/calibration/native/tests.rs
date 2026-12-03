@@ -1,5 +1,5 @@
 use super::*;
-use crate::providers::PRODUCTION_JEV_ENDPOINT;
+use crate::providers::{PRODUCTION_JEV_ENDPOINT, noul};
 use crate::{
     battery::{DEFAULT_JUDGE, NATIVE_SCORER_VERSION},
     json::dumps,

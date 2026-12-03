@@ -30,11 +30,11 @@ fn label(labels: &[(&str, &str)], key: &str) -> String {
         .map_or_else(|| key.to_owned(), |&(_, label)| format!("{label} ({key})"))
 }
 
-pub(super) fn outcome_label(key: &str) -> String {
+fn outcome_label(key: &str) -> String {
     label(OUTCOMES, key)
 }
 
-pub(super) fn stage_label(key: &str) -> String {
+fn stage_label(key: &str) -> String {
     label(STAGES, key)
 }
 
@@ -140,12 +140,7 @@ fn report_rows(name: &str, summary: &Value) -> Lines {
         };
         rows.push((style, format!("Run verdict · {}", verdict_text(s))));
     }
-    for reason in array(&s["reasons"])
-        .iter()
-        .filter(|reason| *reason != "still running")
-    {
-        text(&mut rows, display(reason));
-    }
+    add_verdict_reasons(&mut rows, s);
     if let Some(code) = recorded_outcome(s) {
         bold(&mut rows, format!("Outcome {code}"));
     }
@@ -153,37 +148,16 @@ fn report_rows(name: &str, summary: &Value) -> Lines {
         text(&mut rows, display(&s["outcome"]));
     }
     text(&mut rows, round_counts(s));
-    text(
-        &mut rows,
-        format!("Time since start {}", fmt_seconds(&s["wall_s"])),
-    );
-    if let Some(cost) = cost_line(s) {
-        text(&mut rows, cost);
-    }
+    add_time_and_cost(&mut rows, &s["wall_s"], s);
     if truth(&s["from_log"]) {
         text(
             &mut rows,
             "This older run records tries as log messages. Detailed timings are unavailable.",
         );
     }
-    if truth(&s["outcomes"]) {
-        heading(&mut rows, "Where tries ended");
-        add_outcomes(&mut rows, &s["outcomes"]);
-    }
+    add_try_outcomes(&mut rows, &s["outcomes"]);
 
-    let stages: Vec<_> = items(&s["stage_seconds"])
-        .filter(|(_, elapsed)| truth(elapsed))
-        .collect();
-    if !stages.is_empty() {
-        heading(&mut rows, "Time spent across all tries");
-        text(&mut rows, "Tries can run at the same time.");
-        for (key, elapsed) in stages {
-            text(
-                &mut rows,
-                format!("{} · {}", stage_label(key), fmt_seconds(elapsed)),
-            );
-        }
-    }
+    add_stage_times(&mut rows, &s["stage_seconds"], StageView::Report);
 
     if truth(&s["jev"]) {
         heading(&mut rows, "Judge requests by operation");
@@ -366,17 +340,63 @@ fn report_rows(name: &str, summary: &Value) -> Lines {
     rows
 }
 
-pub(super) fn cost_line(summary: &Value) -> Option<String> {
+pub(super) fn add_time_and_cost(rows: &mut Lines, elapsed: &Value, summary: &Value) {
+    text(rows, format!("Time since start {}", fmt_seconds(elapsed)));
     let jev = &summary["cost_jev"];
     let generation = &summary["cost_gen"];
-    if jev.is_null() && generation.is_null() {
-        None
-    } else {
-        Some(format!("Recorded cost ${:.4}", num(jev) + num(generation)))
+    if !jev.is_null() || !generation.is_null() {
+        text(
+            rows,
+            format!("Recorded cost ${:.4}", num(jev) + num(generation)),
+        );
     }
 }
 
-pub(super) fn add_outcomes(rows: &mut Lines, outcomes: &Value) {
+pub(super) fn add_verdict_reasons(rows: &mut Lines, summary: &Value) {
+    for reason in array(&summary["reasons"])
+        .iter()
+        .filter(|reason| *reason != "still running")
+    {
+        text(rows, display(reason));
+    }
+}
+
+pub(super) fn add_try_outcomes(rows: &mut Lines, outcomes: &Value) {
+    if truth(outcomes) {
+        heading(rows, "Where tries ended");
+        add_outcomes(rows, outcomes);
+    }
+}
+
+pub(super) enum StageView {
+    Report,
+    Watch,
+}
+
+pub(super) fn add_stage_times(rows: &mut Lines, seconds: &Value, view: StageView) {
+    let mut stages: Vec<_> = items(seconds)
+        .filter(|(_, elapsed)| match view {
+            StageView::Report => truth(elapsed),
+            StageView::Watch => num(elapsed) >= 1.0,
+        })
+        .collect();
+    if stages.is_empty() {
+        return;
+    }
+    if matches!(view, StageView::Watch) {
+        stages.sort_by(|(_, left), (_, right)| num(right).total_cmp(&num(left)));
+    }
+    heading(rows, "Time spent across all tries");
+    text(rows, "Tries can run at the same time.");
+    for (key, elapsed) in stages {
+        text(
+            rows,
+            format!("{} · {}", stage_label(key), fmt_seconds(elapsed)),
+        );
+    }
+}
+
+fn add_outcomes(rows: &mut Lines, outcomes: &Value) {
     for (key, value) in items(outcomes) {
         text(rows, format!("{} · {}", outcome_label(key), display(value)));
     }

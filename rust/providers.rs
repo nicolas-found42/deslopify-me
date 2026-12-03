@@ -25,7 +25,7 @@ pub use jev::{
 };
 pub use scorer::{JevScorer, ScoreRequest};
 pub(crate) use scorer::{
-    production_occurrence_questions, production_questions, receipt_score_state_matches,
+    TypedAudit, production_occurrence_questions, production_questions, receipt_score_state_matches,
 };
 
 /// Synchronous setup and calibration commands own no ambient async runtime.

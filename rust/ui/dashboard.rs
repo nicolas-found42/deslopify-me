@@ -36,7 +36,7 @@ fn parameter_name<'a>(id: &str, label: &'a str) -> &'a str {
 }
 
 use super::dialog::Menu;
-use super::policy::{Parameter, parameters as active_parameters};
+use super::policy::{ParameterScore, Scorecard, parameters as active_parameters, valid_score};
 use super::terminal::{BACKGROUND, Frame, LIGHT, NORMAL, Style, width, wrap};
 use crate::preservation::word_count;
 use crate::{
@@ -1569,28 +1569,20 @@ fn compact(st: &Snapshot, w: usize, height: usize) -> Panel {
         facts.push(Fact::new(Text, "Last words", ending).prose(Tail, FACT_BLUE));
     }
     let scores = selected_scores(st);
-    let (passed, total) = score_count(st, &scores);
+    let card = Scorecard::from_values(st, &scores);
+    let (passed, total) = card.pass_count();
     let check = if scores.is_empty() {
         if outcome.is_empty() {
             "Waiting for scores".into()
         } else {
             "No parameter scores".into()
         }
-    } else if let Some(worst) = active_parameters(st).into_iter().min_by(|a, b| {
-        let margin = |p: &Parameter<'_>| {
-            scores
-                .get(p.id)
-                .copied()
-                .filter(|&v| valid(v))
-                .map_or(f64::NEG_INFINITY, |v| v - p.floor)
-        };
-        margin(a).total_cmp(&margin(b))
-    }) {
-        let label = capitalize(parameter_name(worst.id, worst.label));
-        match scores.get(worst.id).copied().filter(|&v| valid(v)) {
+    } else if let Some(worst) = card.rows.into_iter().min_by(ParameterScore::by_margin) {
+        let label = capitalize(parameter_name(worst.parameter.id, worst.parameter.label));
+        match worst.value {
             None => format!("{passed} of {total} pass · {label} has no score"),
             Some(v) if passed < total => {
-                let (value, floor) = formatted_score(Some(v), worst.floor);
+                let (value, floor) = formatted_score(Some(v), worst.parameter.floor);
                 format!("{passed} of {total} pass · {label} · score {value} (floor {floor})")
             }
             _ => format!("All {total} pass"),
@@ -1937,9 +1929,9 @@ fn summary(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
     if st.iteration == 0 && result.is_empty() && overview {
         points.push(text(RUN_HELP, NORMAL));
     }
-    let scores: HashMap<_, _> = st.scores.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-    if !scores.is_empty() {
-        let (passing, total) = score_count(st, &scores);
+    let card = (!st.scores.is_empty()).then(|| Scorecard::document(st));
+    if let Some(card) = &card {
+        let (passing, total) = card.pass_count();
         points.push(text(
             format!("{passing} of {total} document parameters pass"),
             NORMAL,
@@ -2039,15 +2031,10 @@ fn summary(rows: &mut Panel, st: &Snapshot, w: usize, overview: bool) {
             push_wrapped_line(rows, &text(reason, NORMAL), w);
         }
     }
-    if !scores.is_empty() {
-        let all = active_parameters(st)
-            .iter()
-            .map(|p| scores.get(p.id).copied().filter(|&v| valid(v)))
-            .collect::<Option<Vec<_>>>();
-        let mean = all.filter(|values| !values.is_empty()).map_or_else(
-            || "unavailable".into(),
-            |values| format!("{:.3}", values.iter().sum::<f64>() / values.len() as f64),
-        );
+    if let Some(card) = card {
+        let mean = card
+            .diagnostic_mean()
+            .map_or_else(|| "unavailable".into(), |mean| format!("{mean:.3}"));
         push_wrapped_line(
             rows,
             &text(
@@ -2213,13 +2200,14 @@ fn unit_state(unit: &Value) -> (&'static str, Color) {
     }
 }
 
-fn unit_scores(unit: &Value) -> HashMap<&str, f64> {
-    unit["scores"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(id, value)| value.as_f64().map(|score| (id.as_str(), score)))
-        .collect()
+fn unit_scores(unit: &Value) -> Option<HashMap<&str, f64>> {
+    let values = unit["scores"].as_object()?;
+    Some(
+        values
+            .iter()
+            .filter_map(|(id, value)| value.as_f64().map(|score| (id.as_str(), score)))
+            .collect(),
+    )
 }
 
 fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize>) -> Panel {
@@ -2249,14 +2237,14 @@ fn unit_card(st: &Snapshot, i: usize, columns: usize, preview_rows: Option<usize
     let mut body = Vec::new();
     push_wrapped_line(&mut body, &status_line, inner);
     let status_height = body.len();
-    let scores = unit_scores(unit);
+    let scores = unit_scores(unit).unwrap_or_default();
     let words = unit["words"].as_u64().unwrap_or_default();
     let source = unit["source"].as_str().unwrap_or_default();
     let value = unit["text"].as_str().unwrap_or_default();
     if scores.is_empty() {
         push_wrapped_line(&mut body, &text("Waiting for scores", white), inner);
     } else {
-        let (passing, total) = score_count(st, &scores);
+        let (passing, total) = Scorecard::from_values(st, &scores).pass_count();
         let mean = unit["mean"].as_f64().unwrap_or_default();
         let line = vec![
             (
@@ -2499,11 +2487,11 @@ fn part_register(st: &Snapshot, width: usize) -> DashboardGrid {
             grey
         };
         let mut line = text(format!("{marker}{name}"), ink);
-        let scores = unit_scores(unit);
+        let scores = unit_scores(unit).unwrap_or_default();
         if scores.is_empty() {
             line.push((" · Waiting for scores".into(), grey));
         } else {
-            let (passing, total) = score_count(st, &scores);
+            let (passing, total) = Scorecard::from_values(st, &scores).pass_count();
             line.push((format!(" · {passing}/{total} parameters pass"), grey));
         }
         let words = unit["words"].as_u64().unwrap_or_default();
@@ -2574,12 +2562,12 @@ fn panel_label(section: Section, st: &Snapshot) -> String {
         }
         Section::Parameters => {
             let values = selected_scores(st);
-            let (passing, total) = score_count(st, &values);
+            let (passing, total) = Scorecard::from_values(st, &values).pass_count();
             let mut title = "Parameters".to_owned();
             if let Some(unit) = current_unit(st).and_then(|(_, unit)| unit["name"].as_str()) {
                 title += &format!(" · {unit}");
             }
-            if values.values().any(|&value| valid(value)) {
+            if values.values().any(valid_score) {
                 title += &format!("   {passing} of {total} pass");
             }
             title
@@ -3004,46 +2992,24 @@ fn partial_text(raw: &str) -> String {
 }
 
 fn selected_scores(st: &Snapshot) -> HashMap<&str, f64> {
-    if let Some(values) = current_unit(st).and_then(|(_, unit)| unit["scores"].as_object()) {
-        values
-            .iter()
-            .filter_map(|(k, v)| v.as_f64().map(|score| (k.as_str(), score)))
-            .collect()
-    } else {
-        st.scores
-            .iter()
-            .map(|(k, &score)| (k.as_str(), score))
-            .collect()
-    }
-}
-
-fn score_count(st: &Snapshot, values: &HashMap<&str, f64>) -> (usize, usize) {
-    let params = active_parameters(st);
-    (
-        params
-            .iter()
-            .filter(|p| {
-                values
-                    .get(p.id)
-                    .is_some_and(|&score| valid(score) && score >= p.floor)
-            })
-            .count(),
-        params.len(),
-    )
-}
-
-fn valid(score: f64) -> bool {
-    (0.0..=1.0).contains(&score)
+    current_unit(st)
+        .and_then(|(_, unit)| unit_scores(unit))
+        .unwrap_or_else(|| {
+            st.scores
+                .iter()
+                .map(|(id, &score)| (id.as_str(), score))
+                .collect()
+        })
 }
 
 fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, borderless: bool) {
     let only_exceptions = mode.only_exceptions;
     let values = selected_scores(st);
-    let mut params = active_parameters(st);
+    let mut params = Scorecard::from_values(st, &values).rows;
     let total = params.len();
     let ref_scores = (st.units.len() < 2 && !st.prev_scores.is_empty()).then_some(&st.prev_scores);
     let muted = Style::new(GREY_82, BACKGROUND);
-    if only_exceptions && !values.values().any(|&value| valid(value)) {
+    if only_exceptions && !values.values().any(valid_score) {
         let state = if matches!(st.status.as_str(), "done" | "stopped" | "error") {
             "No scores are available"
         } else {
@@ -3063,20 +3029,13 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, border
         ));
         return;
     }
-    let margin = |p: &Parameter<'_>| {
-        values
-            .get(p.id)
-            .copied()
-            .filter(|&v| valid(v))
-            .map_or(f64::NEG_INFINITY, |weight| weight - p.floor)
-    };
-    params.sort_by(|a, b| margin(a).total_cmp(&margin(b)));
+    params.sort_by(ParameterScore::by_margin);
     if only_exceptions {
-        params.retain(|p| {
-            margin(p) < 0.0
+        params.retain(|row| {
+            !row.passes()
                 || ref_scores
-                    .and_then(|scores| scores.get(p.id))
-                    .is_some_and(|&prev| valid(prev) && prev < p.floor)
+                    .and_then(|scores| scores.get(row.parameter.id))
+                    .is_some_and(|prev| valid_score(prev) && *prev < row.parameter.floor)
         });
     }
     let start = rows.len();
@@ -3109,7 +3068,7 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, border
         .min(params.len().max(1));
     let per = params.len().div_ceil(ncols).max(1);
     let stacked = inner < 56;
-    let cols = score_columns(&params, &values, ref_scores, w, per, ncols, stacked);
+    let cols = score_columns(&params, ref_scores, w, per, ncols, stacked);
     let rendered_count = cols
         .iter()
         .map(|(_, column)| column.len())
@@ -3145,8 +3104,7 @@ fn parameters(rows: &mut Panel, st: &Snapshot, w: usize, mode: PanelMode, border
 }
 
 fn score_columns(
-    params: &[Parameter<'_>],
-    values: &HashMap<&str, f64>,
+    params: &[ParameterScore<'_>],
     ref_scores: Option<&crate::engine::Scores>,
     width: usize,
     rows_per_column: usize,
@@ -3173,12 +3131,13 @@ fn score_columns(
             }
             lines.push(line);
         }
-        for param in chunk {
-            let score = values.get(param.id).copied().filter(|&v| valid(v));
+        for row in chunk {
+            let param = row.parameter;
+            let score = row.value;
             let old = ref_scores
                 .and_then(|scores| scores.get(param.id))
                 .copied()
-                .filter(|&v| valid(v));
+                .filter(valid_score);
             let name = parameter_name(param.id, param.label);
             let label = if name == param.label {
                 capitalize(name)
@@ -3188,7 +3147,7 @@ fn score_columns(
             let (reading, floor) = formatted_score(score, param.floor);
             let (result, color) = match score {
                 None => ("No score", COLOR_WARN),
-                Some(v) if v >= param.floor => (
+                Some(_) if row.passes() => (
                     if old.is_some_and(|before| before < param.floor) {
                         "Now passes"
                     } else {
@@ -4326,16 +4285,57 @@ fn coalesce_style(parts: Line, chosen: Style) -> Line {
 mod tests {
     use super::*;
 
+    fn panel_text(rows: Panel) -> String {
+        rows.into_iter()
+            .map(|(line, _)| line.into_iter().map(|(text, _)| text).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn document_average_and_selected_unit_scores_use_their_own_inputs() {
+        let mut st = super::super::policy::custom_snapshot();
+        st.evaluation_metadata["parameters"] = serde_json::json!([
+            {"id":"alpha", "label":"Alpha", "q":"Alpha?", "threshold":0.5},
+            {"id":"beta", "label":"Beta", "q":"Beta?", "threshold":1.0}
+        ]);
+        st.scores
+            .extend([("alpha".into(), 0.5), ("beta".into(), 1.0)]);
+        st.units = vec![
+            serde_json::json!({"name":"Intro", "scores":{"alpha":0.4, "beta":2.0}}),
+            serde_json::json!({"name":"Body"}),
+        ];
+        st.view = Some(0);
+        let mut rows = Panel::new();
+        summary(&mut rows, &st, 120, false);
+        let report = panel_text(rows);
+        assert!(report.contains("2 of 2 document parameters pass"));
+        assert!(report.contains("Average parameter score (for reference) 0.750"));
+        assert!(panel_label(Section::Parameters, &st).contains("Intro   0 of 2 pass"));
+        let mut rows = Panel::new();
+        parameters(&mut rows, &st, 120, PanelMode::default(), false);
+        let detail = panel_text(rows);
+        let invalid = detail
+            .lines()
+            .position(|s| s.contains("Beta") && s.contains("No score"))
+            .unwrap();
+        let failing = detail
+            .lines()
+            .position(|s| s.contains("Alpha") && s.contains("Fail"))
+            .unwrap();
+        assert!(invalid < failing);
+        st.view = Some(1);
+        assert!(panel_label(Section::Parameters, &st).contains("Body   2 of 2 pass"));
+        st.units[1]["scores"] = serde_json::json!({});
+        assert_eq!(panel_label(Section::Parameters, &st), "Parameters · Body");
+    }
+
     #[test]
     fn custom_policy_changes_the_label_and_floor_shown_in_the_scorecard() {
         let st = super::super::policy::custom_snapshot();
         let mut rows = Vec::new();
         parameters(&mut rows, &st, 120, PanelMode::default(), false);
-        let seen = rows
-            .into_iter()
-            .map(|(line, _)| line.into_iter().map(|(text, _)| text).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let seen = panel_text(rows);
         let failure = seen
             .lines()
             .find(|line| line.contains("Synthetic custom opener label"))
@@ -4347,7 +4347,10 @@ mod tests {
                 .ends_with(&["0.94", "0.96", "Fail"]),
             "{seen}"
         );
-        assert_eq!(score_count(&st, &selected_scores(&st)), (30, 31));
+        assert_eq!(
+            Scorecard::from_values(&st, &selected_scores(&st)).pass_count(),
+            (30, 31)
+        );
     }
 }
 

@@ -29,7 +29,16 @@ static LEAD: LazyLock<Regex> = LazyLock::new(|| pattern("LEAD_RX"));
 static CONCESSION: LazyLock<Regex> = LazyLock::new(|| pattern("CONCESSION_RX"));
 static PARTICIPLE: LazyLock<Regex> = LazyLock::new(|| pattern("PARTICIPLE_RX"));
 static INTENSIFIER: LazyLock<Regex> = LazyLock::new(|| pattern("INTENSIFIER_RX"));
-static PLAIN: LazyLock<Regex> = LazyLock::new(|| pattern("PLAIN_RX"));
+static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
+    let mut phrases: Vec<_> = DATA["plain_words"].as_object().unwrap().keys().collect();
+    phrases.sort_by_key(|phrase| std::cmp::Reverse(phrase.len()));
+    let alternatives = phrases
+        .into_iter()
+        .map(|phrase| regex::escape(phrase))
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&format!(r"(?i)\b(?:{alternatives})\b")).unwrap()
+});
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\x1c-\x1f]{2,}").unwrap());
 
 fn capitalize(s: &str) -> String {
@@ -42,7 +51,7 @@ fn capitalize(s: &str) -> String {
 fn plain_words(s: &str, allow: &BTreeSet<String>) -> String {
     PLAIN
         .replace_all(s, |m: &regex::Captures<'_>| {
-            let matched = &m[1];
+            let matched = &m[0];
             let lower = matched.to_lowercase();
             if allow.contains(&lower) {
                 return matched.to_owned();
@@ -319,4 +328,25 @@ pub fn choice(
         )));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variants_replace_whole_phrases_and_respect_allowed_terms() {
+        let options = variants(
+            "Moreover, Delve into cutting-edge robust prototypes, very robustly.",
+            &BTreeSet::from(["robust".to_owned()]),
+        );
+        assert_eq!(
+            options["plain_words"],
+            "Moreover, Look at new robust prototypes, very robustly."
+        );
+        assert_eq!(
+            options["all_padding_removed"],
+            "Look at new robust prototypes, robustly."
+        );
+    }
 }

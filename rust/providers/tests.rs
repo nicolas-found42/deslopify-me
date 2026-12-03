@@ -312,6 +312,67 @@ fn installed_judge_questions_match_wire_bytes_and_shuffle() {
 }
 
 #[test]
+fn meaning_audit_preserves_manifest_order_and_request_bytes() {
+    let original =
+        "According to Ada, measurements may vary. Data fell 4% (Smith, 2026) and 5% (Lee, 2025).";
+    let rewrite = original.replace("Data fell", "Data declined");
+    let cases: [(&str, usize, &[&str], &str); 2] = [
+        (
+            "full",
+            6,
+            &[
+                "preserved_0",
+                "modality_0",
+                "attribution_0",
+                "preserved_1",
+                "quantity_1",
+                "supported_0",
+                "supported_1",
+                "citation_0",
+                "citation_1",
+                "content_free_0",
+                "deletable_0",
+                "document_relationships",
+                "document_scope",
+            ],
+            "3ac22e0603280bc274a2e526f35cf5e28ecab58242415e46600b4275fa786ce7",
+        ),
+        (
+            "document",
+            3,
+            &[
+                "citation_0",
+                "citation_1",
+                "document_relationships",
+                "document_scope",
+            ],
+            "67f42c2fff327110ef7e8444b79303110385288a29f9360b8db7b032880b0047",
+        ),
+    ];
+    for (scope, count, expected, digest) in cases {
+        let (url, worker) = fixture(count, |_, request| {
+            let sent: Value = serde_json::from_str(&request.body).unwrap();
+            let answers: Map<_, _> = sent["questions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|id| (id.clone(), json!({"type": "noul", "noul": 0.95})))
+                .collect();
+            json_response(
+                json!({"model": DEFAULT_JUDGE, "answers": answers, "usage": {"cost": 0.125}}),
+            )
+        });
+        let client = JevClient::at("synthetic", DEFAULT_JUDGE, None, &url).unwrap();
+        let scorer = JevScorer::from_client(client, "defect").unwrap();
+        let (audit, cost) = blocking(scorer.audit(original, &rewrite, scope)).unwrap();
+        assert_eq!(cost, count as f64 * 0.125);
+        let bodies: Vec<_> = worker.join().unwrap().into_iter().map(|r| r.body).collect();
+        assert_eq!(audit.expected, expected, "{scope} manifest");
+        assert_eq!(text_hash(&bodies.join("\n")), digest, "{scope} requests");
+    }
+}
+
+#[test]
 fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
     fn scored(request: &Request, index: usize) -> Response {
         let sent: Value = serde_json::from_str(&request.body).unwrap();

@@ -2,6 +2,7 @@
 
 use crate::{battery, engine::Snapshot};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub struct Parameter<'a> {
@@ -9,6 +10,71 @@ pub struct Parameter<'a> {
     pub label: &'a str,
     pub question: &'a str,
     pub floor: f64,
+}
+
+pub fn valid_score(score: &f64) -> bool {
+    (0.0..=1.0).contains(score)
+}
+
+#[derive(Clone, Copy)]
+pub struct ParameterScore<'a> {
+    pub parameter: Parameter<'a>,
+    pub value: Option<f64>,
+}
+
+impl ParameterScore<'_> {
+    pub fn passes(&self) -> bool {
+        self.value
+            .is_some_and(|value| value >= self.parameter.floor)
+    }
+
+    pub fn by_margin(&self, other: &Self) -> std::cmp::Ordering {
+        let margin = |row: &Self| {
+            row.value
+                .map_or(f64::NEG_INFINITY, |value| value - row.parameter.floor)
+        };
+        margin(self).total_cmp(&margin(other))
+    }
+}
+
+pub struct Scorecard<'a> {
+    pub rows: Vec<ParameterScore<'a>>,
+}
+
+impl<'a> Scorecard<'a> {
+    pub fn document(st: &'a Snapshot) -> Self {
+        Self::new(st, |id| st.scores.get(id).copied())
+    }
+
+    pub fn from_values(st: &'a Snapshot, values: &HashMap<&str, f64>) -> Self {
+        Self::new(st, |id| values.get(id).copied())
+    }
+
+    fn new(st: &'a Snapshot, lookup: impl Fn(&str) -> Option<f64>) -> Self {
+        let rows = parameters(st)
+            .into_iter()
+            .map(|parameter| ParameterScore {
+                value: lookup(parameter.id).filter(valid_score),
+                parameter,
+            })
+            .collect();
+        Self { rows }
+    }
+
+    pub fn pass_count(&self) -> (usize, usize) {
+        (
+            self.rows.iter().filter(|row| row.passes()).count(),
+            self.rows.len(),
+        )
+    }
+
+    pub fn diagnostic_mean(&self) -> Option<f64> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let sum: f64 = self.rows.iter().map(|row| row.value).sum::<Option<_>>()?;
+        Some(sum / self.rows.len() as f64)
+    }
 }
 
 pub fn parameters(st: &Snapshot) -> Vec<Parameter<'_>> {

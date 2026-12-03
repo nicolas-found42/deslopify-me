@@ -326,6 +326,25 @@ async fn content_gates_try_one_repair_and_deny_a_broken_result() {
     }
 }
 
+#[test]
+fn incomplete_audit_recheck_leaves_even_settled_answers_untouched() {
+    let probabilities = Map::from_iter([
+        ("first".into(), json!(0.54)),
+        ("second".into(), json!(0.54)),
+    ]);
+    let mut audit = Audit {
+        expected: probabilities.keys().cloned().collect(),
+        probabilities: probabilities.clone(),
+    };
+    let rechecks = AuditRechecks::start(&audit)
+        .unwrap()
+        .with_reply(|id| Ok(if id == "first" { 0.51 } else { 0.99 }))
+        .unwrap();
+
+    assert!(rechecks.finish(&mut audit).is_none());
+    assert_eq!(audit.probabilities, probabilities);
+}
+
 #[tokio::test]
 async fn semantic_rejection_protects_original_and_uncertainty_uses_three_readings() {
     let (config, state) = setup(SOURCE);

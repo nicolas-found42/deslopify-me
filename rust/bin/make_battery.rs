@@ -1,3 +1,1 @@
-fn main() {
-    std::process::exit(deslopify_me::main_for("make_battery"));
-}
+deslopify_me::command_main!("make_battery");

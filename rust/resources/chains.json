@@ -3,7 +3,6 @@
   "CONCESSION_RX": "^(?:despite|although|while|even though)\\b[^,]{0,90},\\s*",
   "PARTICIPLE_RX": ",\\s+(?:highlighting|underscoring|showcasing|emphasi[sz]ing|reflecting|demonstrating|signaling|signalling|cementing|solidifying|paving|fostering|ensuring)\\b[^.!?;]*",
   "INTENSIFIER_RX": "\\b(?:really|very|truly|incredibly|extremely|absolutely|literally|totally|genuinely|undeniably)\\s+",
-  "PLAIN_RX": "\\b(cutting\\-edge|game\\-changer|delves\\ into|plethora\\ of|delve\\ into|facilitates|leveraging|seamlessly|facilitate|leverages|utilizing|unlocking|leverage|utilizes|seamless|empowers|commence|endeavor|utilize|pivotal|empower|fosters|unlocks|robust|foster|myriad|unlock)\\b",
   "plain_words": {
     "leverage": "use",
     "leverages": "uses",

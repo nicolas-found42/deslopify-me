@@ -1,8 +1,7 @@
 //! Lossless paragraph and sentence grouping with original separators.
 
 use crate::preservation::{
-    IndexedText, analysis_view, is_blank, is_space, lines, protected_spans, sentence_spans, trim,
-    word_count,
+    IndexedText, ProtectedText, is_blank, is_space, lines, sentence_spans, trim, word_count,
 };
 
 pub const SEGMENTER_VERSION: &str = "2.0";
@@ -34,8 +33,9 @@ pub fn split_units(text: &str, max_words: usize) -> Result<Vec<Unit>, &'static s
     if max_words == 0 {
         return Err("max_words must be positive");
     }
-    let indexed = IndexedText::new(text);
-    let protected = protected_spans(text);
+    let parsed = ProtectedText::new(text);
+    let indexed = parsed.source();
+    let protected = parsed.spans();
     let span_ranges: Vec<_> = protected
         .iter()
         .map(|span| {
@@ -46,7 +46,7 @@ pub fn split_units(text: &str, max_words: usize) -> Result<Vec<Unit>, &'static s
             )
         })
         .collect();
-    let view = analysis_view(text, false);
+    let view = parsed.analysis_view(false);
     let view = IndexedText::new(&view);
     let mut blocks = Vec::new();
     let mut separator = String::new();

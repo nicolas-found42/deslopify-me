@@ -1,7 +1,6 @@
 //! Deterministic checks for protected Markdown, names, figures, and structure.
 
 use fancy_regex::{Regex, RegexBuilder};
-use focaccia::CaseFold;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -49,26 +48,11 @@ macro_rules! patterns {
     )*};
 }
 
-patterns! {
-    FENCE_OPEN = r"^ {0,3}(`{3,}|~{3,})([^\n]*)";
-    HEADING = r"(?m)^ {0,3}(#{1,6})\s+(.+?)\s*$";
-    REFERENCES = r"(?i)\A(?:\d+[.)]?\s+)?(?:references|sources|b[iİı]bl[iİı]ography|works c[iİı]ted)\s*\z";
-    TABLE_DELIMITER = r"\A {0,3}\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\z";
-    QUOTE_MARKER = r"^ {0,3}>";
-    EXPLICIT_BLOCK = r"^ {0,3}(?:#{1,6}\s|[-*+]\s|`{3,}|~{3,})";
-    LINK_DEFINITION = r"(?m)^ {0,3}\[([^\]\n]+)\]:[^\n]+(?:\n[ \t]+[^\n]+)*";
-    LINK_REFERENCE = r"!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?";
-    PIPE_TABLE = r"(?m)^[ \t]*\|[^\n]*\|[ \t]*$";
-    FOOTNOTE = r"(?m)^ {0,3}\[\^[^\]\n]+\]:[^\n]*(?:\n(?:[ \t]{4}|\t)[^\n]*)*";
-    INLINE_LINK = r"!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)";
-    URL = r"https?://[^\s)>\]]+|www\.[^\s)>\]]+|[\w.+-]+@[\w-]+\.[\w.-]+";
-    QUOTE = r#"“[^”]*”|(?<!\w)‘[^’\n]+’(?!\w)|"[^"\n]+"|(?<!\w)\x27[^\x27\n]+\x27(?!\w)"#;
-    NUMERIC_CITATION = r"\[(?:\d+(?:\s*[-–,;]\s*\d+)*|\^[^\]\n]+)\]";
-    LATEX_CITATION = r"\\cite[a-zA-Z]*\*?(?:\[[^\]\n]*\]){0,2}\{[^}\n]+\}";
+mod protected;
+pub(crate) use protected::ProtectedText;
+pub use protected::{analysis_view, editable_view, protected_spans, structure};
 
-    LIST_MARKER = r"(?m)^\s{0,3}(?:[-*+•]|\d+[.)])[^\S\n]+";
-    HORIZONTAL_RULE = r"(?m)^[ \t]*(?:[-*_][ \t]*){3,}$";
-    EMPHASIS = r"(?<!\w)(\*{1,3}|_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)";
+patterns! {
     STRUCTURE_HEADING = r"^\s{0,3}#{1,6}\s";
     LIST_ITEM = r"^\s*(?:[-*+•]|\d+[.)])\s+";
     STRUCTURE_TABLE = r"^\s*\|.*\|\s*$";
@@ -86,20 +70,8 @@ patterns! {
     NAME_TOKENS = r"[A-Za-z][A-Za-z0-9_']*|[.!?:]";
     ASCII_WORD = r"[A-Za-z][A-Za-z0-9_']*";
     CLAUSE_END = r"[.!?:]";
-    PARAGRAPH_BREAK = r"\n[ \t]*\n";
-}
 
-static AUTHOR_CITATION: LazyLock<Regex> = LazyLock::new(|| {
-    let name = r"(?:[A-Z][\w'’\-]*\.?|van|von|de|der|den|da|del|di|la|le)";
-    let authors = format!(
-        r"{name}(?:\s+{name})*(?:\s+et\s+al\.?)?(?:\s*(?:,|&|\band\b)\s*{name}(?:\s+{name})*(?:\s+et\s+al\.?)?)*"
-    );
-    let year = r"(?:(?:18|19|20|21)\d{2}[a-z]?(?:\s*[-–/]\s*\d{2,4}[a-z]?)?|(?i:n\.d\.|[iİı]n\s+press|forthcom[iİı]ng))";
-    let locator = r"(?:\s*,?\s*(?i:pp?\.|chap\.|ch\.|sec\.|§|para\.|f[iİı]g\.|table|vol\.|no\.)\s*[\w.]+(?:\s*[-–]\s*\w+)?)";
-    let prefix = r"(?:(?i:e\.g\.|[iİı]\.e\.|see\s+also|see|cf\.|as\s+c[iİı]ted\s+[iİı]n)\s*,?\s*)";
-    let item = format!(r"{prefix}?(?:{authors}\s*,?\s*)?{year}(?:\s*,\s*{year})*{locator}*");
-    compile(&format!(r"\(\s*{item}(?:\s*;\s*{item})*\s*\)"))
-});
+}
 
 pub(crate) fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
@@ -191,290 +163,6 @@ fn matches(regex: &Regex, text: &str) -> bool {
     regex.is_match(text).expect("preservation regex match")
 }
 
-fn covered(start: usize, end: usize, spans: &[Span<'_>]) -> bool {
-    spans.iter().any(|s| start < s.end && s.start < end)
-}
-
-fn code_blocks(text: &str) -> Vec<Span<'_>> {
-    let mut result = Vec::new();
-    let mut opening = None;
-    for (offset, line) in lines(text) {
-        if let Some((start, character, length)) = opening {
-            let closer = line
-                .strip_suffix("\r\n")
-                .or_else(|| line.strip_suffix('\n'))
-                .unwrap_or(line);
-            let indent = closer.bytes().take_while(|&c| c == b' ').count();
-            let run = closer[indent..]
-                .bytes()
-                .take_while(|&c| c == character)
-                .count();
-            if indent <= 3
-                && run >= length
-                && closer[indent + run..]
-                    .bytes()
-                    .all(|c| matches!(c, b' ' | b'\t'))
-            {
-                result.push(Span::new(text, "code", start, offset + line.len()));
-                opening = None;
-            }
-        } else if let Some(markers) = FENCE_OPEN.captures(line).expect("valid fence regex") {
-            let run = markers[1].as_bytes();
-            if run[0] != b'`' || !markers[2].contains('`') {
-                opening = Some((offset, run[0], run.len()));
-            }
-        }
-    }
-    if let Some((start, _, _)) = opening {
-        result.push(Span::new(text, "code", start, text.len()));
-    }
-    result
-}
-
-fn add_table_and_quote_blocks<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let mut offset = 0;
-    let mut lines: Vec<Span<'_>> = text
-        .split_inclusive('\n')
-        .map(|line| {
-            let start = offset;
-            offset += line.len();
-            Span::new(text, "", start, offset)
-        })
-        .collect();
-    lines.push(Span::new(text, "", text.len(), text.len()));
-    for (index, line) in lines.iter().enumerate().skip(1) {
-        if matches(&TABLE_DELIMITER, line.text.trim_end_matches(['\r', '\n']))
-            && lines[index - 1].text.contains('|')
-            && !covered(line.start, line.end, candidates)
-        {
-            let continuation = lines[index + 1..]
-                .iter()
-                .take_while(|row| !is_blank(row.text) && row.text.contains('|'))
-                .count();
-            let start = lines[index - 1].start;
-            let end = lines[index + continuation].end;
-            candidates.push(Span::new(text, "table", start, end));
-        }
-    }
-    let mut index = 0;
-    while index < lines.len() {
-        let line = &lines[index];
-        if matches(&QUOTE_MARKER, line.text) && !covered(line.start, line.end, candidates) {
-            let continuation = lines[index + 1..]
-                .iter()
-                .take_while(|line| {
-                    matches(&QUOTE_MARKER, line.text)
-                        || (!is_blank(line.text) && !matches(&EXPLICIT_BLOCK, line.text))
-                })
-                .count();
-            let end = lines[index + continuation].end;
-            candidates.push(Span::new(text, "quotation", line.start, end));
-            index += continuation + 1;
-        } else {
-            index += 1;
-        }
-    }
-}
-
-fn add_headings<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let headings: Vec<_> = HEADING
-        .captures_iter(text)
-        .map(|capture| capture.expect("heading regex match"))
-        .filter(|captures| {
-            let heading = captures.get(0).unwrap();
-            !covered(heading.start(), heading.end(), candidates)
-        })
-        .collect();
-    for (index, captures) in headings.iter().enumerate() {
-        let heading = captures.get(0).unwrap();
-        if matches(&REFERENCES, trim(&captures[2]).trim_matches(['*', '_'])) {
-            let end = headings[index + 1..]
-                .iter()
-                .find(|next| next[1].len() <= captures[1].len())
-                .map_or(text.len(), |captures| captures.get(0).unwrap().start());
-            candidates.push(Span::new(text, "references", heading.start(), end));
-        } else {
-            candidates.push(Span::new(text, "heading", heading.start(), heading.end()));
-        }
-    }
-}
-
-fn add_inline_code<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let mut runs = Vec::new();
-    let mut ends_by_length = HashMap::<usize, Vec<usize>>::new();
-    let bytes = text.as_bytes();
-    let mut end = 0;
-    while let Some(offset) = bytes[end..].iter().position(|&byte| byte == b'`') {
-        let start = end + offset;
-        let length = bytes[start..]
-            .iter()
-            .take_while(|&&byte| byte == b'`')
-            .count();
-        end = start + length;
-        runs.push(start..end);
-        ends_by_length.entry(length).or_default().push(end);
-    }
-    for opening in runs {
-        if opening.start > 0 && bytes[opening.start - 1] == b'\\'
-            || covered(opening.start, opening.end, candidates)
-        {
-            continue;
-        }
-        let ends = &ends_by_length[&opening.len()];
-        if let Some(&end) = ends.get(ends.partition_point(|&end| end <= opening.end)) {
-            if !covered(opening.start, end, candidates) {
-                candidates.push(Span::new(text, "code", opening.start, end));
-            }
-        }
-    }
-}
-
-fn add_reference_links<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let mut definitions = Vec::new();
-    for captures in LINK_DEFINITION.captures_iter(text) {
-        let captures = captures.expect("link definition regex match");
-        let definition = captures.get(0).unwrap();
-        let key = captures.get(1).unwrap().as_str();
-        if !key.starts_with('^') && !covered(definition.start(), definition.end(), candidates) {
-            definitions.push(key);
-            candidates.push(Span::new(
-                text,
-                "link",
-                definition.start(),
-                definition.end(),
-            ));
-        }
-    }
-    let fold = CaseFold::Full;
-    definitions.sort_unstable_by(|a, b| fold.casecmp(a, b));
-    for captures in LINK_REFERENCE.captures_iter(text) {
-        let captures = captures.expect("link reference regex match");
-        let reference = captures.get(0).unwrap();
-        let label = captures
-            .get(2)
-            .filter(|label| !label.as_str().is_empty())
-            .unwrap_or_else(|| captures.get(1).unwrap());
-        if definitions
-            .binary_search_by(|key| fold.casecmp(key, label.as_str()))
-            .is_ok()
-            && !covered(reference.start(), reference.end(), candidates)
-        {
-            candidates.push(Span::new(text, "link", reference.start(), reference.end()));
-        }
-    }
-}
-
-fn priority(kind: &str) -> u8 {
-    match kind {
-        "references" => 0,
-        "code" => 1,
-        "table" => 2,
-        "footnote" => 3,
-        "quotation" => 4,
-        "heading" => 5,
-        "link" => 6,
-        "citation" => 7,
-        "url" => 8,
-        _ => 9,
-    }
-}
-
-pub fn protected_spans(text: &str) -> Vec<Span<'_>> {
-    let mut candidates = code_blocks(text);
-    add_table_and_quote_blocks(text, &mut candidates);
-    add_headings(text, &mut candidates);
-    add_inline_code(text, &mut candidates);
-    add_reference_links(text, &mut candidates);
-    for (kind, pattern) in [
-        ("table", &*PIPE_TABLE),
-        ("footnote", &*FOOTNOTE),
-        ("link", &*INLINE_LINK),
-        ("url", &*URL),
-        ("quotation", &*QUOTE),
-        ("citation", &*AUTHOR_CITATION),
-        ("citation", &*NUMERIC_CITATION),
-        ("citation", &*LATEX_CITATION),
-    ] {
-        candidates.extend(pattern.find_iter(text).map(|result| {
-            let found = result.expect("protected span regex match");
-            Span::new(text, kind, found.start(), found.end())
-        }));
-    }
-    let indexed = IndexedText::new(text);
-    candidates.sort_by_cached_key(|span| {
-        let characters = indexed.offset(span.end) - indexed.offset(span.start);
-        (
-            priority(span.kind),
-            std::cmp::Reverse(characters),
-            span.start,
-        )
-    });
-    let mut chosen = Vec::new();
-    for span in candidates {
-        if !covered(span.start, span.end, &chosen) {
-            chosen.push(span);
-        }
-    }
-    chosen.sort_unstable_by_key(|span| span.start);
-    chosen
-}
-
-pub(crate) fn mask_spans<F>(text: &str, spans: &[Span<'_>], retain_cr: bool, mask: F) -> Vec<char>
-where
-    F: Fn(&Span<'_>) -> bool,
-{
-    let indexed = IndexedText::new(text);
-    let mut chars: Vec<_> = text.chars().collect();
-    for span in spans.iter().filter(|span| mask(span)) {
-        for character in &mut chars[indexed.offset(span.start)..indexed.offset(span.end)] {
-            if *character != '\n' && !(retain_cr && *character == '\r') {
-                *character = ' ';
-            }
-        }
-    }
-    chars
-}
-
-pub fn editable_view(text: &str) -> String {
-    mask_spans(text, &protected_spans(text), true, |_| true)
-        .into_iter()
-        .collect()
-}
-
-pub fn analysis_view(text: &str, semantic: bool) -> String {
-    let mut chars = mask_spans(text, &protected_spans(text), true, |span| {
-        !semantic
-            || matches!(span.kind, "references" | "heading" | "table" | "footnote")
-            || (span.kind == "code" && span.text.contains('\n'))
-            || (span.kind == "quotation" && span.text.trim_start_matches(is_space).starts_with('>'))
-    });
-    let view: String = chars.iter().collect();
-    let indexed = IndexedText::new(&view);
-    for matched in LIST_MARKER.find_iter(&view).map(Result::unwrap) {
-        for character in &mut chars[indexed.offset(matched.start())..indexed.offset(matched.end())]
-        {
-            if *character != '\n' {
-                *character = ' ';
-            }
-        }
-    }
-    for matched in HORIZONTAL_RULE.find_iter(&view).map(Result::unwrap) {
-        chars[indexed.offset(matched.start())..indexed.offset(matched.end())].fill(' ');
-    }
-    for captures in EMPHASIS.captures_iter(&view).map(Result::unwrap) {
-        let matched = captures.get(0).unwrap();
-        let start = indexed.offset(matched.start());
-        let end = indexed.offset(matched.end());
-        let length = captures.get(1).unwrap().as_str().len();
-        chars[start..start + length].fill(' ');
-        chars[end - length..end].fill(' ');
-    }
-    chars
-        .into_iter()
-        .map(|c| if matches!(c, '‘' | '’') { '\'' } else { c })
-        .collect()
-}
-
 pub fn mask(text: &str) -> String {
     analysis_view(text, false)
 }
@@ -510,58 +198,63 @@ pub fn word_count(text: &str) -> usize {
 }
 
 pub fn sentence_spans(text: &str, semantic: bool) -> Vec<Sentence> {
-    let source = IndexedText::new(text);
-    let view = analysis_view(text, semantic);
-    let view = IndexedText::new(&view);
-    let mut blocks = Vec::new();
-    let mut start = None;
-    for (offset, original_line) in lines(text) {
-        let line_start = source.offset(offset);
-        let line_end = source.offset(offset + original_line.len());
-        let blank = is_blank(view.slice(line_start..line_end));
-        if (blank || matches(&LIST_ITEM, original_line))
-            && let Some(begin) = start.take()
-        {
-            blocks.push(begin..line_start);
-        }
-        if !blank && start.is_none() {
-            start = Some(line_start);
-        }
-    }
-    if let Some(start) = start {
-        blocks.push(start..source.len());
-    }
-    let protected = if semantic {
-        protected_spans(text)
-    } else {
-        Vec::new()
-    };
-    let mut out = Vec::new();
-    for (block, range) in blocks.into_iter().enumerate() {
-        let passage = view.slice(range.clone());
-        let passage_index = IndexedText::new(passage);
-        let mut begin = range.start;
-        for matched in TERMINAL.find_iter(passage).map(Result::unwrap) {
-            let end = range.start + passage_index.offset(matched.end());
-            let punctuation = source.offsets[range.start + passage_index.offset(matched.start())];
-            if protected
-                .iter()
-                .any(|span| span.start <= punctuation && punctuation < span.end)
+    let (_, sentences) = ProtectedText::new(text).analyze_sentences(semantic);
+    sentences
+}
+
+impl ProtectedText<'_> {
+    pub(crate) fn analyze_sentences(&self, semantic: bool) -> (String, Vec<Sentence>) {
+        let source = self.source();
+        let masked = self.analysis_view(semantic);
+        let view = IndexedText::new(&masked);
+        let mut blocks = Vec::new();
+        let mut start = None;
+        for (offset, original_line) in lines(source.text) {
+            let line_start = source.offset(offset);
+            let line_end = source.offset(offset + original_line.len());
+            let blank = is_blank(view.slice(line_start..line_end));
+            if (blank || matches(&LIST_ITEM, original_line))
+                && let Some(begin) = start.take()
             {
-                continue;
+                blocks.push(begin..line_start);
             }
-            let prefix = view.slice(begin..end);
-            if matched.as_str() == "."
-                && (matches(&ABBREVIATION, prefix) || matches(&INITIAL, prefix))
-            {
-                continue;
+            if !blank && start.is_none() {
+                start = Some(line_start);
             }
-            append_sentence(&mut out, &view, begin, end, block);
-            begin = end;
         }
-        append_sentence(&mut out, &view, begin, range.end, block);
+        if let Some(start) = start {
+            blocks.push(start..source.len());
+        }
+        let mut out = Vec::new();
+        for (block, range) in blocks.into_iter().enumerate() {
+            let passage = view.slice(range.clone());
+            let passage_index = IndexedText::new(passage);
+            let mut begin = range.start;
+            for matched in TERMINAL.find_iter(passage).map(Result::unwrap) {
+                let end = range.start + passage_index.offset(matched.end());
+                let punctuation =
+                    source.offsets[range.start + passage_index.offset(matched.start())];
+                if semantic
+                    && self
+                        .spans()
+                        .iter()
+                        .any(|span| span.start <= punctuation && punctuation < span.end)
+                {
+                    continue;
+                }
+                let prefix = view.slice(begin..end);
+                if matched.as_str() == "."
+                    && (matches(&ABBREVIATION, prefix) || matches(&INITIAL, prefix))
+                {
+                    continue;
+                }
+                append_sentence(&mut out, &view, begin, end, block);
+                begin = end;
+            }
+            append_sentence(&mut out, &view, begin, range.end, block);
+        }
+        (masked, out)
     }
-    out
 }
 
 fn append_sentence(
@@ -609,40 +302,6 @@ pub fn kind_of(line: &str) -> &'static str {
     }
 }
 
-pub fn structure(text: &str) -> serde_json::Map<String, Value> {
-    let protected = protected_spans(text);
-    let masked: String = mask_spans(text, &protected, false, |span| {
-        matches!(span.kind, "code" | "table" | "quotation" | "footnote")
-    })
-    .into_iter()
-    .collect();
-    let kinds: Vec<_> = masked.split('\n').map(kind_of).collect();
-    let count_kind = |kind| kinds.iter().filter(|&&value| value == kind).count();
-    let table_rows: usize = protected
-        .iter()
-        .filter(|span| span.kind == "table")
-        .map(|span| lines(trim(span.text)).count())
-        .sum();
-    let code_blocks = protected
-        .iter()
-        .filter(|span| span.kind == "code" && matches(&FENCE_OPEN, span.text))
-        .count();
-    let paragraphs = PARAGRAPH_BREAK
-        .split(text)
-        .filter(|part| !is_blank(part.as_ref().expect("paragraph regex match")))
-        .count();
-    [
-        ("headings", count_kind("heading")),
-        ("list items", count_kind("list")),
-        ("table rows", table_rows),
-        ("code blocks", code_blocks),
-        ("paragraphs", paragraphs),
-    ]
-    .into_iter()
-    .map(|(key, count)| (key.to_owned(), Value::from(count)))
-    .collect()
-}
-
 fn counts<T, I>(values: I) -> HashMap<T, usize>
 where
     I: IntoIterator<Item = T>,
@@ -656,8 +315,10 @@ where
 }
 
 pub fn exact_problems(original: &str, rewrite: &str) -> Vec<String> {
-    let before = protected_spans(original);
-    let after = protected_spans(rewrite);
+    compare_protected(&protected_spans(original), &protected_spans(rewrite))
+}
+
+fn compare_protected(before: &[Span<'_>], after: &[Span<'_>]) -> Vec<String> {
     let before: Vec<_> = before.iter().map(|s| (s.kind, s.text)).collect();
     let after: Vec<_> = after.iter().map(|s| (s.kind, s.text)).collect();
     let a = counts(before.iter().copied());
@@ -684,8 +345,12 @@ pub fn exact_problems(original: &str, rewrite: &str) -> Vec<String> {
 }
 
 pub fn numbers(text: &str) -> Vec<String> {
+    numbers_in_view(&mask(text))
+}
+
+fn numbers_in_view(view: &str) -> Vec<String> {
     NUMBER
-        .find_iter(&mask(text))
+        .find_iter(view)
         .map(|matched| {
             matched
                 .unwrap()
@@ -697,7 +362,11 @@ pub fn numbers(text: &str) -> Vec<String> {
 }
 
 pub fn spans(text: &str) -> Vec<String> {
-    let mut spans: Vec<_> = protected_spans(text)
+    code_and_links(&protected_spans(text))
+}
+
+fn code_and_links(protected: &[Span<'_>]) -> Vec<String> {
+    let mut spans: Vec<_> = protected
         .iter()
         .filter(|span| matches!(span.kind, "code" | "link" | "url"))
         .map(|span| span.text.to_owned())
@@ -718,8 +387,12 @@ static FUNCTION_WORDS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
 });
 
 pub fn names(text: &str) -> BTreeSet<String> {
+    names_in_view(&mask(text))
+}
+
+fn names_in_view(view: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    for line in mask(text).split('\n') {
+    for line in view.split('\n') {
         if matches!(kind_of(line), "heading" | "table" | "blank") {
             continue;
         }
@@ -778,12 +451,14 @@ impl Default for Source {
 
 impl Source {
     pub fn of(text: &str, profile: &str) -> Self {
+        let parsed = ProtectedText::new(text);
+        let view = parsed.analysis_view(false);
         Self {
             text: text.to_owned(),
-            numbers: numbers(text),
-            spans: spans(text),
-            names: names(text),
-            structure: structure(text),
+            numbers: numbers_in_view(&view),
+            spans: code_and_links(parsed.spans()),
+            names: names_in_view(&view),
+            structure: parsed.structure(),
             words: word_count(text),
             profile: profile.to_owned(),
             elsewhere: BTreeSet::new(),
@@ -864,7 +539,9 @@ fn missing_spans(before: &[String], after: &[String]) -> Vec<String> {
 }
 
 pub fn check(candidate: &str, source: &Source) -> Vec<String> {
-    let mut problems = exact_problems(&source.text, candidate);
+    let parsed_candidate = ProtectedText::new(candidate);
+    let view = parsed_candidate.analysis_view(false);
+    let mut problems = compare_protected(&protected_spans(&source.text), parsed_candidate.spans());
     let words = word_count(candidate);
     if !is_blank(&source.text) && is_blank(candidate) {
         problems.push("empty output: retain the source content".into());
@@ -875,7 +552,7 @@ pub fn check(candidate: &str, source: &Source) -> Vec<String> {
             source.words
         ));
     }
-    let parsed = numbers(candidate);
+    let parsed = numbers_in_view(&view);
     let lost = count_difference(&source.numbers, &parsed);
     let new = count_difference(&parsed, &source.numbers);
     if !lost.is_empty() {
@@ -893,7 +570,7 @@ pub fn check(candidate: &str, source: &Source) -> Vec<String> {
     if lost.is_empty() && new.is_empty() && source.numbers != parsed {
         problems.push("numeric occurrences reordered. Keep figures attached to the same claims and in the same order".into());
     }
-    let found_spans = spans(candidate);
+    let found_spans = code_and_links(parsed_candidate.spans());
     let missing = missing_spans(&source.spans, &found_spans);
     let extra = missing_spans(&found_spans, &source.spans);
     if !missing.is_empty() {
@@ -922,7 +599,7 @@ pub fn check(candidate: &str, source: &Source) -> Vec<String> {
         ));
     }
     let original_words: BTreeSet<_> = all_present(&ASCII_WORD, &source.text).into_iter().collect();
-    let added_names: Vec<_> = names(candidate)
+    let added_names: Vec<_> = names_in_view(&view)
         .into_iter()
         .filter(|name| !original_words.contains(&name.to_ascii_lowercase()))
         .take(5)
@@ -933,7 +610,7 @@ pub fn check(candidate: &str, source: &Source) -> Vec<String> {
             added_names.join(", ")
         ));
     }
-    let candidate_structure = structure(candidate);
+    let candidate_structure = parsed_candidate.structure();
     for (kind, count) in &source.structure {
         let found = candidate_structure
             .get(kind)
@@ -1324,6 +1001,14 @@ pub fn audit_requests(
     rewrite: &str,
     scope: &str,
 ) -> Result<Vec<AuditRequest>, &'static str> {
+    audit_manifest_and_requests(original, rewrite, scope).map(|(_, requests)| requests)
+}
+
+pub(crate) fn audit_manifest_and_requests(
+    original: &str,
+    rewrite: &str,
+    scope: &str,
+) -> Result<(QuestionMap, Vec<AuditRequest>), &'static str> {
     use sha2::{Digest, Sha256};
     let (state, definitions) = audit_request(original, rewrite, scope)?;
     let original_hash = format!("{:x}", Sha256::digest(original.as_bytes()));
@@ -1415,7 +1100,7 @@ pub fn audit_requests(
     if actual.len() != definitions.len() || count != definitions.len() {
         return Err("Scoped semantic audit must cover every question exactly once");
     }
-    Ok(requests)
+    Ok((definitions, requests))
 }
 
 #[derive(Clone, Debug, Default)]

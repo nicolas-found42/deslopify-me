@@ -19,54 +19,46 @@ pub fn recheck_merge(readings: &[f64], floor: f64) -> (f64, bool) {
 /// The first meaning audit decides which answers can change on a repeat.
 /// All other answers, including the two waiver controls, keep their first value.
 pub(crate) struct AuditRechecks {
-    readings: IndexMap<String, Vec<f64>>,
+    rows: RecheckRows,
 }
 
 impl AuditRechecks {
     /// A failure below the repeat band rules out repeats for the entire audit.
     /// A passing audit produces an empty set of readings.
     pub(crate) fn start(audit: &Audit) -> Option<Self> {
-        let mut readings = IndexMap::new();
+        let mut rows = RecheckRows::default();
         for (id, value) in audit.checked() {
             if let Some(score) = value.as_f64().filter(|score| *score < AUTO_ACCEPT) {
                 if score < AUTO_ACCEPT - RECHECK_BAND {
                     return None;
                 }
-                readings.insert(id, vec![score]);
+                rows.include(id, score, AUTO_ACCEPT);
             }
         }
-        Some(Self { readings })
+        Some(Self { rows })
     }
 
     pub(crate) fn needs_reply(&self) -> bool {
-        self.readings
-            .values()
-            .any(|row| recheck_merge(row, AUTO_ACCEPT).1)
+        self.rows.needs_reply()
     }
 
     pub(crate) fn with_reply(
         mut self,
         probability: impl Fn(&str) -> Result<f64, String>,
     ) -> Result<Self, String> {
-        for (id, row) in &mut self.readings {
-            if recheck_merge(row, AUTO_ACCEPT).1 {
-                row.push(probability(id)?);
-            }
+        for (id, row) in self.rows.pending() {
+            row.push(probability(id)?);
         }
         Ok(self)
     }
 
     pub(crate) fn finish(self, audit: &mut Audit) -> Option<(IndexMap<String, Vec<f64>>, Scores)> {
-        if self.needs_reply() {
-            return None;
-        }
         let mut merged = Scores::new();
-        for (id, row) in &self.readings {
-            let (value, _) = recheck_merge(row, AUTO_ACCEPT);
-            audit.probabilities.insert(id.clone(), json!(value));
-            merged.insert(id.clone(), value);
-        }
-        Some((self.readings, merged))
+        let readings = self.rows.finish(|id, value| {
+            audit.probabilities.insert(id.into(), json!(value));
+            merged.insert(id.into(), value);
+        })?;
+        Some((readings, merged))
     }
 }
 
@@ -90,12 +82,12 @@ pub(crate) enum StyleStage<'a> {
     Document(&'a Scores),
 }
 
-pub(crate) struct StyleReadings {
+pub(crate) struct Readings {
     floor: f64,
     values: Vec<f64>,
 }
 
-impl StyleReadings {
+impl Readings {
     pub(crate) fn needs_reply(&self) -> bool {
         recheck_merge(&self.values, self.floor).1
     }
@@ -111,7 +103,7 @@ impl StyleReadings {
 
 #[derive(Default)]
 pub(crate) struct StyleRechecks {
-    rows: IndexMap<String, StyleReadings>,
+    rows: RecheckRows,
 }
 
 impl StyleRechecks {
@@ -151,26 +143,19 @@ impl StyleRechecks {
 
     fn include(&mut self, score: &StyleScore<'_>) {
         self.rows
-            .entry(score.id.to_owned())
-            .or_insert_with(|| StyleReadings {
-                floor: score.floor,
-                values: vec![score.value],
-            });
+            .include(score.id.to_owned(), score.value, score.floor);
     }
 
     pub(crate) fn ids(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.rows.keys().map(String::as_str)
+        self.rows.by_id.keys().map(String::as_str)
     }
 
     pub(crate) fn needs_reply(&self) -> bool {
-        self.rows.values().any(StyleReadings::needs_reply)
+        self.rows.needs_reply()
     }
 
-    pub(crate) fn pending(&mut self) -> impl Iterator<Item = (&str, &mut StyleReadings)> {
-        self.rows
-            .iter_mut()
-            .filter(|(_, row)| row.needs_reply())
-            .map(|(id, row)| (id.as_str(), row))
+    pub(crate) fn pending(&mut self) -> impl Iterator<Item = (&str, &mut Readings)> {
+        self.rows.pending()
     }
 
     pub(crate) fn record(&mut self, score: impl Fn(&str) -> f64) {
@@ -179,15 +164,41 @@ impl StyleRechecks {
         }
     }
 
-    pub(crate) fn finish(
-        self,
-        mut apply: impl FnMut(&str, f64),
-    ) -> Option<IndexMap<String, Vec<f64>>> {
+    pub(crate) fn finish(self, apply: impl FnMut(&str, f64)) -> Option<IndexMap<String, Vec<f64>>> {
+        self.rows.finish(apply)
+    }
+}
+
+#[derive(Default)]
+struct RecheckRows {
+    by_id: IndexMap<String, Readings>,
+}
+
+impl RecheckRows {
+    fn include(&mut self, id: String, first: f64, floor: f64) {
+        self.by_id.entry(id).or_insert_with(|| Readings {
+            floor,
+            values: vec![first],
+        });
+    }
+
+    fn needs_reply(&self) -> bool {
+        self.by_id.values().any(Readings::needs_reply)
+    }
+
+    fn pending(&mut self) -> impl Iterator<Item = (&str, &mut Readings)> {
+        self.by_id
+            .iter_mut()
+            .filter(|(_, row)| row.needs_reply())
+            .map(|(id, row)| (id.as_str(), row))
+    }
+
+    fn finish(self, mut apply: impl FnMut(&str, f64)) -> Option<IndexMap<String, Vec<f64>>> {
         if self.needs_reply() {
             return None;
         }
         Some(
-            self.rows
+            self.by_id
                 .into_iter()
                 .map(|(id, row)| {
                     apply(&id, recheck_merge(&row.values, row.floor).0);

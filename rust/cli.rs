@@ -1,9 +1,11 @@
 //! All six commands share one argument grammar. Its data lives
 //! in commands.json, including option order and permitted help-text breaks.
+mod help;
+
 use crate::arguments::{self, Character};
 use indexmap::IndexMap;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::HashSet,
     io::{self, IsTerminal},
     sync::LazyLock,
 };
@@ -12,36 +14,41 @@ mod characters;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-#[derive(Deserialize)]
-struct Entry {
-    label: String,
-    colored_label: String,
-    words: Vec<String>,
-    indent: usize,
+#[derive(Default, Deserialize, PartialEq)]
+enum ActionKind {
+    #[default]
+    Store,
+    Append,
+    StoreTrue,
+    Help,
+    SubParsers,
 }
+
 #[derive(Deserialize)]
 struct Action {
     dest: String,
-    error_name: Option<String>,
+    metavar: Option<String>,
     options: Vec<String>,
-    kind: String,
+    #[serde(default)]
+    kind: ActionKind,
     #[serde(rename = "type")]
     ty: String,
+    #[serde(default)]
     choices: Vec<String>,
+    #[serde(default)]
     required: bool,
-    nargs: Value,
+    #[serde(default)]
     default: Value,
 }
 #[derive(Deserialize)]
 struct Parser {
     prog: String,
-    description: Value,
+    description: Option<help::Description>,
+    summary: Option<Vec<String>>,
     epilog: Option<String>,
-    usage: Vec<String>,
-    colored_usage: Vec<String>,
-    pos_start: usize,
-    groups: IndexMap<String, Vec<Entry>>,
+    groups: IndexMap<String, IndexMap<String, Vec<String>>>,
     actions: Vec<Action>,
+    #[serde(default)]
     children: IndexMap<String, Parser>,
 }
 static PARSERS: LazyLock<IndexMap<String, Parser>> = LazyLock::new(|| {
@@ -70,152 +77,7 @@ fn color_enabled() -> bool {
     arguments::color_enabled(&io::stdout())
 }
 
-fn paint(text: &str, style: &str, color: bool) -> String {
-    if color {
-        format!("\x1b[{style}m{text}\x1b[0m")
-    } else {
-        text.to_owned()
-    }
-}
-
-fn usage_lines(
-    parts: &[(&str, usize)],
-    indent: usize,
-    prefix: Option<usize>,
-    width: usize,
-) -> Vec<String> {
-    let mut lines = vec![];
-    let mut line = String::new();
-    let mut line_len = prefix.unwrap_or(indent);
-    for &(part, length) in parts {
-        if !line.is_empty() && line_len + 1 + length > width {
-            let pad = if lines.is_empty() && prefix.is_some() {
-                0
-            } else {
-                indent
-            };
-            lines.push(format!("{}{line}", " ".repeat(pad)));
-            line.clear();
-            line_len = indent;
-        }
-        if !line.is_empty() {
-            line.push(' ');
-            line_len += 1;
-        }
-        line.push_str(part);
-        line_len += length;
-    }
-    if !line.is_empty() {
-        let pad = if lines.is_empty() && prefix.is_some() {
-            0
-        } else {
-            indent
-        };
-        lines.push(format!("{}{line}", " ".repeat(pad)));
-    }
-    lines
-}
-
 impl Parser {
-    fn usage(&self, width: usize, color: bool) -> String {
-        let prefix = paint("usage: ", "1;34", color);
-        let prog = paint(&self.prog, "1;35", color);
-        let prog_len = self.prog.chars().count();
-        let head = 7 + prog_len;
-        let colored = if color {
-            &self.colored_usage
-        } else {
-            &self.usage
-        };
-        let parts: Vec<_> = colored
-            .iter()
-            .zip(&self.usage)
-            .map(|(styled, plain)| (styled.as_str(), plain.chars().count()))
-            .collect();
-        if parts.is_empty() {
-            return format!("{prefix}{prog}");
-        }
-        let entire_width = head.saturating_add(parts.iter().map(|part| part.1 + 1).sum::<usize>());
-        if entire_width <= width {
-            return format!("{prefix}{prog} {}", colored.join(" "));
-        }
-        let (opts, pos) = parts.split_at(self.pos_start);
-        let lines = if head * 4 <= width * 3 {
-            let mut first = vec![(prog.as_str(), prog_len)];
-            if opts.is_empty() {
-                first.extend_from_slice(pos);
-                usage_lines(&first, head + 1, Some(7), width)
-            } else {
-                first.extend_from_slice(opts);
-                let mut lines = usage_lines(&first, head + 1, Some(7), width);
-                lines.extend(usage_lines(pos, head + 1, None, width));
-                lines
-            }
-        } else {
-            let mut lines = vec![prog];
-            let rest = usage_lines(&parts, 7, None, width);
-            if rest.len() <= 1 {
-                lines.extend(rest);
-            } else {
-                lines.extend(usage_lines(opts, 7, None, width));
-                lines.extend(usage_lines(pos, 7, None, width));
-            }
-            lines
-        };
-        format!("{prefix}{}", lines.join("\n"))
-    }
-
-    fn help(&self, width: usize, color: bool) -> String {
-        let mut sections = vec![self.usage(width, color)];
-        if let Some(raw) = self.description.as_str() {
-            sections.push(raw.trim_end_matches('\n').to_owned());
-        } else if let Some(chunks) = self.description.as_array() {
-            let words: Vec<_> = chunks
-                .iter()
-                .map(|s| s.as_str().unwrap().to_owned())
-                .collect();
-            sections.push(wrap(&words, width.max(11)).join("\n"));
-        }
-        let max_label = self
-            .groups
-            .values()
-            .flatten()
-            .map(|e| e.label.chars().count() + e.indent)
-            .max()
-            .unwrap_or(0);
-        let position = (max_label + 2).min(width.saturating_sub(20).clamp(4, 24));
-        for (group, entries) in &self.groups {
-            let mut lines = vec![paint(&format!("{group}:"), "1;34", color)];
-            for e in entries {
-                let label = if color { &e.colored_label } else { &e.label };
-                let header = format!("{}{label}", " ".repeat(e.indent));
-                let plain_length = e.indent + e.label.chars().count();
-                let mut body = wrap(&e.words, width.saturating_sub(position).max(11)).into_iter();
-                if let Some(first) = body.next() {
-                    if plain_length + 2 <= position {
-                        lines.push(format!(
-                            "{header}{}{first}",
-                            " ".repeat(position - plain_length)
-                        ));
-                    } else {
-                        lines.push(header);
-                        lines.push(format!("{}{first}", " ".repeat(position)));
-                    }
-                    for more in body {
-                        lines.push(format!("{}{more}", " ".repeat(position)));
-                    }
-                } else {
-                    lines.push(header);
-                }
-            }
-            sections.push(lines.join("\n"));
-        }
-        if let Some(epilog) = &self.epilog {
-            sections.push(epilog.clone());
-        }
-        format!("{}\n", sections.join("\n\n"))
-    }
-
     fn error(&self, message: &str) -> i32 {
         crate::output::print_argument_stderr(format_args!(
             "{}\n{}: error: {message}",
@@ -224,46 +86,6 @@ impl Parser {
         ));
         2
     }
-}
-
-fn wrap(words: &[String], width: usize) -> Vec<String> {
-    let mut chunks = VecDeque::from(words.to_owned());
-    let mut lines = vec![];
-    while !chunks.is_empty() {
-        while chunks.front().is_some_and(|s| s.trim().is_empty()) {
-            chunks.pop_front();
-        }
-        let mut line = String::new();
-        let mut len = 0;
-        while let Some(chunk) = chunks.front() {
-            let size = chunk.chars().count();
-            if len + size <= width {
-                line.push_str(&chunks.pop_front().unwrap());
-                len += size;
-            } else {
-                if size > width && len < width {
-                    let left = width - len;
-                    let mut end = chunk
-                        .char_indices()
-                        .nth(left)
-                        .map(|x| x.0)
-                        .unwrap_or(chunk.len());
-                    if let Some(hyphen) = chunk[..end].rfind('-')
-                        && chunk[..hyphen].contains(|c| c != '-')
-                    {
-                        end = hyphen + 1;
-                    }
-                    line.push_str(&chunk[..end]);
-                    chunks.front_mut().unwrap().drain(..end);
-                }
-                break;
-            }
-        }
-        if !line.trim_end().is_empty() {
-            lines.push(line.trim_end().to_owned());
-        }
-    }
-    lines
 }
 
 fn parser(name: &str, args: &[String]) -> &'static Parser {
@@ -278,7 +100,7 @@ fn parser(name: &str, args: &[String]) -> &'static Parser {
 fn defaults(p: &Parser) -> Map<String, Value> {
     p.actions
         .iter()
-        .filter(|a| a.kind != "Help")
+        .filter(|a| a.kind != ActionKind::Help)
         .map(|a| {
             let d = match a.default.as_str() {
                 Some("@battery") => json!(arguments::display(&crate::battery_path())),
@@ -408,8 +230,16 @@ fn repr_characters(s: &str, characters: impl Iterator<Item = Character>) -> Stri
 }
 
 impl Action {
-    fn name(&self) -> &str {
-        self.error_name.as_deref().unwrap_or(&self.dest)
+    fn takes_value(&self) -> bool {
+        !matches!(self.kind, ActionKind::Help | ActionKind::StoreTrue)
+    }
+
+    fn name(&self) -> String {
+        if self.options.is_empty() {
+            self.dest.clone()
+        } else {
+            self.options.join("/")
+        }
     }
     fn value(&self, raw: &str) -> Result<Value, String> {
         let fail = || {
@@ -575,7 +405,7 @@ fn consume_option<'a>(
     let mut group = Vec::new();
     loop {
         let action = found.action;
-        if action.nargs != 0 {
+        if action.takes_value() {
             let value = if let Some(value) = found.attached {
                 value
             } else if matches!(tokens.get(next), Some(Token::Argument)) {
@@ -641,7 +471,7 @@ fn store(
     argument: Option<&str>,
     attrs: &mut Map<String, Value>,
 ) -> Result<(), Outcome> {
-    if action.kind == "Help" {
+    if action.kind == ActionKind::Help {
         let help = parser.help(width(), color_enabled());
         return Err(Outcome::Exit(crate::output::finish_help(&help)));
     }
@@ -650,7 +480,7 @@ fn store(
     } else {
         Value::Bool(true)
     };
-    if action.kind == "Append" {
+    if action.kind == ActionKind::Append {
         attrs
             .get_mut(&action.dest)
             .unwrap()
@@ -776,6 +606,30 @@ mod tests {
             parser.help(78, true).contains(
                 "\x1b[1;34moptions:\x1b[0m\n  \x1b[1;32m-h\x1b[0m, \x1b[1;36m--help\x1b[0m"
             )
+        );
+    }
+
+    #[test]
+    fn help_preserves_aliases_custom_value_names_and_child_summaries() {
+        let help = parser("deslop", &[]).help(1000, false);
+        assert!(help.lines().next().unwrap().contains("[-o OUTPUT]"));
+        assert!(
+            help.lines()
+                .any(|line| line
+                    == "  -o, --output OUTPUT   write the result here instead of stdout")
+        );
+        assert!(help.contains("[--price SPEC=IN,OUT]"));
+
+        let family = parser("calibration", &["plan".into()]);
+        let help = family.help(1000, false);
+        let summary = help
+            .lines()
+            .find(|line| line.starts_with("    compare-framing "))
+            .unwrap();
+        assert!(summary.ends_with("live: defect vs clean question framing against labels"));
+        assert_eq!(
+            family.children["template"].usage(1000, false),
+            "usage: deslop-calibrate template [-h] --out OUT [--per-genre PER_GENRE]"
         );
     }
 

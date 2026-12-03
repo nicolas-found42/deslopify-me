@@ -1,3 +1,1 @@
-fn main() {
-    std::process::exit(deslopify_me::main_for("bench"));
-}
+deslopify_me::command_main!("bench");
