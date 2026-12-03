@@ -100,6 +100,8 @@ impl WriterStats {
     pub fn cost_text(&self, digits: usize, compact: bool) -> String {
         match self.billing.as_deref() {
             Some("flat") => "plan".into(),
+            Some("local") => "local".into(),
+            Some("external") => if compact { "CLI" } else { "outside estimate" }.into(),
             Some("unmetered") => if compact { "n/a" } else { "not counted" }.into(),
             _ => format!("{}{:.digits$}", if compact { "" } else { "$" }, self.cost),
         }

@@ -1231,40 +1231,31 @@ impl Setup {
         sheet.rows.push(Vec::new());
         sheet.line("─".repeat(w), Style::on_canvas(RULE));
         sheet.control(
-            collapse(self.providers_open, "Providers and API keys"),
+            collapse(self.providers_open, "Providers and sign-in"),
             NORMAL,
             Control::Providers,
         );
         if self.providers_open {
-            sheet.wrapped("Set each API key in your terminal. Start the app again from that terminal. Press F1 and choose Connect a provider for the steps.", NORMAL);
-            for (provider, has_key) in providers::provider_status() {
+            sheet.wrapped("Use Test writers to check the selected models and get sign-in instructions if needed.", NORMAL);
+            for provider in providers::PROVIDERS {
                 sheet.rows.push(Vec::new());
                 sheet.wrapped(
-                    &format!(
-                        "{} · {}",
-                        provider.label,
-                        if has_key {
-                            "API key found"
-                        } else {
-                            "API key missing"
-                        }
-                    ),
+                    &format!("{} · {}", provider.label, provider.connection_label()),
                     NORMAL.bold(),
                 );
                 if provider.id == providers::OPENROUTER {
                     sheet.wrapped("The judge needs an OpenRouter API key.", NORMAL);
                 }
-                if !has_key {
-                    let mut instruction = format!("Set {}.", provider.env_hint());
-                    if provider.env.len() > 1 {
-                        instruction +=
-                            &format!(" You can also set {}.", provider.env[1..].join(" or "));
-                    }
-                    sheet.wrapped(&instruction, NORMAL);
+                if provider.show_connection_help() {
+                    sheet.wrapped(&provider.connection_help(), NORMAL);
                 }
                 let billing = match provider.billing {
                     "reported" => "The provider reports the cost of each call.",
-                    "metered" => "The provider charges for input and output tokens.",
+                    "metered" => "Set token prices to track spending.",
+                    "external" => {
+                        "Usage follows your CLI account and is outside the cost estimate."
+                    }
+                    "local" => "Runs on this computer.",
                     _ => "The provider uses a subscription plan.",
                 };
                 sheet.wrapped(billing, NORMAL);
@@ -1292,8 +1283,8 @@ impl Setup {
             .unwrap_or(0)
             .max(6);
         let state_of = |member: &Member| {
-            if no_key(member) {
-                ("Key needed", true)
+            if needs_connection(member) {
+                ("Setup needed", true)
             } else if member.problem().is_some() {
                 ("Price needed", true)
             } else {
@@ -1373,8 +1364,8 @@ impl Setup {
         let provider = providers::provider(&member.provider);
         let label = provider.map_or(member.provider.as_str(), |p| p.label);
         let mut detail = format!("{spec}\n{label} · {}", price_text(member));
-        if let Some(p) = provider.filter(|p| p.key().is_none()) {
-            detail += &format!("\nSet {} and restart the app.", p.env_hint());
+        if let Some(problem) = provider.and_then(|p| p.setup_problem()) {
+            detail += &format!("\n{problem}");
         }
         if let Some(status) = self.writer_status.get(&spec) {
             detail.push('\n');
@@ -1410,16 +1401,16 @@ pub fn price_text(member: &Member) -> String {
             general_price(member.price_out.unwrap_or_default())
         ),
         "flat" => "Subscription plan".into(),
+        "external" => "CLI charges are outside the cost estimate".into(),
+        "local" => "Local model".into(),
         "reported" => "Provider reports the cost of each call".into(),
         "unmetered" => "Provider can charge. The app leaves this cost out.".into(),
         _ => "Price needed. Choose Set price.".into(),
     }
 }
 
-fn no_key(member: &Member) -> bool {
-    providers::provider(&member.provider)
-        .and_then(|p| p.key())
-        .is_none()
+fn needs_connection(member: &Member) -> bool {
+    providers::provider(&member.provider).is_none_or(|p| !p.ready())
 }
 
 fn paper_row(sheet: usize, label: &str, style: Style, hint: &str) -> Vec<Fragment> {

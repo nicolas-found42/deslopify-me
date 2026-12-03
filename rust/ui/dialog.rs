@@ -636,13 +636,14 @@ const TOPICS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "Connect a provider",
-        "Set up a key",
+        "Set up a provider",
         &[
             "A provider runs an AI model. An API key connects this app to your account and can spend its credit. The checker uses OpenRouter.",
             "1. Open https://openrouter.ai/settings/keys in your browser. Sign in, create a key, set a spending limit if you want one, and copy the key.",
             "2. Keep your draft somewhere safe and close the app. In the same zsh or bash terminal where you launch it, enter the command below. Then paste the key and press Enter. The terminal hides what you paste.",
             "read -rs OPENROUTER_API_KEY && export OPENROUTER_API_KEY",
-            "3. Run deslop. This terminal keeps the key until you close it. Open Writer team and check its connection status. For other services, that section gives the environment variable to use in place of OPENROUTER_API_KEY.",
+            "3. Run deslop. This terminal keeps the key until you close it. Open Writer team and check its connection status. For other APIs, use the variable shown in Providers and sign-in.",
+            "For CLI writers, run Test writers in Writer team. If a writer needs authentication, follow the terminal sign-in command in its test status.",
         ],
     ),
     (

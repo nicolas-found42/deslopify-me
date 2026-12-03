@@ -228,10 +228,10 @@ pub fn problems(s: &Value) -> Vec<String> {
             } else {
                 e
             });
-        } else if let Some(p) = providers::provider(&m.provider)
-            && p.key().is_none()
+        } else if let Some(problem) =
+            providers::provider(&m.provider).and_then(|p| p.setup_problem())
         {
-            errors.push(format!("{}: {} is not set.", m.spec(), p.env_hint()));
+            errors.push(format!("{}: {problem}", m.spec()));
         }
     }
     let judge = providers::provider(providers::OPENROUTER).unwrap();

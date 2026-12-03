@@ -729,16 +729,13 @@ impl<'a> App<'a> {
             let Some(provider) = providers::provider(&member.provider) else {
                 continue;
             };
-            let Some(key) = provider.key() else {
-                self.setup.writer_status.insert(
-                    spec,
-                    format!(
-                        "Test skipped\nSet {} and restart the app.",
-                        provider.env_hint()
-                    ),
-                );
+            if let Some(problem) = provider.setup_problem() {
+                self.setup
+                    .writer_status
+                    .insert(spec, format!("Test skipped\n{problem}"));
                 continue;
-            };
+            }
+            let key = provider.key().unwrap_or_default();
             if member.problem().is_some() {
                 self.setup.writer_status.insert(
                     spec,
@@ -1074,6 +1071,9 @@ fn replace_file(path: &Path, content: &str) -> io::Result<()> {
 }
 
 fn test_error(error: &providers::ProviderError, key: &str) -> String {
+    if error.name == "AuthenticationError" && error.status_code.is_none() {
+        return format!("Sign-in needed\n{}", error.message);
+    }
     if error.name == "TimeoutError" {
         return "Test timed out\nNo reply in 45 seconds. Try again.".into();
     }

@@ -42,6 +42,7 @@ enum Command {
     Results,
     Mark,
     Confirm,
+    TypedModel,
     Help,
     Cancel,
 }
@@ -111,10 +112,7 @@ impl Picker {
     }
 
     pub fn new(single: bool, on_team: HashSet<String>) -> Self {
-        let first = PROVIDERS
-            .iter()
-            .position(|p| p.key().is_some())
-            .unwrap_or(0);
+        let first = PROVIDERS.iter().position(|p| p.ready()).unwrap_or(0);
         let mut picker = Self::with_provider(single, on_team, first);
         picker.select_provider(first);
         picker
@@ -590,6 +588,7 @@ impl Picker {
             ));
         }
         choices.extend([
+            ("Use typed model ID", Command::TypedModel),
             ("Read picker help", Command::Help),
             ("Cancel", Command::Cancel),
         ]);
@@ -605,6 +604,33 @@ impl Picker {
 
     fn perform(&mut self, command: Command) -> PickerAction {
         match command {
+            Command::TypedModel => {
+                let model = self.filter.text.trim();
+                if !model.is_empty()
+                    && !model.chars().any(|c| c.is_whitespace() || c == ',')
+                    && !model.starts_with('-')
+                {
+                    let mut picked = std::mem::take(&mut self.marked);
+                    let model = self
+                        .cache
+                        .get(&self.provider)
+                        .and_then(|entries| entries.iter().find(|entry| entry.id == model))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            ModelInfo::new(PROVIDERS[self.provider].id, model.to_owned())
+                        });
+                    if self.single
+                        || !picked
+                            .iter()
+                            .any(|existing| existing.spec() == model.spec())
+                    {
+                        picked.push(model);
+                    }
+                    return PickerAction::Pick(picked);
+                }
+                self.status =
+                    "Type a model ID in Find a model, then choose Use typed model ID.".into();
+            }
             Command::Menu => self.menu(),
             Command::Providers => {
                 let mut colors = Vec::with_capacity(PROVIDERS.len());
@@ -612,18 +638,10 @@ impl Picker {
                     .iter()
                     .enumerate()
                     .map(|(i, p)| {
-                        let known = p.key().is_some();
+                        let known = p.ready();
                         colors.push(if known { MINT } else { AMBER });
                         (
-                            format!(
-                                "{}\n{}",
-                                p.label,
-                                if known {
-                                    "API key found"
-                                } else {
-                                    "API key missing"
-                                }
-                            ),
+                            format!("{}\n{}", p.label, p.connection_label()),
                             Some(Command::Provider(i)),
                         )
                     })
@@ -710,7 +728,7 @@ impl Picker {
                 self.layer = Some(Layer::Reading {
                     title: "Choose a writer",
                     details: format!(
-                        "Choose a provider with F2. Enter part of a name in Find a model. Tab moves between sections, and Enter in search moves to the model list. Use ↑ and ↓ to highlight a model. F3 opens its complete ID, context limit, and prices. F4 changes the sort order. Press Enter on the model to use it or to add the marked models.\n\n{guidance}"
+                        "Choose a provider with F2. Enter part of a name in Find a model. Tab moves between sections, and Enter in search moves to the model list. Use ↑ and ↓ to highlight a model. F3 opens its complete ID, context limit, and prices. F4 changes the sort order. To add a model by ID, type it into Find a model and pick Use typed model ID from the F1 menu. Press Enter on the model to use it or to add the marked models.\n\n{guidance}"
                     ),
                     scroll: 0,
                 });
@@ -722,14 +740,7 @@ impl Picker {
 
     fn details(&mut self) {
         let p = &PROVIDERS[self.provider];
-        let help = if p.key().is_some() {
-            "API key found.".to_owned()
-        } else {
-            format!(
-                "API key missing. Set {} and open the app again from that terminal.",
-                p.env_hint()
-            )
-        };
+        let help = p.connection_help();
         let Some(model) = self.visible.get(self.row) else {
             self.layer = Some(Layer::Reading {
                 title: "Picker status",
@@ -753,8 +764,8 @@ impl Picker {
             || "Context limit\nUnknown".to_owned(),
             |n| format!("Context limit\n{} tokens", formatted_context(Some(n))),
         ));
-        if p.billing == "flat" {
-            text.push("Price\nThe subscription plan covers this model.".into());
+        if let Some(label) = billing_label(p.billing) {
+            text.push(format!("Price\n{label}"));
         } else {
             text.push(format!(
                 "Prices per million tokens\nInput {}\nOutput {}",
@@ -987,8 +998,16 @@ impl Picker {
                 Style::new(LIGHT, SURFACE)
             };
             let marker = if selected { "›" } else { " " };
-            let connected = provider.key().is_some();
-            let token = if connected { "key ✓" } else { "no key" };
+            let token = match provider.connection_label() {
+                "API key found" => "key ✓",
+                "API key missing" => "no key",
+                "CLI installed" => "CLI ✓",
+                "CLI missing" => "no CLI",
+                "URL set" => "URL ✓",
+                "URL needed" => "no URL",
+                _ => "local",
+            };
+            let connected = provider.ready();
             let token_w = cells(token);
             frame.fill(x, row, w, 1, style);
             frame.text(x, row, marker, 1, style);
@@ -1214,11 +1233,7 @@ impl Picker {
 
         let spec = model.spec();
         let provider = &PROVIDERS[self.provider];
-        let token_status = if provider.key().is_some() {
-            "key found"
-        } else {
-            "key missing"
-        };
+        let token_status = provider.connection_label();
         let identity_w = if panel.side { inner } else { right - x - 2 };
         let id_lines = if panel.side {
             panel.height.saturating_sub(9).clamp(2, 4)
@@ -1265,8 +1280,8 @@ impl Picker {
             )
         );
         frame.text(right, stats_y, &context, stats_w, ink);
-        if provider.billing == "flat" {
-            frame.text(right, stats_y + 1, "Subscription plan", stats_w, muted);
+        if let Some(label) = billing_label(provider.billing) {
+            frame.text(right, stats_y + 1, label, stats_w, muted);
         } else {
             let input = format!("Input    {}", price(model.price_in));
             let output = format!("Output   {}", price(model.price_out));
@@ -1470,11 +1485,21 @@ fn formatted_context(value: Option<i64>) -> String {
     )
 }
 
+fn billing_label(billing: &str) -> Option<&'static str> {
+    match billing {
+        "flat" => Some("Subscription plan"),
+        "external" => Some("Billed by your CLI account"),
+        "local" => Some("Runs locally"),
+        _ => None,
+    }
+}
+
 fn model_prices(model: &ModelInfo) -> (String, String) {
-    if providers::provider(&model.provider).is_some_and(|p| p.billing == "flat") {
-        ("Plan".to_owned(), "Plan".to_owned())
-    } else {
-        (price(model.price_in), price(model.price_out))
+    match providers::provider(&model.provider).map(|p| p.billing) {
+        Some("flat") => ("Plan".to_owned(), "Plan".to_owned()),
+        Some("external") => ("CLI".to_owned(), "CLI".to_owned()),
+        Some("local") => ("Local".to_owned(), "Local".to_owned()),
+        _ => (price(model.price_in), price(model.price_out)),
     }
 }
 
