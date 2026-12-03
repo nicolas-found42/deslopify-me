@@ -103,12 +103,16 @@ pub fn battery_path() -> PathBuf {
     let root = if is_checkout() {
         workspace()
     } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent()?.parent().map(Path::to_owned))
-            .unwrap_or_default()
+        installation_root()
     };
     root.join("src/policy/resources/battery_deslop.json")
+}
+
+pub(crate) fn installation_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent()?.parent().map(Path::to_owned))
+        .unwrap_or_default()
 }
 
 /// pathlib's spelling for display and file operations. A double leading slash

@@ -607,6 +607,15 @@ pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run
 }
 
 pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
+    try_deliver(run, options).map_err(|error| error.cause.to_string())
+}
+
+pub(crate) struct DeliveryError {
+    pub cause: engine::EngineError,
+    pub opening: bool,
+}
+
+pub(crate) fn try_deliver(run: &Run, options: &Value) -> Result<bool, DeliveryError> {
     let snap = run.state.snapshot();
     let output = run.output();
     if run.alive() || !matches!(snap.status.as_str(), "done" | "stopped") || output.is_empty() {
@@ -614,8 +623,15 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
     }
     if let Some(path) = options["output"].as_str() {
         let path = crate::arguments::path(path);
-        fs::write(&path, &output)
-            .map_err(|error| engine::file_failure(&path, error).to_string())?;
+        let mut file = fs::File::create(&path).map_err(|error| DeliveryError {
+            cause: engine::file_failure(&path, error),
+            opening: true,
+        })?;
+        file.write_all(output.as_bytes())
+            .map_err(|error| DeliveryError {
+                cause: engine::file_failure(&path, error),
+                opening: false,
+            })?;
     }
     if options["copy"] == true {
         crate::arguments::print_stderr(format_args!(

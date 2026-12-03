@@ -767,6 +767,18 @@ def compare_unencodable_input(
         (
             Case(
                 "deslop",
+                "one surrogate with colored traceback",
+                options,
+                1,
+                stdin=b"\xff",
+                environment={"FORCE_COLOR": "1", "NO_COLOR": ""},
+            ),
+            empty_input,
+            None,
+        ),
+        (
+            Case(
+                "deslop",
                 "surrogate sequence",
                 options,
                 1,
@@ -832,6 +844,20 @@ def compare_unencodable_input(
                 ),
             )
         )
+        invocations += (
+            (
+                Case(
+                    "deslop",
+                    "UTF-7 surrogate with colored traceback",
+                    options,
+                    1,
+                    stdin=b"+2AA-",
+                    environment={"PYTHONIOENCODING": "utf-7", "PYTHON_COLORS": "1"},
+                ),
+                empty_input,
+                None,
+            ),
+        )
     failures = 0
     with serve(Scenario("unencodable-stdin", "", "")) as (base, fixture):
         environment = {
@@ -854,11 +880,15 @@ def compare_unencodable_input(
                         raise ValueError(
                             "Python did not report the expected encoding traceback"
                         )
-                    expected = replace(
-                        expected, stderr=expected.stderr.splitlines(keepends=True)[-1]
-                    )
-                if case.status is None or expected != Receipt(
-                    case.status, b"", line, files, {}
+                    if line is not None and not expected.stderr.endswith(line):
+                        raise ValueError("Python did not report the expected exception")
+                elif expected.stderr != line:
+                    raise ValueError("Python did not report the expected startup error")
+                if (
+                    expected.status != case.status
+                    or expected.stdout
+                    or expected.files != files
+                    or expected.symlinks
                 ):
                     raise ValueError(f"unexpected Python receipt: {expected!r}")
                 mismatches = list(differences(expected, actual))
@@ -872,14 +902,11 @@ def compare_unencodable_input(
                 failures += 1
                 print(f"FAIL deslop / {case.name}\n  " + "\n  ".join(mismatches))
             else:
-                scope = (
-                    "final exception line and artifacts"
-                    if case.status == 1
-                    else "exact output and artifacts"
+                print(
+                    f"PASS deslop / {case.name} (exact output and artifacts, zero provider calls)"
                 )
-                print(f"PASS deslop / {case.name} ({scope}, zero provider calls)")
     print(
-        f"{len(invocations) - failures}/{len(invocations)} malformed-input allocation cases matched their stated scope."
+        f"{len(invocations) - failures}/{len(invocations)} malformed-input allocation cases matched byte for byte."
     )
     return int(failures > 0)
 
@@ -917,7 +944,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="deslop parity ") as folder:
         root = Path(folder).resolve()
-        source = root / "reference" / "src"
+        source = root / "reference café" / "src"
         shutil.copytree(
             args.reference_project / "src",
             source,
@@ -963,12 +990,21 @@ def main() -> int:
             return [
                 args.reference_python.absolute(),
                 "-sB",
-                source / COMMANDS[case.command],
+                source.parent / COMMANDS[case.command],
             ]
 
         if "deslop" in commands:
-            result |= compare_unencodable_input(reference, candidate, root / "work")
+            # Legacy launchers passed this installation's src/deslop.py to Python.
+            # Stage the native binary at the same prefix for comparable frame paths.
+            installed = source.parent / "bin" / "deslop"
+            installed.parent.mkdir()
+            shutil.copy2(binary_dir / "deslop", installed)
+            result |= compare_unencodable_input(
+                reference, lambda _: [installed], root / "work"
+            )
         (source.parent / "pyproject.toml").touch()
+        for script in COMMANDS.values():
+            (source.parent / script).symlink_to(Path("src") / script)
         candidate_checkout = root / "candidate"
         candidate_checkout.mkdir()
         (candidate_checkout / "src").symlink_to(ROOT / "src", target_is_directory=True)
@@ -984,7 +1020,7 @@ def main() -> int:
                 checkout_reference,
                 candidate,
                 root / "work",
-                checkout=candidate_checkout,
+                checkout=source.parent,
             )
         return result
 

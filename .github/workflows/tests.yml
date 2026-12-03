@@ -25,6 +25,8 @@ jobs:
         run: uv run --locked python tools/check_rust_parity.py target/debug
       - name: Compare editor outcomes, saved records and provider traffic on loopback
         run: uv run --locked python tools/check_rust_edit.py target/debug/deslop --check-artifact-structure --show 1
+      - name: Compare file delivery traceback bytes in matching installation layouts
+        run: uv run --locked python tools/check_rust_delivery_tracebacks.py target/debug/deslop
       - name: Replay native calibration receipts and reject altered evidence
         run: uv run --locked python tools/check_rust_native_receipts.py target/debug
       - name: Compare seeded benchmark results on loopback

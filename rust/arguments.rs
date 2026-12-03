@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fmt::{Arguments, Write as _};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -261,6 +261,21 @@ pub(crate) fn print_argument_stderr(args: Arguments<'_>) {
     } else {
         print_stderr(format_args!("{}", backslash_replace(&text)));
     }
+}
+
+pub(crate) fn python_color_enabled(stream: &impl IsTerminal) -> bool {
+    let setting = |key| std::env::var_os(key).is_some_and(|value| !value.is_empty());
+    // The standalone launcher used Python -E, which ignored PYTHON_COLORS.
+    if crate::is_checkout() {
+        match std::env::var("PYTHON_COLORS").as_deref() {
+            Ok("0") => return false,
+            Ok("1") => return true,
+            _ => {}
+        }
+    }
+    !setting("NO_COLOR")
+        && (setting("FORCE_COLOR")
+            || (!std::env::var("TERM").is_ok_and(|value| value == "dumb") && stream.is_terminal()))
 }
 
 pub(crate) fn print_stdio_stderr(text: &str) {

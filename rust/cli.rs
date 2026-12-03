@@ -67,20 +67,7 @@ fn width() -> usize {
 }
 
 fn color_enabled() -> bool {
-    let setting = |key| std::env::var_os(key).is_some_and(|value| !value.is_empty());
-    // The original installed launchers ran Python with -E, which ignores
-    // PYTHON_COLORS. Checkout scripts ran without that flag.
-    if crate::is_checkout() {
-        match std::env::var("PYTHON_COLORS").as_deref() {
-            Ok("0") => return false,
-            Ok("1") => return true,
-            _ => {}
-        }
-    }
-    !setting("NO_COLOR")
-        && (setting("FORCE_COLOR")
-            || (!std::env::var("TERM").is_ok_and(|value| value == "dumb")
-                && io::stdout().is_terminal()))
+    arguments::python_color_enabled(&io::stdout())
 }
 
 fn paint(text: &str, style: &str, color: bool) -> String {

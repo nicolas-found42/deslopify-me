@@ -1,4 +1,7 @@
 //! Command-line editing, offline preservation checks and interactive launch.
+mod delivery;
+mod traceback;
+
 use crate::{arguments, cli, json, runner};
 use std::{
     env, fs,
@@ -276,7 +279,7 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
         if let Some(error) = arguments::utf8_encode_error(&input_text.value) {
-            arguments::print_stderr(format_args!("{error}"));
+            traceback::input_write(&error);
         }
         return 1;
     }
@@ -304,7 +307,7 @@ pub fn run(args: &[String]) -> i32 {
         arguments::print_stderr(format_args!("{error}"));
         return 1;
     }
-    match runner::deliver(&run, &options) {
+    match runner::try_deliver(&run, &options) {
         Ok(false) => {
             arguments::print_stderr(format_args!(
                 "no result: {}",
@@ -316,8 +319,8 @@ pub fn run(args: &[String]) -> i32 {
             ));
             return 1;
         }
-        Err(e) => {
-            arguments::print_stderr(format_args!("{}", arguments::backslash_replace(&e)));
+        Err(error) => {
+            delivery::traceback(&error);
             return 1;
         }
         Ok(true) => {}
