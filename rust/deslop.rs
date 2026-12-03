@@ -2,7 +2,7 @@
 use crate::{arguments, cli, json, runner};
 use std::{
     env, fs,
-    io::{self, IsTerminal, Read, Write},
+    io::{self, IsTerminal, Read},
     path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc,
@@ -72,6 +72,8 @@ fn open_ghostty(args: &[String]) -> bool {
         .is_ok()
 }
 
+mod stdio;
+
 enum ReadError {
     Encoding(String),
     Io(io::Error),
@@ -82,80 +84,57 @@ struct InputText {
     surrogateescaped: bool,
 }
 
-fn read(path: &str, offline: bool) -> Result<InputText, ReadError> {
-    let stdin = path == "-";
-    let bytes = if stdin {
+fn read(path: &str, offline: bool, streams: &stdio::Stdio) -> Result<InputText, ReadError> {
+    let encoding_error = |name: &str| {
+        ReadError::Encoding(format!(
+            "Cannot read {name} as UTF-8 text. Export your document as a UTF-8 plain-text file and try again."
+        ))
+    };
+    if path == "-" {
         let mut bytes = Vec::new();
         io::stdin().read_to_end(&mut bytes).map_err(ReadError::Io)?;
-        bytes
-    } else {
-        fs::read(arguments::path(&crate::path_string(path))).map_err(ReadError::Io)?
-    };
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => {
-            let value = if stdin {
-                text.to_owned()
-            } else {
-                text.replace("\r\n", "\n").replace('\r', "\n")
-            };
-            Ok(InputText {
-                value: if offline {
-                    arguments::decode(value.as_bytes())
-                } else {
-                    value
-                },
-                surrogateescaped: false,
-            })
-        }
-        Err(_) if stdin && stdin_surrogateescape() => Ok(InputText {
-            value: arguments::decode(&bytes),
-            surrogateescaped: true,
-        }),
-        Err(_) => Err(ReadError::Encoding(format!(
-            "Cannot read {} as UTF-8 text. Export your document as a UTF-8 plain-text file and try again.",
-            if stdin { "standard input" } else { path },
-        ))),
+        return streams
+            .decode(&bytes, offline)
+            .map_err(|()| encoding_error("standard input"));
     }
+    let bytes = fs::read(arguments::path(&crate::path_string(path))).map_err(ReadError::Io)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| encoding_error(path))?;
+    let value = text.replace("\r\n", "\n").replace('\r', "\n");
+    Ok(InputText {
+        value: if offline {
+            arguments::decode(value.as_bytes())
+        } else {
+            value
+        },
+        surrogateescaped: false,
+    })
 }
 
-fn stdin_surrogateescape() -> bool {
-    // Installed Python launchers ran with -E, which ignores PYTHONIOENCODING.
-    if !crate::is_checkout() {
-        return true;
-    }
-    match env::var("PYTHONIOENCODING")
-        .ok()
-        .filter(|value| !value.is_empty())
-    {
-        Some(encoding) => encoding
-            .split_once(':')
-            .is_some_and(|(_, mode)| mode == "surrogateescape"),
-        None => true,
-    }
-}
-
-fn check_against(original: &str, input: &str, profile: &str) -> i32 {
+fn check_against(original: &str, input: &str, profile: &str, streams: &stdio::Stdio) -> i32 {
     let checked = (|| {
         Ok::<_, ReadError>(crate::preservation::report(
-            &read(original, true)?.value,
-            &read(input, true)?.value,
+            &read(original, true, streams)?.value,
+            &read(input, true, streams)?.value,
             profile,
         ))
     })();
     match checked {
         Ok(report) => {
             let output = json::dumps_escaped(&report, Some(2)) + "\n";
-            arguments::finish_stdout(
-                output.as_bytes(),
+            streams.finish_stdout(
+                &output,
                 i32::from(report["deterministic_checks_passed"] != true),
             )
         }
         Err(ReadError::Encoding(message)) => {
-            eprintln!("{}", arguments::backslash_replace(&message));
+            streams.stderr_line(&message);
             2
         }
         Err(ReadError::Io(e)) => {
-            eprintln!("Cannot read check input: {}", crate::os_reason(&e));
+            streams.stderr_line(&format!(
+                "Cannot read check input: {}",
+                crate::os_reason(&e)
+            ));
             2
         }
     }
@@ -227,11 +206,13 @@ pub fn run(args: &[String]) -> i32 {
         Err(code) => return code,
     };
     let input = options["input"].as_str();
+    let streams = stdio::Stdio::current();
     if let Some(path) = options["check_against"].as_str() {
         return check_against(
             path,
             input.filter(|s| !s.is_empty()).unwrap_or("-"),
             options["profile"].as_str().unwrap_or("general"),
+            &streams,
         );
     }
     let interactive = input.is_none() && io::stdin().is_terminal();
@@ -267,22 +248,26 @@ pub fn run(args: &[String]) -> i32 {
             surrogateescaped: false,
         }
     } else {
-        match read(input.filter(|s| !s.is_empty()).unwrap_or("-"), false) {
+        match read(
+            input.filter(|s| !s.is_empty()).unwrap_or("-"),
+            false,
+            &streams,
+        ) {
             Ok(text) if crate::preservation::is_blank(&text.value) => {
-                eprintln!("The input is empty.");
+                streams.stderr_line("The input is empty.");
                 return 2;
             }
             Ok(text) => text,
             Err(ReadError::Encoding(error)) => {
-                eprintln!("{}", arguments::backslash_replace(&error));
+                streams.stderr_line(&error);
                 return 2;
             }
             Err(ReadError::Io(e)) => {
-                eprintln!(
+                streams.stderr_line(&format!(
                     "Cannot read {}: {}. Give the path of a text file, or pipe text in with -",
                     arguments::backslash_replace(input.unwrap_or("None")),
                     crate::os_reason(&e)
-                );
+                ));
                 return 2;
             }
         }
@@ -290,7 +275,7 @@ pub fn run(args: &[String]) -> i32 {
     let settings = match runner::settings_from_args(&options, interactive) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{}", arguments::backslash_replace(&e));
+            streams.stderr_line(&e);
             return 2;
         }
     };
@@ -314,7 +299,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut run = match runner::start(&settings, &text, out_dir.as_deref()) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{}", arguments::backslash_replace(&e));
+            streams.stderr_line(&e);
             return 2;
         }
     };
@@ -350,8 +335,8 @@ pub fn run(args: &[String]) -> i32 {
         Ok(true) => {}
     }
     if options["output"].is_null() && options["copy"] != true {
-        if let Err(e) = io::stdout().write_all(run.output().as_bytes()) {
-            eprintln!("{e}");
+        if let Err(e) = streams.write_stdout(&run.output()) {
+            streams.stderr_line(&e.to_string());
             return 1;
         }
     }

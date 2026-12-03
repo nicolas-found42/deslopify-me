@@ -146,7 +146,7 @@ pub fn main_for(name: &str) -> i32 {
         .skip(1)
         .map(|arg| arguments::from_os(&arg))
         .collect();
-    match name {
+    let status = match name {
         "deslop" => deslop::run(&args),
         "observe" => observe::run(&args),
         "bench" => bench::run(&args),
@@ -154,7 +154,8 @@ pub fn main_for(name: &str) -> i32 {
         "make_battery" => battery::make_main(&args, &workspace()),
         "corpus_floors" => corpus_floors::run(&args),
         _ => unreachable!("unknown compiled entry point"),
-    }
+    };
+    arguments::flush_command_output(status)
 }
 
 pub fn command_name() -> &'static str {

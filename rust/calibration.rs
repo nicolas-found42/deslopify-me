@@ -461,10 +461,10 @@ fn compare_framing(args: &Value) -> Result<()> {
     }
     write_output(&out, encoded + "\n", true)?;
     for (framing, totals) in report["summary"].as_object().unwrap() {
-        println!(
+        crate::arguments::print_line(format_args!(
             "{framing:>7}: false accept {}/{}, false reject {}/{}",
             totals["false_accept"], totals["bad"], totals["false_reject"], totals["good"]
-        );
+        ))?;
     }
     print_with_path(&format!("cost ${cost:.4}; wrote "), &out, "")
 }

@@ -291,22 +291,23 @@ fn run_floors(args: &Value, data: &Path) -> Result<()> {
         false,
     )?;
     let params = result["parameters"].as_object().unwrap();
-    println!(
+    crate::arguments::print_line(format_args!(
         "{} floors from {} human / {} AI texts; held-out human pass-all {:.1}%, AI {:.1}%",
         params.len(),
         result["counts"]["human"],
         result["counts"]["ai"],
         result["held_out_pass_all_B"]["human"].as_f64().unwrap() * 100.0,
         result["held_out_pass_all_B"]["ai"].as_f64().unwrap() * 100.0,
-    );
+    ))?;
     let clamped = params
         .iter()
         .filter(|(_, value)| value["clamped_low"] == true)
         .map(|(id, _)| id.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    println!("cannot reach the target even at 0.30: {clamped}");
-    Ok(())
+    crate::arguments::print_line(format_args!(
+        "cannot reach the target even at 0.30: {clamped}"
+    ))
 }
 
 #[derive(Default)]

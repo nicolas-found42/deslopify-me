@@ -921,13 +921,12 @@ fn execute_make(options: &MakeOptions, workspace: &Path) -> Result<(), String> {
         &params,
         notes,
     )?;
-    println!(
+    crate::arguments::print_line(format_args!(
         "Wrote {} mandatory parameters; calibration={}; hash={}",
         params.len(),
         params[0].calibration_status,
         manifest_hash(&params)
-    );
-    Ok(())
+    ))
 }
 
 struct MakeOptions {

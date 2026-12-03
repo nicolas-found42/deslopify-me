@@ -15,8 +15,7 @@ use crate::{
     engine::{LOW_CONFIDENCE, RECHECK_BAND, recheck_merge},
     preservation,
     providers::{
-        noul, production_occurrence_questions, production_questions,
-        receipt_score_state_matches,
+        noul, production_occurrence_questions, production_questions, receipt_score_state_matches,
     },
     units,
 };

@@ -305,7 +305,7 @@ fn write_results(path: &Path, meta: Value, rows: Vec<Value>) -> Result<(), Strin
         observe::render_built(single, &summaries, 170),
     )
     .map_err(file_error)?;
-    println!("{summary}");
+    crate::arguments::print_line(format_args!("{summary}"))?;
     crate::arguments::print_stdout(format_args!(
         "results: {}\n",
         crate::arguments::display(path)

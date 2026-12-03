@@ -40,13 +40,19 @@ pub fn characters(input: &str) -> impl Iterator<Item = Character> + '_ {
     })
 }
 
-fn append_text(output: &mut String, text: &str) {
+pub(crate) fn append_text(output: &mut String, text: &str) {
     for ch in text.chars() {
         output.push(ch);
         if ch == ESCAPE {
             output.push(ch);
         }
     }
+}
+
+pub(crate) fn append_surrogate(output: &mut String, byte: u8) {
+    debug_assert!(byte >= 0x80);
+    output.push(ESCAPE);
+    output.push(char::from_u32(TAG_BASE + u32::from(byte)).expect("surrogate tag"));
 }
 
 pub fn decode(mut bytes: &[u8]) -> String {
@@ -65,8 +71,7 @@ pub fn decode(mut bytes: &[u8]) -> String {
                 );
                 let (escaped, rest) = invalid.split_at(error.error_len().unwrap_or(invalid.len()));
                 for byte in escaped {
-                    output.push(ESCAPE);
-                    output.push(char::from_u32(TAG_BASE + *byte as u32).expect("surrogate tag"));
+                    append_surrogate(&mut output, *byte);
                 }
                 bytes = rest;
             }
@@ -148,14 +153,41 @@ pub fn utf8_encode_error(input: &str) -> Option<String> {
 
 pub fn print_stdout(args: Arguments<'_>) -> io::Result<()> {
     let text = args.to_string();
-    io::stdout().lock().write_all(&encode(&text))
+    write_command_bytes(&encode(&text))
+}
+
+fn write_command_bytes(bytes: &[u8]) -> io::Result<()> {
+    if io::IsTerminal::is_terminal(&io::stdout()) {
+        io::stdout().lock().write_all(bytes)
+    } else {
+        COMMAND_OUTPUT.with_borrow_mut(|out| out.write_all(bytes))
+    }
+}
+
+thread_local! {
+    static COMMAND_OUTPUT: std::cell::RefCell<io::BufWriter<io::Stdout>> =
+        std::cell::RefCell::new(io::BufWriter::with_capacity(128 * 1024, io::stdout()));
+}
+
+pub(crate) fn print_line(args: Arguments<'_>) -> Result<(), String> {
+    let mut line = args.to_string();
+    line.push('\n');
+    write_command_bytes(line.as_bytes()).map_err(|error| error.to_string())
+}
+
+pub(crate) fn flush_command_output(status: i32) -> i32 {
+    flush_result(COMMAND_OUTPUT.with_borrow_mut(Write::flush), status)
 }
 
 /// The reference buffers ordinary command output and reports a failed final
 /// stdout flush with exit status 120. A pipe reader can exit before we write.
 pub(crate) fn finish_stdout(bytes: &[u8], status: i32) -> i32 {
     let mut out = io::stdout().lock();
-    if let Err(error) = out.write_all(bytes).and_then(|_| out.flush()) {
+    flush_result(out.write_all(bytes).and_then(|_| out.flush()), status)
+}
+
+fn flush_result(result: io::Result<()>, status: i32) -> i32 {
+    if let Err(error) = result {
         let class = match error.kind() {
             io::ErrorKind::BrokenPipe => "BrokenPipeError",
             _ => "OSError",

@@ -218,11 +218,10 @@ pub fn run(args: &[String]) -> i32 {
                 crate::battery::active_policy().map_err(std::io::Error::other)?;
             }
             if truth(&parsed["json"]) {
-                println!(
-                    "{}",
+                crate::arguments::print_stdout(format_args!(
+                    "{}\n",
                     crate::json::dumps_path_keys(&Value::Object(summaries), Some(1))
-                );
-                Ok(())
+                ))
             } else {
                 report::print(single, &summaries)
             }
@@ -230,6 +229,7 @@ pub fn run(args: &[String]) -> i32 {
     };
     match result {
         Ok(()) => 0,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => 1,
         Err(error) => {
             eprintln!("observe.py: {error}");
             1

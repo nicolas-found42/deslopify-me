@@ -790,6 +790,25 @@ def main() -> int:
         cases = [
             case for case in checks(args.reference_project) if case.command in commands
         ]
+        closed_pipe_status = {
+            ("deslop-observe", "saved run JSON"): 120,
+            ("deslop-observe", "saved run text"): 1,
+            ("deslop-calibrate", "plan text"): 120,
+            ("deslop-calibrate", "case template"): 120,
+            ("deslop-calibrate", "diagnostic report"): 120,
+            ("deslop-make-battery", "explicit output"): 120,
+            ("deslop-corpus-floors", "derive floors"): 120,
+        }
+        cases += [
+            replace(
+                case,
+                name=f"{case.name} with a closed pipe",
+                closed_stdout=True,
+                status=status,
+            )
+            for case in cases
+            if (status := closed_pipe_status.get((case.command, case.name))) is not None
+        ]
         result = compare(cases, reference, candidate, root / "work")
         if "deslop" in commands:
             result |= compare_unencodable_input(reference, candidate, root / "work")
