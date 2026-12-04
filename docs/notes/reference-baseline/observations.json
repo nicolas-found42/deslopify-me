@@ -1,0 +1,327 @@
+{
+  "config": {
+    "profile": "general",
+    "audience": "source",
+    "writers": [
+      "deepseek/deepseek-v4-flash",
+      "mistralai/mistral-nemo"
+    ],
+    "copies": {},
+    "jev_model": "typesafe/jev-1.14-20261014",
+    "k": 12,
+    "budget": 1.0,
+    "patience": 6,
+    "threshold": null,
+    "polish": 0,
+    "max_iters": null,
+    "time_limit": null,
+    "target_grade": null,
+    "tolerance": 0
+  },
+  "temperatures": [
+    0.2,
+    0.5
+  ],
+  "engine_seed": 7,
+  "reasoning_effort_overrides": {},
+  "policy": {
+    "bundled_manifest": "dc0aa7bb1375ab8fae21360b2cd451c6ec9fff987725ef26a6b74b8ce3906b5b",
+    "effective_manifest": "dc0aa7bb1375ab8fae21360b2cd451c6ec9fff987725ef26a6b74b8ce3906b5b",
+    "bundled_rubric": "3bda63ea78413926f63b94d72bcb5f527e099076cdfc6499bc4a4bf85037076f",
+    "effective_rubric": "3bda63ea78413926f63b94d72bcb5f527e099076cdfc6499bc4a4bf85037076f"
+  },
+  "offline_cli": {
+    "unmatched": {
+      "exit": 1,
+      "result": {
+        "deterministic_checks_passed": false,
+        "problems": [
+          "missing or changed protected material (code). Preserve it character for character and keep every occurrence",
+          "added or duplicated protected material (code). Preserve it character for character and keep every occurrence",
+          "code or links changed or missing (they must stay character for character): ` here.\n\nOld prose.\n\nAnother `",
+          "code or links that are not in the original: ` here.\n\nNew prose.\n\nAnother `"
+        ],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "list_fence": {
+      "exit": 1,
+      "result": {
+        "deterministic_checks_passed": false,
+        "problems": [
+          "missing or changed protected material (code). Preserve it character for character and keep every occurrence",
+          "added or duplicated protected material (code). Preserve it character for character and keep every occurrence",
+          "code or links changed or missing (they must stay character for character):   ```txt\n  fixed\n\nOld prose.\n",
+          "code or links that are not in the original:   ```txt\n  fixed\n\nNew prose.\n"
+        ],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "even_escape": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "inline": {
+      "exit": 1,
+      "result": {
+        "deterministic_checks_passed": false,
+        "problems": [
+          "missing or changed protected material (code). Preserve it character for character and keep every occurrence",
+          "added or duplicated protected material (code). Preserve it character for character and keep every occurrence",
+          "code or links changed or missing (they must stay character for character): `fixed`",
+          "code or links that are not in the original: `changed`"
+        ],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "nested_link": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "escaped_label": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "frontmatter": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "html_comment": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "html_code": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "math": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "redaction": {
+      "exit": 1,
+      "result": {
+        "deterministic_checks_passed": false,
+        "problems": [
+          "names missing from the original: REDACTED. Keep every name"
+        ],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "unit": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "comparison": {
+      "exit": 0,
+      "result": {
+        "deterministic_checks_passed": true,
+        "problems": [],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "decimal": {
+      "exit": 1,
+      "result": {
+        "deterministic_checks_passed": false,
+        "problems": [
+          "missing numbers from the original: -0.07. Keep every number",
+          "numbers that are not in the original: -0.08. Add no numbers"
+        ],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    },
+    "exponent": {
+      "exit": 1,
+      "result": {
+        "deterministic_checks_passed": false,
+        "problems": [
+          "missing numbers from the original: 3e-4. Keep every number",
+          "numbers that are not in the original: 3e-5. Add no numbers"
+        ],
+        "semantic_review_required": true,
+        "scope": "Exact protected material, numeric occurrences, detected names, and structure; not proof of factual equivalence."
+      }
+    }
+  },
+  "audit": {
+    "contrast": {
+      "ids": [
+        "preserved_0",
+        "supported_0",
+        "document_relationships",
+        "document_scope"
+      ],
+      "filler": [
+        [
+          "is not … but"
+        ]
+      ]
+    },
+    "negation": {
+      "ids": [
+        "preserved_0",
+        "modality_0",
+        "supported_0",
+        "document_relationships",
+        "document_scope"
+      ],
+      "filler": [
+        []
+      ]
+    },
+    "condition": {
+      "ids": [
+        "preserved_0",
+        "modality_0",
+        "condition_0",
+        "supported_0",
+        "document_relationships",
+        "document_scope"
+      ],
+      "filler": [
+        []
+      ]
+    },
+    "attribution": {
+      "ids": [
+        "preserved_0",
+        "supported_0",
+        "document_relationships",
+        "document_scope"
+      ],
+      "filler": [
+        []
+      ]
+    },
+    "technical": {
+      "ids": [
+        "preserved_0",
+        "supported_0",
+        "document_relationships",
+        "document_scope"
+      ],
+      "filler": [
+        [
+          "Robust"
+        ]
+      ]
+    }
+  },
+  "findings": {
+    "code_gap": [
+      {
+        "parameter_id": "stock",
+        "start": 7,
+        "end": 35,
+        "text": "digital `lookup()` landscape",
+        "reason": "Stock wording candidate; preserve allowed terminology and judge its actual use.",
+        "observed": 1,
+        "screening_limit": 0,
+        "scope": "occurrence"
+      }
+    ],
+    "paragraph_gap": [
+      {
+        "parameter_id": "stock",
+        "start": 7,
+        "end": 25,
+        "text": "digital\n\nlandscape",
+        "reason": "Stock wording candidate; preserve allowed terminology and judge its actual use.",
+        "observed": 1,
+        "screening_limit": 0,
+        "scope": "occurrence"
+      }
+    ],
+    "positive": [
+      {
+        "parameter_id": "stock",
+        "start": 7,
+        "end": 24,
+        "text": "digital landscape",
+        "reason": "Stock wording candidate; preserve allowed terminology and judge its actual use.",
+        "observed": 1,
+        "screening_limit": 0,
+        "scope": "occurrence"
+      }
+    ],
+    "allow_phrase": [
+      {
+        "parameter_id": "stock",
+        "start": 0,
+        "end": 6,
+        "text": "Robust",
+        "reason": "Stock wording candidate; preserve allowed terminology and judge its actual use.",
+        "observed": 1,
+        "screening_limit": 0,
+        "scope": "occurrence"
+      },
+      {
+        "parameter_id": "stock",
+        "start": 29,
+        "end": 35,
+        "text": "robust",
+        "reason": "Stock wording candidate; preserve allowed terminology and judge its actual use.",
+        "observed": 1,
+        "screening_limit": 0,
+        "scope": "occurrence"
+      }
+    ]
+  },
+  "benchmark_cli": {
+    "empty": {
+      "exit": 0,
+      "created_run_root": true
+    },
+    "zero": {
+      "exit": "timed_out",
+      "created_run_root": true
+    }
+  }
+}

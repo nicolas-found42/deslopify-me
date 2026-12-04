@@ -8,7 +8,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -74,6 +74,10 @@ struct Server {
 
 impl Server {
     fn start(case: Case) -> Self {
+        Self::start_with_probe(case, None)
+    }
+
+    fn start_with_probe(case: Case, probe: Option<Arc<AtomicU8>>) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
@@ -87,9 +91,10 @@ impl Server {
                     match listener.accept() {
                         Ok((mut stream, addr)) => {
                             assert!(addr.ip().is_loopback());
-                            let (case, requests) = (&case, &requests);
-                            connections
-                                .push(scope.spawn(move || serve(case, requests, &mut stream)));
+                            let (case, requests, probe) = (&case, &requests, probe.as_deref());
+                            connections.push(
+                                scope.spawn(move || serve(case, requests, probe, &mut stream)),
+                            );
                         }
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(2));
@@ -129,7 +134,12 @@ fn invalid(text: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, text.into())
 }
 
-fn serve(case: &Case, requests: &Mutex<Requests>, stream: &mut TcpStream) -> io::Result<()> {
+fn serve(
+    case: &Case,
+    requests: &Mutex<Requests>,
+    probe: Option<&AtomicU8>,
+    stream: &mut TcpStream,
+) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(4)))?;
     stream.set_write_timeout(Some(Duration::from_secs(4)))?;
     let mut reader = BufReader::new(&mut *stream);
@@ -202,19 +212,67 @@ fn serve(case: &Case, requests: &Mutex<Requests>, stream: &mut TcpStream) -> io:
             )
         }
         ("POST", "/v1/systemone") => {
-            let request = serde_json::from_slice(&body)?;
-            let mut requests = requests.lock().unwrap();
-            let response = judge(case, &request, requests.judge.len() + 1)?;
-            requests.judge.push(request);
+            let request: Value = serde_json::from_slice(&body)?;
+            let (mut response, block) = {
+                let mut requests = requests.lock().unwrap();
+                let mut response = judge(case, &request, requests.judge.len() + 1)?;
+                let target = request["state"].to_string().contains("CI pipeline");
+                let holdout = request["questions"].get("f0").is_some();
+                if probe.is_some() && target && response["answers"].get("voice").is_some() {
+                    response["answers"]["voice"] = json!({"type": "noul", "noul": 0.99});
+                }
+                let block = match (target, holdout) {
+                    (true, false) => Some(1),
+                    (true, true) => Some(3),
+                    _ => None,
+                };
+                if holdout && probe.is_some_and(|probe| probe.load(Ordering::SeqCst) == 6) {
+                    response["model"] = json!("fixture-wrong-model");
+                }
+                requests.judge.push(request);
+                (response, block)
+            };
+            if let Some(probe) = probe {
+                if let Some(block) = block
+                    && probe
+                        .compare_exchange(block, block + 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    let limit = Instant::now() + Duration::from_secs(20);
+                    while probe.load(Ordering::SeqCst) == block + 1 && Instant::now() < limit {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    // The client initiating this call has been killed.
+                    return Ok(());
+                }
+                if block == Some(3) {
+                    response["usage"].as_object_mut().unwrap().remove("cost");
+                }
+            }
             ("application/json", serde_json::to_vec(&response)?)
         }
         ("POST", "/v1/chat/completions") => {
             let request: Value = serde_json::from_slice(&body)?;
+            if probe.is_some() {
+                requests.lock().unwrap().writer.push(request);
+                return stream.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
             if request["model"] != WRITER || request["stream"] != true || !case.edit {
                 return Err(invalid("unexpected writer request"));
             }
+            let user = request["messages"][1]["content"]
+                .as_str()
+                .unwrap_or_default();
+            let reply = if case.name == "writer-local" && !user.starts_with("Rewrite ONE sentence")
+            {
+                &case.source
+            } else {
+                case.writer
+            };
             requests.lock().unwrap().writer.push(request);
-            ("text/event-stream", writer_reply(case.writer))
+            ("text/event-stream", writer_reply(reply))
         }
         _ => {
             return Err(invalid(format!(
@@ -306,6 +364,9 @@ fn judge(case: &Case, request: &Value, ordinal: usize) -> io::Result<Value> {
 }
 
 fn noul(case: &Case, id: &str, state: &Value, instructions: &Value) -> f64 {
+    if case.name == "writer-local" && id == "claims_kept" {
+        return 0.99;
+    }
     if state.get("rewrite").is_some() || state.get("rewrite_hash").is_some() {
         if matches!(case.name, "writer-edit" | "fresh-style-rejection")
             && (id.starts_with("content_free_") || id.starts_with("deletable_"))
@@ -392,6 +453,11 @@ fn assert_receipts(run: &Path, base: &str, mut sent: Vec<Value>) {
         assert_eq!(context["evaluator_adapter"], "typesafe_rust");
     }
     assert_eq!(eval["metadata"]["evaluator_endpoint"], endpoint);
+    assert_eq!(eval["metadata"]["payload_version"], 2);
+    assert_eq!(
+        eval["metadata"]["native_final_score_receipt"]["payload_version"],
+        2
+    );
     assert!(
         !sent.is_empty(),
         "the real CLI must contact the synthetic judge"
@@ -410,6 +476,7 @@ fn assert_receipts(run: &Path, base: &str, mut sent: Vec<Value>) {
         assert_eq!(packet["evidence_origin"], ORIGIN);
         assert_eq!(packet["evaluator_adapter"], "typesafe_rust");
         assert_eq!(packet["evaluator_endpoint"], endpoint);
+        assert_eq!(packet["payload_version"], 2);
         let match_index = sent
             .iter()
             .position(|wire| {
@@ -431,6 +498,12 @@ fn capture(root: &Path, case: Case) {
     let mut server = Server::start(case.clone());
     let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
     isolated(&mut command, &home, &server.base);
+    let two_slots = format!("{WRITER},{WRITER}");
+    let writers = if case.name == "writer-local" {
+        &two_slots
+    } else {
+        WRITER
+    };
     command
         .env("OPENROUTER_API_KEY", KEY)
         .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
@@ -439,7 +512,7 @@ fn capture(root: &Path, case: Case) {
             "--out-dir",
             "run",
             "--writers",
-            WRITER,
+            writers,
             "--price",
             "parity/writer=0.05,0.08",
         ]);
@@ -470,7 +543,27 @@ fn capture(root: &Path, case: Case) {
         fs::read(cwd.join("stdout")).unwrap(),
         case.output.as_bytes()
     );
-    assert_eq!(requests.writer.len(), usize::from(case.edit));
+    assert_writer_prompts(&case, &requests.writer);
+    if case.name == "writer-local" {
+        assert!(
+            requests.writer.iter().any(|request| {
+                request["messages"][1]["content"]
+                    .as_str()
+                    .is_some_and(|prompt| !prompt.starts_with("Rewrite ONE sentence"))
+            }),
+            "the full rewrite was never requested"
+        );
+        // The prompt snapshot above requires a local request. Either scope
+        // can be retried after a transient transport close in the fixture.
+        assert!(requests.writer.len() >= 2);
+    } else {
+        assert_eq!(
+            requests.writer.len(),
+            usize::from(case.edit),
+            "{}",
+            fs::read_to_string(cwd.join("stderr")).unwrap()
+        );
+    }
     let run = cwd.join("run");
     assert_eq!(
         fs::read(run.join("input.txt")).unwrap(),
@@ -481,6 +574,25 @@ fn capture(root: &Path, case: Case) {
         case.output.as_bytes()
     );
     assert!(run.join("report.md").is_file());
+    if case.name == "crlf-redaction-edit" {
+        let request = requests
+            .judge
+            .iter()
+            .find(|request| request["questions"].get("redaction_0").is_some())
+            .expect("the native audit asked about the redaction referent");
+        let marker = &request["state"]["original_redactions"][0];
+        assert_eq!(marker["text"], "[NAME WITHHELD]");
+        let start = marker["start"].as_u64().unwrap() as usize;
+        let end = marker["end"].as_u64().unwrap() as usize;
+        assert_eq!(
+            case.source
+                .chars()
+                .skip(start)
+                .take(end - start)
+                .collect::<String>(),
+            "[NAME WITHHELD]"
+        );
+    }
     assert_receipts(&run, &server.base, requests.judge);
     let outcome = "PASS";
     let events: Vec<Event> = fs::read_to_string(run.join("events.jsonl"))
@@ -506,7 +618,7 @@ fn capture(root: &Path, case: Case) {
     assert!(
         tries
             .iter()
-            .all(|&outcome| matches!(outcome, "scored" | "writer_transient"))
+            .all(|&outcome| matches!(outcome, "scored" | "writer_transient" | "duplicate_parent"))
     );
     if case.final_defect {
         assert!(
@@ -550,6 +662,40 @@ fn capture(root: &Path, case: Case) {
     );
 }
 
+fn assert_writer_prompts(case: &Case, requests: &[Value]) {
+    use deslopify_me::battery::text_hash;
+    let (local, expected_digest) = match case.name {
+        "writer-edit" => (
+            false,
+            "8ffb86815a72f89fe4592f45428740c6f64d0b8546c5890151cc4180e6b018f1",
+        ),
+        "writer-local" => (
+            true,
+            "9b94dda58c733084a4e9cf5664d7889aba34b191a8470b97c4a3d16313a1ba27",
+        ),
+        _ => return,
+    };
+    let messages = requests
+        .iter()
+        .map(|request| &request["messages"])
+        .find(|messages| {
+            messages[1]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("Rewrite ONE sentence")
+                == local
+        })
+        .expect("expected writer prompt scope");
+    let system = messages[0]["content"].as_str().unwrap();
+    let user = messages[1]["content"].as_str().unwrap();
+    assert!(!system.contains("SENTENCE CHECK"));
+    assert_eq!(
+        text_hash(system),
+        "06cd982f3b17b9190c27b7f394aad5376dff3275e805c5faf22410e9687827f1"
+    );
+    assert_eq!(text_hash(user), expected_digest, "{user}");
+}
+
 #[test]
 fn native_cli_loopback() {
     let scratch = Scratch::new("native-cli");
@@ -579,6 +725,36 @@ fn native_cli_loopback() {
         capture(&scratch.0, case);
     }
     deslopify_me::native_receipt_integration::verify_native_cli_receipts(&scratch.0);
+}
+
+#[test]
+fn native_audit_keeps_redaction_referents_and_replays_crlf_input() {
+    const OUTPUT: &str = "The register includes 8 witness statements.\r\nThe witness [NAME WITHHELD] signed the form.\r\n";
+    let scratch = Scratch::new("native-crlf");
+    capture(
+        &scratch.0,
+        Case {
+            source: OUTPUT.replacen("statements.", "statements in total.", 1),
+            output: OUTPUT,
+            writer: OUTPUT,
+            edit: true,
+            ..Case::clean("crlf-redaction-edit")
+        },
+    );
+}
+
+#[test]
+fn native_local_writer_loopback() {
+    let scratch = Scratch::new("native-local");
+    capture(
+        &scratch.0,
+        Case {
+            name: "writer-local",
+            source: DIRTY.into(),
+            edit: true,
+            ..Case::clean("writer-local")
+        },
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -727,4 +903,322 @@ fn team_and_reasoning_effort_survive_resizing_and_relaunch() {
         fs::read_to_string(work.0.join("result.txt")).unwrap(),
         CLEAN
     );
+}
+
+fn await_benchmark(label: &str, mut ready: impl FnMut() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(15);
+    while !ready() {
+        assert!(Instant::now() < limit, "timed out waiting for {label}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn benchmark_recovers_after_editing_and_holdout_interruptions() {
+    let scratch = Scratch::new("benchmark-interrupted");
+    let probe = Arc::new(AtomicU8::new(1));
+    let mut server = Server::start_with_probe(Case::clean("benchmark"), Some(probe.clone()));
+    let binary = scratch.0.join("deslop-bench");
+    fs::copy(env!("CARGO_BIN_EXE_deslop-bench"), &binary).unwrap();
+    let bench = || {
+        let mut command = Command::new(&binary);
+        command
+            .env("OPENROUTER_API_KEY", KEY)
+            .env("DESLOP_TEST_OPENROUTER_BASE", &server.base);
+        command
+    };
+    let mut initial = bench();
+    initial.args([
+        "--set",
+        "heldout",
+        "--ids",
+        "h-clean-note,h-bullets,h-formal-notice,h-clean-note",
+        "--parallel",
+        "3",
+        "--writers",
+        WRITER,
+        "--k",
+        "1",
+        "--patience",
+        "1",
+        "--tag",
+        "resume",
+    ]);
+    let launch = |command: &mut Command, label: &str| {
+        command
+            .current_dir(&scratch.0)
+            .stdin(Stdio::null())
+            .stdout(File::create(scratch.0.join(format!("{label}.out"))).unwrap())
+            .stderr(File::create(scratch.0.join(format!("{label}.err"))).unwrap())
+            .spawn()
+            .unwrap()
+    };
+    let mut process = launch(&mut initial, "initial");
+    let root = || {
+        fs::read_dir(scratch.0.join("bench"))
+            .ok()?
+            .next()?
+            .ok()
+            .map(|entry| entry.path())
+    };
+    let progress = |id: &str| -> Option<Value> {
+        let bytes = fs::read(root()?.join(id).join("progress.json")).ok()?;
+        Some(serde_json::from_slice(&bytes).expect("strict progress JSON"))
+    };
+    let read_completed_edits = || {
+        ["h-clean-note", "h-formal-notice"].map(|id| {
+            progress(id).and_then(|case| case["edit"]["attempts"][0].get("result").cloned())
+        })
+    };
+    await_benchmark("two completed edits and one blocked editing call", || {
+        probe.load(Ordering::SeqCst) == 2 && read_completed_edits().iter().all(Option::is_some)
+    });
+    let saved_edits = read_completed_edits();
+    process.kill().unwrap();
+    assert!(!process.wait().unwrap().success());
+    let root = root().unwrap();
+    let observe = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_deslop-observe"))
+            .args(["report", "--json"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let interrupted = observe();
+    assert_eq!(interrupted.as_object().unwrap().len(), 3);
+    assert_eq!(
+        interrupted["h-bullets"]["benchmark"]["edit_status"],
+        "uncertain"
+    );
+
+    probe.store(3, Ordering::SeqCst);
+    let mut process = launch(bench().arg("--resume").arg(&root), "resumed-editing");
+    await_benchmark("completed edits and one blocked holdout call", || {
+        probe.load(Ordering::SeqCst) == 4
+            && ["h-clean-note", "h-formal-notice"].iter().all(|id| {
+                progress(id).is_some_and(|case| {
+                    case["holdout"]["holdout_faith/0"]["attempts"][0]["status"] == "recorded"
+                })
+            })
+    });
+    let before_holdout: Value =
+        serde_json::from_slice(&fs::read(root.join("results.json")).unwrap()).unwrap();
+    assert_eq!(before_holdout["rows"].as_array().unwrap().len(), 3);
+    assert!(
+        before_holdout["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["text_out"].is_string())
+    );
+    assert_eq!(read_completed_edits(), saved_edits);
+    process.kill().unwrap();
+    assert!(!process.wait().unwrap().success());
+    let interrupted = observe();
+    assert_eq!(
+        interrupted["h-bullets"]["benchmark"]["holdout_status"],
+        "uncertain"
+    );
+    assert_eq!(
+        interrupted["h-bullets"]["benchmark"]["uncertain_edit_attempts"],
+        1
+    );
+
+    probe.store(5, Ordering::SeqCst);
+    let mut process = launch(bench().arg("--resume").arg(&root), "resumed-holdout");
+    await_benchmark("completed benchmark", || {
+        process.try_wait().unwrap().is_some()
+    });
+    assert!(
+        process.wait().unwrap().success(),
+        "{}",
+        fs::read_to_string(scratch.0.join("resumed-holdout.err")).unwrap()
+    );
+    let results: Value =
+        serde_json::from_slice(&fs::read(root.join("results.json")).unwrap()).unwrap();
+    assert_eq!(results["meta"]["counts"]["planned"], 3);
+    assert_eq!(results["meta"]["counts"]["attempted"], 3);
+    assert_eq!(results["meta"]["counts"]["answered"], 3);
+    assert_eq!(results["meta"]["calls"]["uncertain_edit_attempts"], 1);
+    assert_eq!(results["meta"]["calls"]["uncertain_holdout_attempts"], 1);
+    assert_eq!(results["meta"]["calls"]["holdout"], 3);
+    assert_eq!(results["meta"]["calls"]["holdout_missing_usage"], 1);
+    assert_eq!(results["meta"]["questions"]["holdout_answered"], 6);
+    assert_eq!(results["meta"]["questions"]["holdout_valid"], 6);
+    for row in results["rows"].as_array().unwrap() {
+        assert!(row["holdout_slop_out"].is_null());
+        assert_eq!(
+            row["measurements"]["holdout_slop_out"],
+            json!({
+                "value":null, "reason":"no_alternate_questions", "question_count":0,
+                "answered_questions":0, "valid_questions":0,
+            })
+        );
+        assert_eq!(row["measurements"]["holdout_faith"]["valid_questions"], 2);
+    }
+    assert_eq!(read_completed_edits(), saved_edits);
+    let clean = observe();
+    assert_eq!(clean["h-clean-note"]["benchmark"]["exact_unchanged"], true);
+    assert_eq!(clean["h-clean-note"]["benchmark"]["source_fallback"], false);
+    assert_eq!(clean["h-bullets"]["benchmark"]["source_fallback"], true);
+    assert_eq!(clean["h-bullets"]["verdict"], "invalid");
+    assert_eq!(
+        clean["h-bullets"]["benchmark"]["interrupted_edit_usage"][0]["edit_judge_calls"],
+        1
+    );
+    assert_eq!(
+        clean["h-bullets"]["benchmark"]["interrupted_edit_usage"][0]["edit_judge_missing_usage_calls"],
+        1
+    );
+    assert!(clean["h-bullets"]["writer_calls"].as_u64().unwrap() > 0);
+    let requests = server.finish().unwrap();
+    assert_eq!(
+        requests
+            .judge
+            .iter()
+            .filter(|request| request["questions"].get("f0").is_some())
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn benchmark_keeps_other_holdout_measurements_when_fidelity_fails() {
+    let scratch = Scratch::new("benchmark-holdout-error");
+    let probe = Arc::new(AtomicU8::new(6));
+    let mut server = Server::start_with_probe(Case::clean("benchmark"), Some(probe));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_deslop-bench"));
+    command
+        .env("OPENROUTER_API_KEY", KEY)
+        .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
+        .args([
+            "--set",
+            "heldout",
+            "--ids",
+            "h-clean-note",
+            "--writers",
+            WRITER,
+            "--alternate-style",
+        ]);
+    assert_eq!(
+        wait(&mut command, &scratch.0),
+        0,
+        "{}",
+        fs::read_to_string(scratch.0.join("stderr")).unwrap()
+    );
+    let path = fs::read_dir(scratch.0.join("bench"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let results: Value =
+        serde_json::from_slice(&fs::read(path.join("results.json")).unwrap()).unwrap();
+    assert_eq!(
+        results["meta"]["counts"],
+        json!({"planned":1,"attempted":1,"answered":1,"valid":1,"comparable":0})
+    );
+    assert_eq!(results["meta"]["calls"]["holdout"], 3);
+    let row = &results["rows"][0];
+    assert!(row["text_out"].is_string());
+    assert_eq!(row["holdout_status"], "failed");
+    assert_eq!(row["measurements"]["holdout_slop_in"]["valid_questions"], 5);
+    assert_eq!(
+        row["measurements"]["holdout_slop_out"]["valid_questions"],
+        5
+    );
+    assert_eq!(
+        row["measurements"]["holdout_faith"],
+        json!({
+            "value": null, "reason": "holdout_call_failed", "question_count": 2,
+            "answered_questions": 2, "valid_questions": 0
+        })
+    );
+    assert!(row["holdout_cost"].as_f64().unwrap() > 0.0);
+    assert!(
+        row["holdout_errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("pinned request")
+    );
+    server.finish().unwrap();
+}
+
+#[test]
+fn benchmark_adopts_native_result_when_edit_checkpoint_was_not_committed() {
+    let scratch = Scratch::new("benchmark-native-result");
+    let mut server =
+        Server::start_with_probe(Case::clean("benchmark"), Some(Arc::new(AtomicU8::new(5))));
+    let binary = scratch.0.join("deslop-bench");
+    fs::copy(env!("CARGO_BIN_EXE_deslop-bench"), &binary).unwrap();
+    let bench = || {
+        let mut command = Command::new(&binary);
+        command
+            .env("OPENROUTER_API_KEY", KEY)
+            .env("DESLOP_TEST_OPENROUTER_BASE", &server.base);
+        command
+    };
+    let mut first = bench();
+    first.args([
+        "--set",
+        "heldout",
+        "--ids",
+        "h-clean-note",
+        "--writers",
+        WRITER,
+    ]);
+    assert_eq!(
+        wait(&mut first, &scratch.0),
+        0,
+        "{}",
+        fs::read_to_string(scratch.0.join("stderr")).unwrap()
+    );
+    let root = fs::read_dir(scratch.0.join("bench"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let case = root.join("h-clean-note");
+    let results = || -> Value {
+        serde_json::from_slice(&fs::read(root.join("results.json")).unwrap()).unwrap()
+    };
+    let original = results();
+    let progress = case.join("progress.json");
+    let mut checkpoint: Value = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
+    // Preserve the terminal native artifacts and recreate the state before the edit checkpoint write.
+    checkpoint["edit"]["attempts"][0] = json!({"status":"running"});
+    fs::write(progress, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+
+    assert_eq!(
+        wait(bench().arg("--resume").arg(&root), &scratch.0),
+        0,
+        "{}",
+        fs::read_to_string(scratch.0.join("stderr")).unwrap()
+    );
+    let restored = results();
+    let row = &restored["rows"][0];
+    assert_eq!(row["edit_attempts"], 1);
+    assert_eq!(row["uncertain_edit_attempts"], 0);
+    for field in [
+        "text_out",
+        "verdict",
+        "mean_in",
+        "mean_out",
+        "outcome_code",
+        "evaluation",
+        "final_validation",
+    ] {
+        assert_eq!(row[field], original["rows"][0][field], "{field}");
+    }
+    assert!(!case.join("edit-attempt-2").exists());
+    let calls = &original["meta"]["calls"];
+    let expected = calls["editing_judge"].as_u64().unwrap() + calls["holdout"].as_u64().unwrap();
+    assert_eq!(server.finish().unwrap().judge.len() as u64, expected);
 }

@@ -227,7 +227,10 @@ impl Editor {
             .map_or(0, |index| index + 1);
         let right = self.text[self.cursor..]
             .find('\n')
-            .map_or(self.text.len(), |index| self.cursor + index);
+            .map_or(self.text.len(), |index| {
+                let newline = self.cursor + index;
+                newline - usize::from(self.text[..newline].ends_with('\r'))
+            });
         left..right
     }
     fn previous(&self) -> usize {
@@ -632,6 +635,13 @@ mod tests {
             assert_eq!(word.visual_target(4, 0, column), 1);
         }
         assert_eq!(word.visual_target(4, 0, 3), 1 + emoji.len());
+    }
+
+    #[test]
+    fn cursor_line_keeps_crlf_as_a_single_boundary() {
+        let draft = Editor::new("first\r\nsecond".to_owned());
+        assert_eq!(draft.logical_line(), 0..5);
+        assert_eq!(layout(&draft.text, 40), vec![0..5, 7..13]);
     }
 
     #[test]

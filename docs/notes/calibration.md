@@ -153,8 +153,10 @@ The scorer fingerprint contains `model`, `sdk_version`, `prompt_version`,
 `rubric_hash`, `normalizer_version`, `segmenter_version`, `profile`, `audience`,
 `allow_hash`, `unit_words`, `semantic_audit_version`, `semantic_floor`,
 `evaluator_adapter` and `evidence_origin`. All values are strings. The current dated
-model is `typesafe/jev-1.14-20261014`. The prompt version is `3.0`. The normalizer,
-segmenter and semantic audit versions are `2.0`, and the semantic floor is `"0.85"`.
+model is `typesafe/jev-1.14-20261014`. Current native receipts use payload version `2`
+with prompt `3.1`, normalizer `2.0`, segmenter `3.0` and semantic audit `3.0`.
+Historical native receipts without a payload version replay with prompt `3.0` and
+normalizer, segmenter and semantic audit `2.0`. The semantic floor is `"0.85"`.
 Human calibration can use historical runs with the `typesafe_sdk` identity or
 verified native runs with the `typesafe_rust` identity. A dataset uses a single scoring
 configuration, including the adapter and its version. Injected and loopback scores

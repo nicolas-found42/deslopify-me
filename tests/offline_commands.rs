@@ -100,10 +100,271 @@ fn offline_preservation_checks_indented_code_and_underlined_headings() {
 }
 
 #[test]
+fn offline_markdown_protection_follows_source_boundaries() {
+    let dir = Scratch::new("markdown-boundaries");
+    let deslop = env!("CARGO_BIN_EXE_deslop");
+    for (source, before, after, kind) in [
+        (r"é \\`fixed` here. More prose.", "fixed", "changed", "code"),
+        (
+            "é `fixed\r\n   bytes` here. More prose.",
+            "fixed",
+            "changed",
+            "code",
+        ),
+        (
+            "é [the [full] doc](https://example.org). More prose.",
+            "full",
+            "brief",
+            "link",
+        ),
+        (
+            r"é [the \] doc](https://example.org). More prose.",
+            "doc",
+            "guide",
+            "link",
+        ),
+        (
+            "é [![alt](x.png)](/path). More prose.",
+            "alt",
+            "caption",
+            "link",
+        ),
+        (
+            "é [a `fixed` label](/path). More prose.",
+            "label",
+            "caption",
+            "link",
+        ),
+        (
+            "See [the source][ref]. More prose.\n\n[ref]: /fixed \"source\"\n",
+            "/fixed",
+            "/changed",
+            "link",
+        ),
+        (
+            "See https://example.org/fixed alongside more prose.",
+            "/fixed",
+            "/changed",
+            "url",
+        ),
+        (
+            "| key | value |\n| --- | --- |\n| a | fixed |\n\nMore prose.",
+            "fixed",
+            "changed",
+            "table",
+        ),
+        (
+            "He said “use the fixed key.” More prose.",
+            "fixed",
+            "changed",
+            "quotation",
+        ),
+        ("Title\n=====\n\nMore prose.", "Title", "Guide", "heading"),
+        (
+            "More prose.\r\n\r\n```text\r\nfixed\r\n```\r\n",
+            "text\r\nfixed",
+            "text\nfixed",
+            "code",
+        ),
+        (
+            "- item\n\n  ```text\n  fixed\n\nMore prose.\n",
+            "fixed",
+            "changed",
+            "code",
+        ),
+        (
+            "> ```text\n> fixed\n\nMore prose.\n",
+            "fixed",
+            "changed",
+            "quotation",
+        ),
+        (
+            "More prose.\n\n```text\nfixed\n",
+            "fixed",
+            "changed",
+            "code",
+        ),
+    ] {
+        fs::write(dir.0.join("source.md"), source).unwrap();
+        fs::write(dir.0.join("edited.md"), source.replace(before, after)).unwrap();
+        let args = ["edited.md", "--check-against", "source.md"];
+        assert!(
+            dir.run(deslop, &args, 1).contains(&format!("({kind})")),
+            "{source:?}"
+        );
+        fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
+        dir.run(deslop, &args, 0);
+        let units = deslopify_me::units::split_units(source, 3).unwrap();
+        let parts: Vec<_> = units.iter().map(|unit| unit.text.clone()).collect();
+        assert_eq!(
+            deslopify_me::units::join_units(&parts, &units).unwrap(),
+            source
+        );
+    }
+    for source in [
+        "A stray ` opens.\n\nMore prose.\n\nAnother stray `.",
+        r"A literal \`More prose` only.",
+    ] {
+        fs::write(dir.0.join("source.md"), source).unwrap();
+        fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
+        dir.run(deslop, &["edited.md", "--check-against", "source.md"], 0);
+    }
+}
+
+#[test]
+fn offline_explicit_markup_and_quantities_are_exact() {
+    let dir = Scratch::new("exact-markup");
+    let deslop = env!("CARGO_BIN_EXE_deslop");
+    let scenarios = [
+        (
+            "---\r\ntitle: draft\r\n\r\n---\r\n\r\nMore prose.\r\n",
+            "draft",
+            "revision",
+            "frontmatter",
+        ),
+        (
+            "Note <!-- sample --> here. More prose.",
+            "sample",
+            "replacement",
+            "html_comment",
+        ),
+        (
+            "<!-- sample\r\ncontent -->\r\n\r\nMore prose.\r\n",
+            "sample",
+            "replacement",
+            "html_comment",
+        ),
+        (
+            "Note <code class='test'>sample</code> here. More prose.",
+            "sample",
+            "replacement",
+            "code",
+        ),
+        (
+            "<pre>\n<code>sample</code>\n</pre>\n\nMore prose.\n",
+            "sample",
+            "replacement",
+            "code",
+        ),
+        ("Use $x+y$ here. More prose.", "x+y", "x-y", "math"),
+        ("$$x+y$$\n\nMore prose.\n", "x+y", "x-y", "math"),
+        (
+            "The witness [REDACTED] spoke. More prose.",
+            "[REDACTED]",
+            "[removed]",
+            "redaction",
+        ),
+        (
+            "The witness [NAME WITHHELD] spoke. More prose.",
+            "[NAME WITHHELD]",
+            "[removed]",
+            "redaction",
+        ),
+        (
+            "The dose is 8 mg and 8 mg. More prose.",
+            "8 mg and",
+            "8 g and",
+            "8 mg",
+        ),
+        (
+            "The dose is 8 grams. More prose.",
+            "8 grams",
+            "8 milligrams",
+            "8 grams",
+        ),
+        (
+            "The dose is 8\r\nmg. More prose.",
+            "8\r\nmg",
+            "8\r\ng",
+            "8\r\nmg",
+        ),
+        (
+            "The bound is &lt;5%. More prose.",
+            "&lt;5%",
+            "&gt;5%",
+            "&lt;5%",
+        ),
+        ("The risk is <5%. More prose.", "<5%", ">5%", "<5%"),
+        ("The limit is 1 g. More prose.", "1 g", "1000 mg", "1 g"),
+        (
+            "The tolerance is -0.5e-3 mm. More prose.",
+            "-0.5e-3 mm",
+            "-0.5e-4 mm",
+            "-0.5e-3 mm",
+        ),
+        (
+            "The range is 1–3 kg. More prose.",
+            "1–3 kg",
+            "1 or 3 kg",
+            "1–3 kg",
+        ),
+    ];
+    for profile in ["general", "academic"] {
+        for (source, before, after, diagnostic) in scenarios {
+            fs::write(dir.0.join("source.md"), source).unwrap();
+            fs::write(dir.0.join("edited.md"), source.replacen(before, after, 1)).unwrap();
+            let args = [
+                "edited.md",
+                "--check-against",
+                "source.md",
+                "--profile",
+                profile,
+            ];
+            let output = dir.run(deslop, &args, 1);
+            let result: Value = serde_json::from_str(&output).unwrap();
+            assert!(
+                result["problems"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|problem| { problem.as_str().unwrap().contains(diagnostic) }),
+                "{source:?}: {output}"
+            );
+            fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
+            dir.run(deslop, &args, 0);
+        }
+        for (source, before, after) in [
+            ("---\r\n\r\nMore prose.\r\n", "prose", "writing"),
+            ("A title\r\n---\r\n\r\nMore prose.\r\n", "prose", "writing"),
+            (
+                "The fee is $5 for a form and $10 for both.\n",
+                "form",
+                "copy",
+            ),
+            (r"Use \$x+y\$ in the example.", "x+y", "x-y"),
+            ("See [ordinary brackets] in this note.", "ordinary", "plain"),
+            (r"See \[REDACTED] in this note.", "in this note", "below"),
+            (
+                "The dose is 8 across examples.\n\nmg denotes a unit.",
+                "mg denotes",
+                "g denotes",
+            ),
+            ("The log records 8 `fixed` mg here.", "mg here", "g here"),
+            ("Use a digital&#32;landscape reference.", "&#32;", " "),
+            ("Use 8 grams of powder.", "powder", "material"),
+        ] {
+            fs::write(dir.0.join("source.md"), source).unwrap();
+            fs::write(dir.0.join("edited.md"), source.replace(before, after)).unwrap();
+            dir.run(
+                deslop,
+                &[
+                    "edited.md",
+                    "--check-against",
+                    "source.md",
+                    "--profile",
+                    profile,
+                ],
+                0,
+            );
+        }
+    }
+}
+
+#[test]
 fn output_cannot_overwrite_run_records() {
     let dir = Scratch::new("output-collision");
     let deslop = env!("CARGO_BIN_EXE_deslop");
-    let source = "```text\nprotected only\n```\n";
+    let source = "```text\r\nprotected only\r\n```\r\n";
     fs::write(dir.0.join("source.md"), source).unwrap();
     let run = |folder: &str, output: &str| {
         dir.command(
@@ -112,6 +373,8 @@ fn output_cannot_overwrite_run_records() {
                 "source.md",
                 "--writers",
                 "openrouter:fixture",
+                "--profile",
+                "academic",
                 "--out-dir",
                 folder,
                 "--output",
@@ -124,6 +387,9 @@ fn output_cannot_overwrite_run_records() {
     };
     run("ordinary", "draft.md");
     assert_eq!(fs::read_to_string(dir.0.join("draft.md")).unwrap(), source);
+    let events = fs::read_to_string(dir.0.join("ordinary/events.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(events.lines().next().unwrap()).unwrap();
+    assert_eq!(first["profile"], "academic");
     let result = run("collision", "collision/./evaluation.json");
     assert!(String::from_utf8_lossy(&result.stderr).contains("reserved run record"));
     assert!(dir.json("collision/evaluation.json").is_object());
@@ -365,10 +631,10 @@ fn corpus_fixture(dir: &Scratch) -> Vec<Value> {
     let mut writer = SerializedFileWriter::new(file, schema, Default::default()).unwrap();
     let mut group = writer.next_row_group().unwrap();
     for values in [
-        [&*ai_a, &*ai_b],
-        [&*edit, &*edit],
-        ["first", "second"],
-        ["sample", "sample"],
+        [&*ai_a, &*ai_b, &*ai_a],
+        [&*edit, &*edit, &*edit],
+        ["first", "second", "first"],
+        ["sample", "sample", "sample"],
     ] {
         let mut column = group.next_column().unwrap().unwrap();
         column
@@ -522,4 +788,124 @@ fn floors_and_resume_reject_unbound_or_stale_scores() {
     reject_both("does not match the current judge, rubric, corpus files, or sampling settings");
     fs::remove_file(input).unwrap();
     reject_both("mage/train.csv");
+}
+
+#[test]
+fn corpus_selection_ledger_compares_exact_membership_offline() {
+    let dir = Scratch::new("corpus-selection");
+    corpus_fixture(&dir);
+    let mage = dir.0.join("data/external/mage");
+    let valid = mage.join("valid.csv");
+    let repeated = passage("human a", false);
+    fs::write(
+        &valid,
+        format!(
+            "label,text,src\n1,{repeated},sample_duplicate\n0,synthetic,sample_two\n1,short,sample_three\n"
+        ),
+    )
+    .unwrap();
+    let record = |name, count, previous: Option<&str>| {
+        let mut args = vec!["select", "--out", name, "--per-domain", count];
+        if let Some(previous) = previous {
+            args.extend(["--previous", previous]);
+        }
+        dir.run(CORPUS_FLOORS, &args, 0);
+        fs::read_to_string(dir.0.join(name))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let full = record("full.jsonl", "2", None);
+    assert_eq!(full[0]["selection_header"]["schema_version"], 1);
+    let decisions = |rows: &[Value]| {
+        rows.iter()
+            .filter_map(|row| row.get("decision"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let rows = decisions(&full);
+    assert_eq!(rows.len(), 11);
+    let decision = |id| rows.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(decision("mage/train/0")["reason"], "duplicate");
+    assert_eq!(decision("mage/valid/1")["reason"], "non_human_label");
+    assert_eq!(decision("mage/valid/2")["reason"], "word_count");
+    let repeated_hash = deslopify_me::battery::text_hash(&repeated);
+    assert_eq!(decision("mage/valid/0")["input_hash"], repeated_hash);
+    assert_eq!(decision("mage/valid/0")["normalized_hash"], repeated_hash);
+    let output = decision("beemo/0/output");
+    let edit = decision("beemo/0/edit");
+    assert_eq!(output["pair"], edit["pair"]);
+    assert_eq!(output["input_hash"], edit["source_hash"]);
+    assert_ne!(edit["input_hash"], edit["source_hash"]);
+    for (first, duplicate) in [(output, "beemo/2/output"), (edit, "beemo/2/edit")] {
+        let duplicate = decision(duplicate);
+        assert_eq!(duplicate["reason"], "duplicate_sample");
+        assert_eq!(duplicate["pair"], first["pair"]);
+        assert_eq!(duplicate["input_hash"], first["input_hash"]);
+        assert!(duplicate.get("normalized_hash").is_none());
+    }
+
+    let limited = record("limited.jsonl", "1", Some("full.jsonl"));
+    let result = &limited.last().unwrap()["comparison"];
+    assert_eq!(result["unchanged"], 5);
+    let changes = result["changes"].as_object().unwrap();
+    assert_eq!(changes.len(), 1);
+    let (id, left) = changes.iter().next().unwrap();
+    assert_eq!(left["status"], "left");
+    assert_eq!(left["current"]["reason"], "domain_cap");
+    assert_eq!(
+        left["previous"]["input_hash"],
+        left["current"]["input_hash"]
+    );
+
+    let restored = record("restored.jsonl", "2", Some("limited.jsonl"));
+    assert_eq!(
+        restored.last().unwrap()["comparison"]["changes"][id]["status"],
+        "entered"
+    );
+    assert_eq!(decisions(&restored), decisions(&full));
+
+    let mut earlier = full;
+    earlier[0]["selection_header"]["normalizer_version"] = json!("1.9");
+    let edited = earlier
+        .iter_mut()
+        .find(|row| row["decision"]["id"] == "beemo/0/edit")
+        .unwrap();
+    edited["decision"]["normalized_hash"] = json!("0".repeat(64));
+    fs::write(
+        dir.0.join("older-normalizer.jsonl"),
+        earlier
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let reprocessed = record("reprocessed.jsonl", "2", Some("older-normalizer.jsonl"));
+    let changed = &reprocessed.last().unwrap()["comparison"];
+    assert_eq!(changed["unchanged"], 5);
+    assert_eq!(changed["previous_normalizer_version"], "1.9");
+    assert_eq!(changed["changes"]["beemo/0/edit"]["status"], "changed");
+    assert_eq!(
+        changed["changes"]["beemo/0/edit"]["current"]["normalized_hash"],
+        edit["normalized_hash"],
+    );
+
+    fs::write(valid, "label,text,src\n").unwrap();
+    let output = dir
+        .command(
+            CORPUS_FLOORS,
+            &[
+                "select",
+                "--out",
+                "mismatched.jsonl",
+                "--previous",
+                "full.jsonl",
+            ],
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("identical source corpus bytes"));
+    assert!(!dir.0.join("mismatched.jsonl").exists());
 }

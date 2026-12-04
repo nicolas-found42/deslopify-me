@@ -442,10 +442,18 @@ fn run_score(args: &Value, data: &Path) -> Result<()> {
 pub fn run(args: &[String]) -> i32 {
     crate::cli::run_command("corpus_floors", args, |args| {
         let data = crate::workspace().join("data/external");
-        if args["command"] == "score" {
-            run_score(args, &data)
-        } else {
-            run_floors(args, &data)
+        match args["command"].as_str() {
+            Some("score") => run_score(args, &data),
+            Some("select") => {
+                let previous = args["previous"].as_str().map(Path::new);
+                evidence::record_selection(
+                    &path_arg(args, "data"),
+                    &path_arg(args, "out"),
+                    previous,
+                    args["per_domain"].as_i64().unwrap_or(1000),
+                )
+            }
+            _ => run_floors(args, &data),
         }
     })
 }

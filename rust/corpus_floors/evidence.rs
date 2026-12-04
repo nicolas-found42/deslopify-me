@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry as MapEntry},
     fs::File,
     io::{self, BufReader, Write},
     path::Path,
@@ -22,6 +22,9 @@ use crate::{
 };
 
 use super::Result;
+
+mod selection;
+pub(super) use selection::record_selection;
 
 const MAGE_SPLITS: [&str; 3] = ["train", "valid", "test"];
 const BEEMO_PATH: &str = "beemo/train-00000-of-00001.parquet";
@@ -194,15 +197,12 @@ pub(super) fn load_entries(
     manifest: &Manifest,
     rows: impl Iterator<Item = Result<Score>>,
 ) -> Result<Vec<Entry>> {
-    let mut indices = HashMap::new();
     let mut entries = Vec::new();
-    read_passages(data, manifest.per_domain, |entry| {
-        if let std::collections::hash_map::Entry::Vacant(index) =
-            indices.entry(entry.sample.clone())
-        {
-            index.insert(entries.len());
+    let indices = read_passages(data, manifest.per_domain, |record| {
+        if let Passage::Selected(_, entry) = record {
             entries.push(entry);
         }
+        Ok(())
     })?;
     if checksums(data)? != manifest.corpora {
         return Err("Corpus files changed while loading the study".into());
@@ -242,8 +242,35 @@ pub(super) fn save(file: &mut File, record: &impl Serialize) -> Result<()> {
     file.write_all(&line).map_err(|error| error.to_string())
 }
 
-fn read_passages(data: &Path, per_domain: i64, mut emit: impl FnMut(Entry)) -> Result<()> {
-    let mut by_domain: BTreeMap<String, BTreeMap<String, &str>> = BTreeMap::new();
+type MageRecord = (&'static str, usize);
+
+enum Passage<'a> {
+    Selected(String, Entry),
+    Duplicate(String, Sample),
+    Excluded(String, &'a str, &'static str),
+}
+
+fn read_passages(
+    data: &Path,
+    per_domain: i64,
+    mut record: impl FnMut(Passage<'_>) -> Result<()>,
+) -> Result<HashMap<Sample, usize>> {
+    let mut indices = HashMap::new();
+    let mut record = |passage: Passage<'_>| {
+        if let Passage::Selected(id, entry) = passage {
+            let index = indices.len();
+            match indices.entry(entry.sample.clone()) {
+                MapEntry::Vacant(slot) => {
+                    slot.insert(index);
+                    record(Passage::Selected(id, entry))
+                }
+                MapEntry::Occupied(_) => record(Passage::Duplicate(id, entry.sample)),
+            }
+        } else {
+            record(passage)
+        }
+    };
+    let mut by_domain: BTreeMap<String, BTreeMap<String, MageRecord>> = BTreeMap::new();
     for split in MAGE_SPLITS {
         let path = data.join(mage_path(split));
         let mut csv = csv::ReaderBuilder::new()
@@ -258,15 +285,34 @@ fn read_passages(data: &Path, per_domain: i64, mut emit: impl FnMut(Entry)) -> R
                 .ok_or_else(|| format!("missing MAGE column {key}"))
         };
         let (label, text, src) = (column("label")?, column("text")?, column("src")?);
-        for row in csv.records() {
+        for (index, row) in csv.records().enumerate() {
             let row = row.map_err(|e| e.to_string())?;
             let body = row.get(text).unwrap_or_default();
-            if row.get(label) == Some("1") && (150..=250).contains(&word_count(body)) {
+            if row.get(label) != Some("1") {
+                record(Passage::Excluded(
+                    format!("mage/{split}/{index}"),
+                    body,
+                    "non_human_label",
+                ))?;
+            } else if !(150..=250).contains(&word_count(body)) {
+                record(Passage::Excluded(
+                    format!("mage/{split}/{index}"),
+                    body,
+                    "word_count",
+                ))?;
+            } else {
                 let domain = row.get(src).unwrap_or_default().split('_').next().unwrap();
-                by_domain
+                if let Some((prior_split, prior_index)) = by_domain
                     .entry(domain.to_owned())
                     .or_default()
-                    .insert(body.to_owned(), split);
+                    .insert(body.to_owned(), (split, index))
+                {
+                    record(Passage::Excluded(
+                        format!("mage/{prior_split}/{prior_index}"),
+                        body,
+                        "duplicate",
+                    ))?;
+                }
             }
         }
     }
@@ -280,23 +326,30 @@ fn read_passages(data: &Path, per_domain: i64, mut emit: impl FnMut(Entry)) -> R
         } else {
             per_domain as usize
         };
-        for (text, split) in rows.into_iter().take(take) {
-            emit(
-                Origin::Mage {
-                    domain: &domain,
-                    split,
-                }
-                .passage(text, None),
-            );
+        for (rank, (text, (split, index))) in rows.into_iter().enumerate() {
+            let id = format!("mage/{split}/{index}");
+            if rank < take {
+                record(Passage::Selected(
+                    id,
+                    Origin::Mage {
+                        domain: &domain,
+                        split,
+                    }
+                    .passage(text, None),
+                ))?;
+            } else {
+                record(Passage::Excluded(id, &text, "domain_cap"))?;
+            }
         }
     }
 
     let path = data.join(BEEMO_PATH);
     let file = File::open(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let reader = SerializedFileReader::new(file).map_err(|error| error.to_string())?;
-    for row in reader
+    for (index, row) in reader
         .get_row_iter(None)
         .map_err(|error| error.to_string())?
+        .enumerate()
     {
         let row = row.map_err(|error| error.to_string())?;
         let (mut output, mut edit) = ("", "");
@@ -314,19 +367,36 @@ fn read_passages(data: &Path, per_domain: i64, mut emit: impl FnMut(Entry)) -> R
                 _ => {}
             }
         }
-        if (120..=260).contains(&word_count(output))
-            && (80..=300).contains(&word_count(edit))
-            && trim(output) != trim(edit)
-        {
+        let output_id = format!("beemo/{index}/output");
+        let edit_id = format!("beemo/{index}/edit");
+        let reason = if !(120..=260).contains(&word_count(output)) {
+            Some("original_word_count")
+        } else if !(80..=300).contains(&word_count(edit)) {
+            Some("edited_word_count")
+        } else if trim(output) == trim(edit) {
+            Some("unchanged_pair")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            record(Passage::Excluded(output_id, output, reason))?;
+            record(Passage::Excluded(edit_id, edit, reason))?;
+        } else {
             let row = Origin::Beemo {
                 category: category.as_deref(),
                 pair: &id,
             };
-            emit(row.passage(output.into(), None));
-            emit(row.passage(edit.into(), Some(output)));
+            record(Passage::Selected(
+                output_id,
+                row.passage(output.into(), None),
+            ))?;
+            record(Passage::Selected(
+                edit_id,
+                row.passage(edit.into(), Some(output)),
+            ))?;
         }
     }
-    Ok(())
+    Ok(indices)
 }
 
 #[cfg(test)]

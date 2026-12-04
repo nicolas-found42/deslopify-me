@@ -108,6 +108,7 @@ struct Viewport {
 #[derive(Default)]
 pub struct Setup {
     pub draft: Editor,
+    profile: Option<String>,
     pub team: Vec<Member>,
     pub fallback: Option<Member>,
     pub team_row: usize,
@@ -141,6 +142,7 @@ impl Setup {
         }
         Self {
             draft: Editor::new(text.to_owned()),
+            profile: settings["profile"].as_str().map(str::to_owned),
             team,
             fallback,
             viewport: Viewport {
@@ -376,7 +378,11 @@ impl Setup {
     }
 
     pub fn settings(&self) -> Value {
-        runner::editing_settings(&self.team, self.fallback.as_ref())
+        let mut settings = runner::editing_settings(&self.team, self.fallback.as_ref());
+        if let Some(profile) = &self.profile {
+            settings["profile"] = Value::from(profile.as_str());
+        }
+        settings
     }
 
     pub fn problems(&self, settings: &Value) -> Vec<String> {
@@ -1750,6 +1756,13 @@ fn buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_settings_keep_the_requested_academic_profile() {
+        let setup = Setup::new(json!({"team": [], "profile": "academic"}), "A draft");
+        assert_eq!(setup.settings()["profile"], "academic");
+    }
+
     use crossterm::event::KeyModifiers;
 
     fn writer(in_price: f64, out_price: f64) -> Member {

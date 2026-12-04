@@ -7,10 +7,10 @@ This guide assumes [protected material](../learn/units.md#protected-material), [
 ## Edit the paper
 
 ```sh
-deslop paper.md -o edited.md
+deslop paper.md -o edited.md --profile academic
 ```
 
-The general editing policy keeps the implied audience of the paper and checks protected citations, quotations and numbers. The judge considers whether specialized vocabulary fits the context.
+The academic profile keeps the implied audience of the paper and checks protected citations, quotations and numbers. The judge considers whether specialized vocabulary fits the context.
 
 ## Check the result offline
 

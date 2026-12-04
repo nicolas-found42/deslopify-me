@@ -210,7 +210,11 @@ fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
     } else if !overrides.is_empty() {
         s["escalate"] = json!(escalation(&s).map(apply_price));
     }
-    Ok(editing_settings(&team(&s), escalation(&s).as_ref()))
+    let mut settings = editing_settings(&team(&s), escalation(&s).as_ref());
+    if args["profile"].is_string() {
+        settings["profile"] = args["profile"].clone();
+    }
+    Ok(settings)
 }
 
 fn team(s: &Value) -> Vec<Member> {

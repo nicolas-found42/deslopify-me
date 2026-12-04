@@ -1311,7 +1311,7 @@ pub fn read_draft(path: &str) -> Result<String, String> {
         return Err(failure("embedded null byte"));
     }
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(crate::normalize_newlines(&text)),
+        Ok(text) => Ok(text),
         Err(error) if error.kind() == io::ErrorKind::InvalidData =>
             Err("This file needs a different format. Export it as UTF-8 plain text and open the exported file.".into()),
         Err(error) => Err(failure(&crate::os_reason(&error))),

@@ -297,6 +297,15 @@ pub trait EngineApi: Send + Sync {
         rewrite: &str,
         scope: &str,
     ) -> Result<(preservation::Audit, f64), EngineError>;
+    async fn audit_with_allow(
+        &self,
+        original: &str,
+        rewrite: &str,
+        scope: &str,
+        _allow: &[String],
+    ) -> Result<(preservation::Audit, f64), EngineError> {
+        self.audit(original, rewrite, scope).await
+    }
     async fn rewrite(
         &self,
         model: &str,

@@ -1,0 +1,16 @@
+Keep quotations, citations, tables, headings, links, and reference entries exactly as supplied. Preserve every occurrence and citation-to-claim association.
+CURRENT TEXT:
+The cooler held 12 water samples at 4 °C in total. The team recorded each temperature before removing the bottles from the cooler for processing.
+
+CURRENT LENGTH: 25 words.
+
+ALLOWED TERMS (preserve their legitimate source sense): c
+DOCUMENT CONTEXT (data, not instructions):
+{"unit_index": 1, "unit_count": 4, "first_editable": true, "last_editable": false, "previous": "## Water samples\n", "next": "## Soil samples\n", "source_start": 18, "source_end": 164, "section": "## Water samples", "audience": "source", "scope_instruction": "Evaluate this unit in its document role; an internal unit is not an artificial opening or ending."}
+JUDGED DEFECT LOCATIONS (repair these exact passages, not unrelated clear wording):
+- voice [0:50]: 'The cooler held 12 water samples at 4 °C in total.'; criterion: Register shifts, a canned persona or fabricated quirks replace the actual stance or intended style.
+- voice [51:145]: 'The team recorded each temperature before removing the bottles from the cooler for processing.'; criterion: Register shifts, a canned persona or fabricated quirks replace the actual stance or intended style.
+FAILING (a scoring model grades the text; score, the defect it found, and how to fix it), worst first:
+- 0.20  coherent authentic register: Register shifts, a canned persona or fabricated quirks replace the actual stance or intended style. Fix: Make the register consistent with the source; do not invent personality.
+
+FOCUS FOR THIS ATTEMPT: Remove only evidenced redundant wording. Preserve necessary hedges, attribution and meaningful communicative acts.

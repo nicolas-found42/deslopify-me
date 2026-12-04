@@ -450,6 +450,7 @@ fn judge_matches_sdk_body_and_retries_transient_only() {
         json!({
             "model": DEFAULT_JUDGE,
             "schema_version": "deslop-evaluation-v2",
+            "payload_version": 2,
             "state": {"example": "é"},
             "questions": questions,
             "evaluator_adapter": NATIVE_EVALUATOR_ADAPTER,
@@ -563,6 +564,95 @@ fn installed_judge_questions_match_wire_bytes_and_shuffle() {
 }
 
 #[test]
+fn technical_phrase_exception_is_local_in_style_and_meaning_requests() {
+    let source = "robust regression measured errors. A robust rollout followed.";
+    let allow = ["robust regression".to_owned()];
+    for profile in ["general", "academic"] {
+        let plan = super::StyleQuestions::production_for_payload(
+            crate::battery::bundled(),
+            ScoreRequest {
+                text: source,
+                original: source,
+                profile,
+                allow: &allow,
+                ..Default::default()
+            },
+            crate::payload::Version::Current,
+        );
+        let occurrences: Vec<_> = plan
+            .questions
+            .iter()
+            .filter(|(id, _)| id.starts_with("stock__occurrence_"))
+            .collect();
+        assert_eq!(occurrences.len(), 1, "{profile}");
+        let (id, question) = occurrences[0];
+        assert_eq!(id, "stock__occurrence_0");
+        let finding = &question["instructions"]["finding"];
+        assert_eq!(finding["parameter_id"], "stock");
+        assert_eq!(finding["start"], 37);
+        assert_eq!(finding["end"], 43);
+        assert_eq!(finding["text"], "robust");
+        let (state, questions) = crate::preservation::audit_request_for_payload(
+            source,
+            source,
+            "full",
+            &allow,
+            crate::payload::Version::Current,
+        )
+        .unwrap();
+        assert_eq!(state["original_passage_filler"], json!([[], ["robust"]]));
+        assert!(
+            questions["preserved_0"]["criteria"]["true"]
+                .as_str()
+                .unwrap()
+                .contains("candidate for contextual review")
+        );
+    }
+}
+
+#[test]
+fn technical_exception_must_cover_the_entire_finding() {
+    let source = "The digital landscape changes.";
+    for (term, expected) in [
+        ("digital", 1),
+        ("digital landscape", 0),
+        ("digital landscape changes", 0),
+    ] {
+        let allow = [term.to_owned()];
+        let plan = super::StyleQuestions::production_for_payload(
+            crate::battery::bundled(),
+            ScoreRequest {
+                text: source,
+                original: source,
+                allow: &allow,
+                ..Default::default()
+            },
+            crate::payload::Version::Current,
+        );
+        let count = plan
+            .questions
+            .keys()
+            .filter(|id| id.starts_with("stock__occurrence_"))
+            .count();
+        assert_eq!(count, expected, "{term}");
+
+        let (state, _) = crate::preservation::audit_request_for_payload(
+            source,
+            source,
+            "full",
+            &allow,
+            crate::payload::Version::Current,
+        )
+        .unwrap();
+        let filler = state["original_passage_filler"][0].as_array().unwrap();
+        assert_eq!(filler.len(), expected, "{term}");
+        if expected == 1 {
+            assert_eq!(filler[0], "digital landscape");
+        }
+    }
+}
+
+#[test]
 fn meaning_audit_preserves_manifest_order_and_request_bytes() {
     let original =
         "According to Ada, measurements may vary. Data fell 4% (Smith, 2026) and 5% (Lee, 2025).";
@@ -586,7 +676,8 @@ fn meaning_audit_preserves_manifest_order_and_request_bytes() {
                 "document_relationships",
                 "document_scope",
             ],
-            "3ac22e0603280bc274a2e526f35cf5e28ecab58242415e46600b4275fa786ce7",
+            // Version 2 judges candidate filler in context and checks permission and obligation explicitly.
+            "31edeac55cd4c6c5f7e96a0dede45605bd7df747809e82bb4fbcacd5b12550c3",
         ),
         (
             "document",

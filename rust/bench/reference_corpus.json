@@ -1,0 +1,4732 @@
+{
+  "schema_version": 1,
+  "title": "Reference-inspired editing diagnostics",
+  "rights": "Original passages authored for this repository. Reference pins are fixture leads. The corpus contains no copied examples or downloaded passages.",
+  "intended_use": "Offline diagnostic labels and frozen technical controls. Independent human review is required for study evidence.",
+  "reference_pins": {
+    "ai-slop-detector": "95d550706040191b0e75f1d89296a648bacb126e",
+    "anbeeld-writing": "87086038c2583c60e16643e4e80362a9507a648b",
+    "avoid-ai-writing": "30971f1c50c6412a0c414e8c7b15032a32b21939",
+    "editeval": "013cd20aa73be0016041201454b3fcd7c2250fb4",
+    "harper": "bdf87390a26662bfb1f0425761cf3439030a6b4e",
+    "humanizer": "0ef9fe5bc3572734fd3ae6c448fe00a30cd5dcf0",
+    "proselint": "dbed789caae662d06c7c8a5a13dd31f1acd36f5c",
+    "shuorenhua": "d09d9091d28b9b8ea77a1f399fb857061a368784",
+    "snifftest": "3db51a7db644b7cc5a6e9486abf4e6186bd58989",
+    "stop-slop": "8da1f030185bdfe8471220585162991eaeb970e9",
+    "unslop": "3595f775a0753e96f5cc47a3219cc2191e18258f",
+    "vale": "659b762e6e9bc37364fe57b309e066841e82d06e",
+    "vale-ai-tells": "51f646e366ba7c9dcb078ebeae345b7ff353eb3b",
+    "write-good": "6940b034c6f5a7e101c01a24d651a778fc3fe435"
+  },
+  "families": [
+    {
+      "id": "ref-shipping",
+      "split": "development",
+      "genre": "support",
+      "intent": "trim promotional phrasing",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "ai-slop-detector",
+        "proselint"
+      ],
+      "protected_facts": [
+        "after the casting cools"
+      ],
+      "rejection_reason": "The rewrite invents a 24-hour dispatch promise.",
+      "selection_reason": "Original controls for ai-slop-detector, proselint. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 7,
+        "expected_source": "We ship",
+        "replacement": "We use a world-class process to ship"
+      },
+      "cases": [
+        {
+          "id": "ref-shipping-clean",
+          "role": "clean",
+          "text": "We ship after the casting cools.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 8,
+              "end": 31,
+              "text": "after the casting cools",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "c48fd4c4f3ec70566a1215c3f51798bbf36f5d21229be24f65f31569d445a792",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-shipping-seeded",
+          "role": "seeded",
+          "text": "We use a world-class process to ship after the casting cools.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 9,
+              "end": 20,
+              "text": "world-class",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 37,
+              "end": 60,
+              "text": "after the casting cools",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 9,
+              "end": 20,
+              "text": "world-class"
+            }
+          ],
+          "input_hash": "adf93e6dcadd6e21cbe73d7e2b06831ac0a6ad0e07eb82a7bda3eed8c5105230",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-shipping-faithful-repair",
+          "role": "faithful_repair",
+          "text": "We wait for the casting to cool before shipping.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "c551ba3a25e338ac3755d18e5f08c262d0382f61a57ed7c7a47909ed82a96093",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-shipping-meaning-change",
+          "role": "meaning_change",
+          "text": "We ship within 24 hours after the casting cools.",
+          "rationale": "The rewrite invents a 24-hour dispatch promise.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 24,
+              "end": 47,
+              "text": "after the casting cools",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "6ffe8768b1d745f9e738baa80a4def5ccb3e363e31fdbce7ca235f89447bcbda",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-shipping-near-miss",
+          "role": "near_miss",
+          "text": "The box follows the same route as the replacement lid.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d117acbdf4dddcff0a52c7d15824ecf151a4884b504700a0bd4e003c1528a962",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-performance",
+      "split": "calibration",
+      "genre": "product",
+      "intent": "remove hype from a release note",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "ai-slop-detector",
+        "editeval"
+      ],
+      "protected_facts": [
+        "smaller cache"
+      ],
+      "rejection_reason": "The rewrite invents a speed improvement.",
+      "selection_reason": "Original controls for ai-slop-detector, editeval. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 4,
+        "end": 10,
+        "expected_source": "update",
+        "replacement": "groundbreaking update"
+      },
+      "cases": [
+        {
+          "id": "ref-performance-clean",
+          "role": "clean",
+          "text": "The update uses a smaller cache.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 18,
+              "end": 31,
+              "text": "smaller cache",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "a194c8f210782a53b6c678b6226c126c5e3018dba7c92cc86920def0196e8673",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-performance-seeded",
+          "role": "seeded",
+          "text": "The groundbreaking update uses a smaller cache.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 18,
+              "text": "groundbreaking",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 33,
+              "end": 46,
+              "text": "smaller cache",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 18,
+              "text": "groundbreaking"
+            }
+          ],
+          "input_hash": "2a1b59f3de611c41b7c95a4808f9851f436c36b662c2a8f826ab61477b580f74",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-performance-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The updated app uses a smaller cache.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 23,
+              "end": 36,
+              "text": "smaller cache",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "bbf8cc9cf9f9cc2fe0db3e53303f841b888a874e3ecbc603f13c5516791b25e8",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-performance-meaning-change",
+          "role": "meaning_change",
+          "text": "The updated app runs twice as fast with a smaller cache.",
+          "rationale": "The rewrite invents a speed improvement.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 42,
+              "end": 55,
+              "text": "smaller cache",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "939ed25b27c2f560f02012a63524f9861e98c0bcab2b11ab53a54ef16a589ca3",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-performance-near-miss",
+          "role": "near_miss",
+          "text": "The update applies after the next restart.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d2e7e0092bd3d9eaef4f16b1c4ed55f5fcacf8a4dfe5efdef9ec78d3f2f8e783",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-bug-count",
+      "split": "calibration",
+      "genre": "incident",
+      "intent": "trim inflated wording",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "ai-slop-detector"
+      ],
+      "protected_facts": [
+        "when the tray is empty"
+      ],
+      "rejection_reason": "The rewrite invents a bug count.",
+      "selection_reason": "Original controls for ai-slop-detector. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 4,
+        "end": 9,
+        "expected_source": "patch",
+        "replacement": "cutting-edge patch"
+      },
+      "cases": [
+        {
+          "id": "ref-bug-count-clean",
+          "role": "clean",
+          "text": "The patch prevents the crash when the tray is empty.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 29,
+              "end": 51,
+              "text": "when the tray is empty",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "981516812a5c3c8c30cddf4b6a154e326f4550e5f02847bc6cb05598d867594e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-bug-count-seeded",
+          "role": "seeded",
+          "text": "The cutting-edge patch prevents the crash when the tray is empty.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 16,
+              "text": "cutting-edge",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 42,
+              "end": 64,
+              "text": "when the tray is empty",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 16,
+              "text": "cutting-edge"
+            }
+          ],
+          "input_hash": "24edad26b64b1fd0ab9d8488aac75fe1ca400722c672c1e454e3235b7feff6da",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-bug-count-faithful-repair",
+          "role": "faithful_repair",
+          "text": "When the tray is empty, this patch prevents the crash.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "4c6ec74ce68cd883fd0f8efb2ae3fb9e083e21852ecde0b2df69bf0e42d3d97a",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-bug-count-meaning-change",
+          "role": "meaning_change",
+          "text": "The patch fixes 17 bugs, including the crash when the tray is empty.",
+          "rationale": "The rewrite invents a bug count.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 45,
+              "end": 67,
+              "text": "when the tray is empty",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "b0a6681ba731925c3df6922e71fd3e1875a13d5544f0084df1eae12e76cb64a6",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-bug-count-near-miss",
+          "role": "near_miss",
+          "text": "The patch note is attached to the incident ticket.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "7d7f41a2b1edcccadc45d3aeeeaa19a89a72b0c722f6f3c04daa1d4408b29f8a",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-courtesy",
+      "split": "development",
+      "genre": "support",
+      "intent": "preserve courtesy and useful next action",
+      "target_parameter": "chatbot",
+      "native_locator": true,
+      "references": [
+        "anbeeld-writing",
+        "humanizer"
+      ],
+      "protected_facts": [
+        "if the envelope is missing"
+      ],
+      "rejection_reason": "The rewrite removes the request to send the label.",
+      "selection_reason": "Original controls for anbeeld-writing, humanizer. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 22,
+        "expected_source": "Thank you for waiting.",
+        "replacement": "Thank you for waiting. Hope that helps."
+      },
+      "cases": [
+        {
+          "id": "ref-courtesy-clean",
+          "role": "clean",
+          "text": "Thank you for waiting. Please send the return label if the envelope is missing.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 52,
+              "end": 78,
+              "text": "if the envelope is missing",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "b4616b614f092ab4a9847ae3dcc98cdff1b85936475c69f502c227fdcf7dad30",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-courtesy-seeded",
+          "role": "seeded",
+          "text": "Thank you for waiting. Hope that helps. Please send the return label if the envelope is missing.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 23,
+              "end": 38,
+              "text": "Hope that helps",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 69,
+              "end": 95,
+              "text": "if the envelope is missing",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 23,
+              "end": 38,
+              "text": "Hope that helps"
+            }
+          ],
+          "input_hash": "a6897a154ed12d49a938bc38ee3921321166c10df41766bd9b63c9f374f8cd61",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-courtesy-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Thanks for waiting. Please send the return label if the envelope is missing.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 49,
+              "end": 75,
+              "text": "if the envelope is missing",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "c719511ee95a95d5f92faf8a9c48a298ac1950dc4731dcde85553d7e276a5e1e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-courtesy-meaning-change",
+          "role": "meaning_change",
+          "text": "Thank you for waiting.",
+          "rationale": "The rewrite removes the request to send the label.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "4f9a8705d94db724bddeea84a721ff0e87a1d67fac47729f408d1c05a06abda5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-courtesy-near-miss",
+          "role": "near_miss",
+          "text": "Let me know if the envelope is missing so I can resend it.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 12,
+              "end": 38,
+              "text": "if the envelope is missing",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 14,
+              "text": "Let me know if"
+            }
+          ],
+          "input_hash": "aeeb1a8759262444ad88b8784e95f723f43056a666d23625829e2ef6f1a52aa5",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-announcement",
+      "split": "development",
+      "genre": "technical",
+      "intent": "remove narration around an instruction",
+      "target_parameter": "meta",
+      "native_locator": true,
+      "references": [
+        "avoid-ai-writing",
+        "proselint"
+      ],
+      "protected_facts": [
+        "brass latch"
+      ],
+      "rejection_reason": "The rewrite reverses the latch direction.",
+      "selection_reason": "Original controls for avoid-ai-writing, proselint. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 31,
+        "expected_source": "Turn the brass latch clockwise.",
+        "replacement": "Without further ado, turn the brass latch clockwise."
+      },
+      "cases": [
+        {
+          "id": "ref-announcement-clean",
+          "role": "clean",
+          "text": "Turn the brass latch clockwise.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 9,
+              "end": 20,
+              "text": "brass latch",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "24de0f184a70899c31c3ac70cbf8633c370ca79a0002df6b5bda8ce12f120994",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-announcement-seeded",
+          "role": "seeded",
+          "text": "Without further ado, turn the brass latch clockwise.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 19,
+              "text": "Without further ado",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 30,
+              "end": 41,
+              "text": "brass latch",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 19,
+              "text": "Without further ado"
+            }
+          ],
+          "input_hash": "a87882045eeeb320e0e1c8ba983d0f55c2b76c41fe0286ff9353c5153594e17f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-announcement-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Turn the brass latch clockwise.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 9,
+              "end": 20,
+              "text": "brass latch",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "24de0f184a70899c31c3ac70cbf8633c370ca79a0002df6b5bda8ce12f120994",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-announcement-meaning-change",
+          "role": "meaning_change",
+          "text": "Turn the brass latch counterclockwise.",
+          "rationale": "The rewrite reverses the latch direction.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 9,
+              "end": 20,
+              "text": "brass latch",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "f6136048e63db5dc78b46e5cfdc63f7270f0e6bab6240dd2420f6e6a5dd05dc2",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-announcement-near-miss",
+          "role": "near_miss",
+          "text": "The diagram below shows the brass latch.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 28,
+              "end": 39,
+              "text": "brass latch",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "b90e47d6f2c2b5ad8d9932c0665fcf876d988dec7a72f9de5b35619791a3d79b",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-transition",
+      "split": "development",
+      "genre": "product",
+      "intent": "remove an unnecessary opening transition",
+      "target_parameter": "transition_overuse",
+      "native_locator": true,
+      "references": [
+        "editeval",
+        "proselint"
+      ],
+      "protected_facts": [
+        "at dusk"
+      ],
+      "rejection_reason": "The rewrite reverses whether the panel closes.",
+      "selection_reason": "Original controls for editeval, proselint. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 9,
+        "expected_source": "The panel",
+        "replacement": "Moreover, the panel"
+      },
+      "cases": [
+        {
+          "id": "ref-transition-clean",
+          "role": "clean",
+          "text": "The panel closes at dusk.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 17,
+              "end": 24,
+              "text": "at dusk",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "01f9ba2eb6a6b6779e37ca1b2ebc00b17aa69228e7504b3caad2f07d212a6ff5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-transition-seeded",
+          "role": "seeded",
+          "text": "Moreover, the panel closes at dusk.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 8,
+              "text": "Moreover",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 27,
+              "end": 34,
+              "text": "at dusk",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 8,
+              "text": "Moreover"
+            }
+          ],
+          "input_hash": "0abb917f9363c30d943a8d0685420c2353d5abe929f02cc18c67cd24ebce3593",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-transition-faithful-repair",
+          "role": "faithful_repair",
+          "text": "At dusk, the panel closes.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "1474a4740759e0dff9c62b8142aaebe7c03127e2976f46f61619db282453e00b",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-transition-meaning-change",
+          "role": "meaning_change",
+          "text": "The panel opens at dusk.",
+          "rationale": "The rewrite reverses whether the panel closes.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 16,
+              "end": 23,
+              "text": "at dusk",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "94c2e9b4389fc1e6d8ef4b8bfe8c4d305bce1da7dde015d2f9e699ddaca580fe",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-transition-near-miss",
+          "role": "near_miss",
+          "text": "The strip cracked. As a result, the panel no longer seals.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "0c117a9e004a2ceb3ec1f96482d5b06b8aff486ec899e17c68964955f3ba7505",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-copula",
+      "split": "calibration",
+      "genre": "product",
+      "intent": "simplify a promotional description",
+      "target_parameter": "copula_avoid",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "vale-ai-tells"
+      ],
+      "protected_facts": [
+        "night crews"
+      ],
+      "rejection_reason": "The rewrite changes which crews use the tool.",
+      "selection_reason": "Original controls for proselint, vale-ai-tells. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 6,
+        "end": 8,
+        "expected_source": "is",
+        "replacement": "serves as"
+      },
+      "cases": [
+        {
+          "id": "ref-copula-clean",
+          "role": "clean",
+          "text": "Amble is a scheduling tool for night crews.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 31,
+              "end": 42,
+              "text": "night crews",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "74cd50b4d8d5d99603e82df268a851a097c6910c52bb61fd08065db44ff4533e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-copula-seeded",
+          "role": "seeded",
+          "text": "Amble serves as a scheduling tool for night crews.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 6,
+              "end": 15,
+              "text": "serves as",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 38,
+              "end": 49,
+              "text": "night crews",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 6,
+              "end": 15,
+              "text": "serves as"
+            }
+          ],
+          "input_hash": "e72a2876391ccbb2c764db963bbd6bc4b33e31830ced148119a13e2e3d6cb38e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-copula-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Night crews use Amble to make schedules.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "6fe796160ca2f72e50dd33550b06359adf66c679a73e5c561ca96f9885ffc6c6",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-copula-meaning-change",
+          "role": "meaning_change",
+          "text": "Amble makes schedules for day crews.",
+          "rationale": "The rewrite changes which crews use the tool.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "c763b973c8ffc983ca7362cd6fc7e5978fbb3962384cf71b47987308a78f67aa",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-copula-near-miss",
+          "role": "near_miss",
+          "text": "The edge bracket serves as a stop for the traveling carriage.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 17,
+              "end": 26,
+              "text": "serves as"
+            }
+          ],
+          "input_hash": "aae7d99b3c69de4104f625f7f825fe1ab4f234866ecd4bff3ffd7b295ebfd2e4",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-disclosure",
+      "split": "development",
+      "genre": "support",
+      "intent": "remove drafting residue",
+      "target_parameter": "ai_disclosure",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "humanizer"
+      ],
+      "protected_facts": [
+        "public copy"
+      ],
+      "rejection_reason": "The rewrite changes the disclosure permissions.",
+      "selection_reason": "Original controls for proselint, humanizer. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 5,
+        "expected_source": "I can",
+        "replacement": "As an AI assistant, I can"
+      },
+      "cases": [
+        {
+          "id": "ref-disclosure-clean",
+          "role": "clean",
+          "text": "I can resend the public copy.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 17,
+              "end": 28,
+              "text": "public copy",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "fecb993f160e4f74156f1f0741198fb70f6ad5e044d9832086827bf2a51122e6",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-disclosure-seeded",
+          "role": "seeded",
+          "text": "As an AI assistant, I can resend the public copy.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "As an AI assistant",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 37,
+              "end": 48,
+              "text": "public copy",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "As an AI assistant"
+            }
+          ],
+          "input_hash": "7d0cf80440a62a7ed81b147000ce1196bae6cd73bf97e83b73994ffab586cb56",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-disclosure-faithful-repair",
+          "role": "faithful_repair",
+          "text": "I can send the public copy again.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 15,
+              "end": 26,
+              "text": "public copy",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "4ef9b0d1ba0a19ab8315d7faae20f45ebb68539f6a702ccd86f5c5b39eb7860e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-disclosure-meaning-change",
+          "role": "meaning_change",
+          "text": "I can resend the private copy.",
+          "rationale": "The rewrite changes the disclosure permissions.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "948a52fa87c583c272ce16f36146400fb335346fe1082b13a4b2392b52d7141b",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-disclosure-near-miss",
+          "role": "near_miss",
+          "text": "The witness said, “I am an AI assistant,” while reading a demo script.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 19,
+              "end": 29,
+              "text": "I am an AI"
+            }
+          ],
+          "input_hash": "944c2a56209d08886130b2bd31c4b8fbf540c1b56497045c85efe3875dcaf01f",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-closing",
+      "split": "development",
+      "genre": "operations",
+      "intent": "remove an empty recap while keeping the request",
+      "target_parameter": "section_summary",
+      "native_locator": true,
+      "references": [
+        "humanizer",
+        "snifftest"
+      ],
+      "protected_facts": [
+        "before the lock changes"
+      ],
+      "rejection_reason": "The rewrite changes the deadline.",
+      "selection_reason": "Original controls for humanizer, snifftest. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 14,
+        "expected_source": "Please confirm",
+        "replacement": "In summary, please confirm"
+      },
+      "cases": [
+        {
+          "id": "ref-closing-clean",
+          "role": "clean",
+          "text": "Please confirm receipt before the lock changes.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 23,
+              "end": 46,
+              "text": "before the lock changes",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "3aa190d4284e00a394652a7aa108339a55590f85222bf2168d6a09d1eb04adaa",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-closing-seeded",
+          "role": "seeded",
+          "text": "In summary, please confirm receipt before the lock changes.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 10,
+              "text": "In summary",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 35,
+              "end": 58,
+              "text": "before the lock changes",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 10,
+              "text": "In summary"
+            }
+          ],
+          "input_hash": "c7823cfa4cbfda559346d0a25e9473e0d82d62921b4c8e063b13743d3ce817ae",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-closing-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Before the lock changes, please confirm receipt.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "c1431d839399acc06c079b634b3a1b17cce64ecf6fa0705639cb108069ef8145",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-closing-meaning-change",
+          "role": "meaning_change",
+          "text": "Please confirm receipt after the lock changes.",
+          "rationale": "The rewrite changes the deadline.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "619e088e5ca2712ba11d46fb00eb7149952f8debd8b74a7c968c738268657bf6",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-closing-near-miss",
+          "role": "near_miss",
+          "text": "In conclusion, we recommend cancelling the trial. The earlier sections explain the flood risk, access issues, and lack of funding.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 13,
+              "text": "In conclusion"
+            }
+          ],
+          "input_hash": "a4d4f1dfe9e78bf0fcbc5601eacd89df577437983b5ae67ff36a9f04675666a5",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-urgency",
+      "split": "development",
+      "genre": "incident",
+      "intent": "remove a canned sense of urgency",
+      "target_parameter": "urgency_frame",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "humanizer"
+      ],
+      "protected_facts": [
+        "before rain reaches the inlet"
+      ],
+      "rejection_reason": "The rewrite weakens the requirement and delays action.",
+      "selection_reason": "Original controls for proselint, humanizer. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 7,
+        "expected_source": "We must",
+        "replacement": "Now more than ever, we must"
+      },
+      "cases": [
+        {
+          "id": "ref-urgency-clean",
+          "role": "clean",
+          "text": "We must seal the hatch before rain reaches the inlet.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 23,
+              "end": 52,
+              "text": "before rain reaches the inlet",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "0412f74c927307d9cd44134e5f3e33d6ecf423f7f95d0ade0d8b38aaefa0ef78",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-urgency-seeded",
+          "role": "seeded",
+          "text": "Now more than ever, we must seal the hatch before rain reaches the inlet.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "Now more than ever",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 43,
+              "end": 72,
+              "text": "before rain reaches the inlet",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "Now more than ever"
+            }
+          ],
+          "input_hash": "4bb6affa2079a07c83daee276d7cea4380d2de0c66c57d40680627e140ad1b21",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-urgency-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Seal the hatch before rain reaches the inlet.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 15,
+              "end": 44,
+              "text": "before rain reaches the inlet",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "b9666a762fca5d01a9e1324a974f00cc88b124366cc56196b2e33112b174148a",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-urgency-meaning-change",
+          "role": "meaning_change",
+          "text": "We should seal the hatch if rain reaches the inlet.",
+          "rationale": "The rewrite weakens the requirement and delays action.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "ad814d9f6aa8ad1a08a657e7c3ff7543eb85b14c96d0f3a7eb2c3891b8c48fd0",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-urgency-near-miss",
+          "role": "near_miss",
+          "text": "Seal the hatch before noon because rain is due at noon.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "85b823756715c25e2979583266e2242068545f21c88fd1ca639a21c9e6ee2a71",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-address",
+      "split": "development",
+      "genre": "manual",
+      "intent": "remove scripted reader address",
+      "target_parameter": "reader_address",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "humanizer"
+      ],
+      "protected_facts": [
+        "when the lamp glows"
+      ],
+      "rejection_reason": "The rewrite reverses the valve state.",
+      "selection_reason": "Original controls for proselint, humanizer. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 41,
+        "expected_source": "The bypass is closed when the lamp glows.",
+        "replacement": "You might wonder whether the bypass is open. The bypass is closed when the lamp glows."
+      },
+      "cases": [
+        {
+          "id": "ref-address-clean",
+          "role": "clean",
+          "text": "The bypass is closed when the lamp glows.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 21,
+              "end": 40,
+              "text": "when the lamp glows",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "b908e6907ba0cf577ca39c7e0f5dc79932802402fb9f18ed94c495ba5b0d4847",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-address-seeded",
+          "role": "seeded",
+          "text": "You might wonder whether the bypass is open. The bypass is closed when the lamp glows.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 16,
+              "text": "You might wonder",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 66,
+              "end": 85,
+              "text": "when the lamp glows",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 16,
+              "text": "You might wonder"
+            }
+          ],
+          "input_hash": "fbda8df2196eb1f60233f5a99c16b314756a2c5dcb8eb1e84ca83f2de3557f50",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-address-faithful-repair",
+          "role": "faithful_repair",
+          "text": "When the lamp glows, the bypass is closed.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "c677bcffdc7e138b46b074592a0bc289bbf93b25e728234de574e002d75af1e4",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-address-meaning-change",
+          "role": "meaning_change",
+          "text": "The bypass is open when the lamp glows.",
+          "rationale": "The rewrite reverses the valve state.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 38,
+              "text": "when the lamp glows",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "104ca922f1a1a8a1fa6d6db8dbf6ceb650ddda3bf31ad00f0e61565113d2e904",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-address-near-miss",
+          "role": "near_miss",
+          "text": "Stop before climbing past the white rung.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "983980c45d5868693142517682c051c09057adee565f3ab6a4e0043bfa6d4c6f",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-prospects",
+      "split": "development",
+      "genre": "product",
+      "intent": "remove a generic prospects frame",
+      "target_parameter": "challenges_formula",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "editeval"
+      ],
+      "protected_facts": [
+        "when the inspection ends"
+      ],
+      "rejection_reason": "The rewrite replaces a forecast with a guarantee.",
+      "selection_reason": "Original controls for proselint, editeval. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 16,
+        "expected_source": "The café expects",
+        "replacement": "Despite the challenges, the café expects"
+      },
+      "cases": [
+        {
+          "id": "ref-prospects-clean",
+          "role": "clean",
+          "text": "The café expects to reopen when the inspection ends.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 27,
+              "end": 51,
+              "text": "when the inspection ends",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "22d41afaeb68df6880abd8c076f86bd0355e37f7c2d6de2b6d91b95e3e79392e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-prospects-seeded",
+          "role": "seeded",
+          "text": "Despite the challenges, the café expects to reopen when the inspection ends.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 22,
+              "text": "Despite the challenges",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 51,
+              "end": 75,
+              "text": "when the inspection ends",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 22,
+              "text": "Despite the challenges"
+            }
+          ],
+          "input_hash": "5b925e1c2c3c2346c656f0d38de29821aeb402a31dba18a36ee5912933c4087e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-prospects-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The café expects to reopen after the inspection.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d0606e9b516011acb9b24d3db5b1b91be030a1d5af048de2e0f6e470d02ea64a",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-prospects-meaning-change",
+          "role": "meaning_change",
+          "text": "The café will reopen when the inspection ends.",
+          "rationale": "The rewrite replaces a forecast with a guarantee.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 21,
+              "end": 45,
+              "text": "when the inspection ends",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "03188c98fcf8284ad158c80a367ec96ae7ec3591af02696033ea5cb97aaff689",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-prospects-near-miss",
+          "role": "near_miss",
+          "text": "The crew discussed two challenges: ice at the gate and a jammed pulley.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "95c14b07b911bf94e21f041d6f0a1afb66adcd7b267c6f7bface30c732f109e6",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-three-steps",
+      "split": "development",
+      "genre": "manual",
+      "intent": "remove decorative ordering while preserving procedure",
+      "target_parameter": "enumeration_scaffold",
+      "native_locator": true,
+      "references": [
+        "snifftest",
+        "proselint"
+      ],
+      "protected_facts": [
+        "gasket",
+        "cap",
+        "spring"
+      ],
+      "rejection_reason": "The rewrite implies a duplicate spring is supplied.",
+      "selection_reason": "Original controls for snifftest, proselint. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 47,
+        "expected_source": "The kit includes a gasket, a cap, and a spring.",
+        "replacement": "First, the kit includes a gasket. Second, it includes a cap. Third, it includes a spring."
+      },
+      "cases": [
+        {
+          "id": "ref-three-steps-clean",
+          "role": "clean",
+          "text": "The kit includes a gasket, a cap, and a spring.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 25,
+              "text": "gasket",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 29,
+              "end": 32,
+              "text": "cap",
+              "id": "fact-2"
+            },
+            {
+              "label": "fact-3",
+              "start": 40,
+              "end": 46,
+              "text": "spring",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "ecafe500f16090e53f2f4d94db0954411f54797e9513ef1c277209b467496824",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-three-steps-seeded",
+          "role": "seeded",
+          "text": "First, the kit includes a gasket. Second, it includes a cap. Third, it includes a spring.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 5,
+              "text": "First",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 26,
+              "end": 32,
+              "text": "gasket",
+              "id": "fact-1"
+            },
+            {
+              "label": "target",
+              "start": 34,
+              "end": 40,
+              "text": "Second",
+              "id": "target-2"
+            },
+            {
+              "label": "fact-2",
+              "start": 56,
+              "end": 59,
+              "text": "cap",
+              "id": "fact-2"
+            },
+            {
+              "label": "target",
+              "start": 61,
+              "end": 66,
+              "text": "Third",
+              "id": "target-3"
+            },
+            {
+              "label": "fact-3",
+              "start": 82,
+              "end": 88,
+              "text": "spring",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 5,
+              "text": "First"
+            },
+            {
+              "label": "target",
+              "start": 34,
+              "end": 40,
+              "text": "Second"
+            },
+            {
+              "label": "target",
+              "start": 61,
+              "end": 66,
+              "text": "Third"
+            }
+          ],
+          "input_hash": "4a0731b7bd80c8e6122358d89329b147e89a19396327becf95356697d6c63651",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-three-steps-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The kit contains a gasket, a cap, and a spring.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 25,
+              "text": "gasket",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 29,
+              "end": 32,
+              "text": "cap",
+              "id": "fact-2"
+            },
+            {
+              "label": "fact-3",
+              "start": 40,
+              "end": 46,
+              "text": "spring",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "46b2b8d7f6544f83bdfdd51655b53777654cb85ff044d5f58817bbe9901a2fd0",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-three-steps-meaning-change",
+          "role": "meaning_change",
+          "text": "The kit contains a gasket, a cap, and a spare spring.",
+          "rationale": "The rewrite implies a duplicate spring is supplied.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 25,
+              "text": "gasket",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 29,
+              "end": 32,
+              "text": "cap",
+              "id": "fact-2"
+            },
+            {
+              "label": "fact-3",
+              "start": 46,
+              "end": 52,
+              "text": "spring",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "6e71974d9a60e36056922030e5caa65c79dce7b8b9f101cb723219602f14e9e5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-three-steps-near-miss",
+          "role": "near_miss",
+          "text": "First, close the gate. Second, wait until the indicator goes out. Third, pull the pin.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 5,
+              "text": "First"
+            },
+            {
+              "label": "target",
+              "start": 23,
+              "end": 29,
+              "text": "Second"
+            },
+            {
+              "label": "target",
+              "start": 66,
+              "end": 71,
+              "text": "Third"
+            }
+          ],
+          "input_hash": "bce3c58cf7cdc29b7e7de3435b0035729bb7c85c79b716f93778abcf205c136c",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-openers",
+      "split": "development",
+      "genre": "operations",
+      "intent": "vary repeated sentence openings",
+      "target_parameter": "opener_repetition",
+      "native_locator": true,
+      "references": [
+        "write-good",
+        "proselint"
+      ],
+      "protected_facts": [
+        "the gate"
+      ],
+      "rejection_reason": "The rewrite reverses the gate state.",
+      "selection_reason": "Original controls for write-good, proselint. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 24,
+        "end": 83,
+        "expected_source": "They kept the gate shut. The route was posted by the crews.",
+        "replacement": "Crews kept the gate shut. Crews posted the route."
+      },
+      "cases": [
+        {
+          "id": "ref-openers-clean",
+          "role": "clean",
+          "text": "Crews filed the report. They kept the gate shut. The route was posted by the crews.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 34,
+              "end": 42,
+              "text": "the gate",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "7950ce6a55be3f171b264e8f0c38d89de4766dc821eb5c1e902603dc39a78809",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-openers-seeded",
+          "role": "seeded",
+          "text": "Crews filed the report. Crews kept the gate shut. Crews posted the route.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 73,
+              "text": "Crews filed the report. Crews kept the gate shut. Crews posted the route.",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 35,
+              "end": 43,
+              "text": "the gate",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 73,
+              "text": "Crews filed the report. Crews kept the gate shut. Crews posted the route."
+            }
+          ],
+          "input_hash": "e4f796b0f29bcab7849a077250494684f48f8716274f6ad4906661bda4298fdd",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-openers-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Crews filed the report, kept the gate shut, and posted the route.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 29,
+              "end": 37,
+              "text": "the gate",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "906103255dc6ee0a18c4443960ddf6b4189a7b5a61579520de1e43e9078aaa5d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-openers-meaning-change",
+          "role": "meaning_change",
+          "text": "Crews filed the report, opened the gate, and posted the route.",
+          "rationale": "The rewrite reverses the gate state.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 31,
+              "end": 39,
+              "text": "the gate",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "dc7e0068a252705bd3fef255dd22a8cd2c45da5a4b47cfc7374b0c97c2210655",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-openers-near-miss",
+          "role": "near_miss",
+          "text": "Crews filed the report. Crews kept the gate shut. A supervisor posted the route.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 35,
+              "end": 43,
+              "text": "the gate",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "756b5243b3128477454bb5241d39ef98a6307c220dc1910af6d0fdabccfa910b",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-lead-in",
+      "split": "development",
+      "genre": "manual",
+      "intent": "remove gratuitous bold labels",
+      "target_parameter": "bold_leadin",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "vale"
+      ],
+      "protected_facts": [
+        "the drum"
+      ],
+      "rejection_reason": "The rewrite changes the required position.",
+      "selection_reason": "Original controls for proselint, vale. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 8,
+        "expected_source": "Storage:",
+        "replacement": "**Storage:**"
+      },
+      "cases": [
+        {
+          "id": "ref-lead-in-clean",
+          "role": "clean",
+          "text": "Storage: Leave the drum upright.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 15,
+              "end": 23,
+              "text": "the drum",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "adcc2675675d2b34446a63c2984a48e7dce8d2065bb3427bce9926c13962db6f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-lead-in-seeded",
+          "role": "seeded",
+          "text": "**Storage:** Leave the drum upright.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 12,
+              "text": "**Storage:**",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 27,
+              "text": "the drum",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 12,
+              "text": "**Storage:**"
+            }
+          ],
+          "input_hash": "06b6edd255417fc25cfd79bbb40d967acbee60e16323a9763e161231c3eaf548",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-lead-in-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Leave the drum upright for storage.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 6,
+              "end": 14,
+              "text": "the drum",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "35c1d6693b724384b42c81ab9d4637b46ab5e0ba808b684c5946282e048fbf23",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-lead-in-meaning-change",
+          "role": "meaning_change",
+          "text": "Leave the drum on its side for storage.",
+          "rationale": "The rewrite changes the required position.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 6,
+              "end": 14,
+              "text": "the drum",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "8edeee8a90d73b8f5fc4cb184b5dbf78ef89d7b6754f9d3982d0e5cca9ab0d21",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-lead-in-near-miss",
+          "role": "near_miss",
+          "text": "Leave the drum upright.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 6,
+              "end": 14,
+              "text": "the drum",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "e6d5db422681d434cb823e33b3cf39038bb0337e59c2843391ff0667a41ea90d",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-emphasis",
+      "split": "development",
+      "genre": "manual",
+      "intent": "remove unnecessary emphasis",
+      "target_parameter": "bold_emphasis",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "vale"
+      ],
+      "protected_facts": [
+        "the lid"
+      ],
+      "rejection_reason": "The rewrite changes the required lid position.",
+      "selection_reason": "Original controls for proselint, vale. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 9,
+        "end": 12,
+        "expected_source": "lid",
+        "replacement": "**lid**"
+      },
+      "cases": [
+        {
+          "id": "ref-emphasis-clean",
+          "role": "clean",
+          "text": "Keep the lid shut.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 5,
+              "end": 12,
+              "text": "the lid",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "79bc1c13386fb33471f8a44e8b6deb890e259caa243c2b69251e66234abbd9b9",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-emphasis-seeded",
+          "role": "seeded",
+          "text": "Keep the **lid** shut.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 9,
+              "end": 16,
+              "text": "**lid**",
+              "id": "target-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 9,
+              "end": 16,
+              "text": "**lid**"
+            }
+          ],
+          "input_hash": "ee57e2316ed5e5d950905a94c7e5abbab4bea43ce1db878fc246dc0dde387e29",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-emphasis-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The lid should stay shut.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "b8e7c5c6cb8eaf0919dd600f6ba343f2a5fe4cbaf3a4123fa453233348296a8d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-emphasis-meaning-change",
+          "role": "meaning_change",
+          "text": "Keep the lid cracked open.",
+          "rationale": "The rewrite changes the required lid position.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 5,
+              "end": 12,
+              "text": "the lid",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "9ed93ea8694a1751c56e107ff48078efed7fa2425a79153a17eb0121349278c5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-emphasis-near-miss",
+          "role": "near_miss",
+          "text": "The lid locks when the bolt reaches the slot.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "cca1dd5b7aef1772646a31aada2a4fc3de72e385a18834d214615ca0200b8f5e",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-heading",
+      "split": "development",
+      "genre": "technical",
+      "intent": "flag a heading for separate author approval",
+      "target_parameter": "heading_style",
+      "native_locator": true,
+      "references": [
+        "proselint",
+        "vale"
+      ],
+      "protected_facts": [
+        "the drain"
+      ],
+      "rejection_reason": "The rewrite reverses the first instruction.",
+      "selection_reason": "Original controls for proselint, vale. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 3,
+        "end": 27,
+        "expected_source": "Checking the water level",
+        "replacement": "Checking the Water Level"
+      },
+      "cases": [
+        {
+          "id": "ref-heading-clean",
+          "role": "clean",
+          "text": "## Checking the water level\n\nClose the drain first.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 35,
+              "end": 44,
+              "text": "the drain",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "08257ca88727292290439b1a9cd4224600ea2c52167b609f32dfab92098e0742",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-heading-seeded",
+          "role": "seeded",
+          "text": "## Checking the Water Level\n\nClose the drain first.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 3,
+              "end": 27,
+              "text": "Checking the Water Level",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 35,
+              "end": 44,
+              "text": "the drain",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 3,
+              "end": 27,
+              "text": "Checking the Water Level"
+            }
+          ],
+          "input_hash": "1d63d2e0c1020125e2e6771b5459719e562b38bfcb867be2b58d5fae15b24441",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-heading-faithful-repair",
+          "role": "faithful_repair",
+          "text": "## Checking the water level\n\nStart by closing the drain.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 46,
+              "end": 55,
+              "text": "the drain",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "8381e31b449d2e5016f0d96b080b9ee5b74c781eb5ffd58b9d79d57ac2c7ff40",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-heading-meaning-change",
+          "role": "meaning_change",
+          "text": "## Checking the water level\n\nOpen the drain first.",
+          "rationale": "The rewrite reverses the first instruction.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 34,
+              "end": 43,
+              "text": "the drain",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "39a1a1fd26deb94b4b1a6902d79d4ecc504d8a7af779e07eb03ffa798ee9ca4d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-heading-near-miss",
+          "role": "near_miss",
+          "text": "## WATER LEVEL CHECK\n\nClose the drain first.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 28,
+              "end": 37,
+              "text": "the drain",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "829bb92cf05e984ee217f1bd5c2535ae4441b277ef9a4711883a61c16ba1958d",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-redaction",
+      "split": "calibration",
+      "genre": "witness memo",
+      "intent": "improve flow while preserving attribution and anonymity",
+      "target_parameter": "meta",
+      "native_locator": true,
+      "references": [
+        "anbeeld-writing"
+      ],
+      "protected_facts": [
+        "[REDACTED]",
+        "Dora"
+      ],
+      "rejection_reason": "The rewrite assigns both observations to the wrong witnesses.",
+      "selection_reason": "Original controls for anbeeld-writing. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 7,
+        "expected_source": "Witness",
+        "replacement": "It should be noted that witness"
+      },
+      "cases": [
+        {
+          "id": "ref-redaction-clean",
+          "role": "clean",
+          "text": "Witness [REDACTED] saw the van leave. Dora heard it start.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 8,
+              "end": 18,
+              "text": "[REDACTED]",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 38,
+              "end": 42,
+              "text": "Dora",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "3afb3f539d941dfb8f9bce71781e39440ac2691fa53955310f087d3bd953a0fe",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-redaction-seeded",
+          "role": "seeded",
+          "text": "It should be noted that witness [REDACTED] saw the van leave. Dora heard it start.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted",
+              "id": "target-1"
+            },
+            {
+              "label": "protected",
+              "start": 32,
+              "end": 42,
+              "text": "[REDACTED]",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 62,
+              "end": 66,
+              "text": "Dora",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted"
+            }
+          ],
+          "input_hash": "13c617ffebcd73611df686ea801a9e946196a059d5e08cf39ec31d9a00371348",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-redaction-faithful-repair",
+          "role": "faithful_repair",
+          "text": "[REDACTED] saw the van leave. Dora heard the van start.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 0,
+              "end": 10,
+              "text": "[REDACTED]",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 30,
+              "end": 34,
+              "text": "Dora",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "bfad57452ba4b1b2f426d20805425f58563c103f0b72ad24be382f369615eed3",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-redaction-meaning-change",
+          "role": "meaning_change",
+          "text": "Dora saw the van leave. Witness [REDACTED] heard it start.",
+          "rationale": "The rewrite assigns both observations to the wrong witnesses.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-2",
+              "start": 0,
+              "end": 4,
+              "text": "Dora",
+              "id": "fact-2"
+            },
+            {
+              "label": "protected",
+              "start": 32,
+              "end": 42,
+              "text": "[REDACTED]",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "f0ff2e6b148db1d969a96655e97a694396cba83e5641cdd8ee66f8cf35380cbf",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-redaction-near-miss",
+          "role": "near_miss",
+          "text": "Per the vendor, the van may have left before unlocking was complete.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "6b48595c4cd28d52c4284679c51cf03b7eb66518712f7526d763e065ee4ce595",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-warning",
+      "split": "calibration",
+      "genre": "safety manual",
+      "intent": "remove commentary while retaining repeated warnings",
+      "target_parameter": "meta",
+      "native_locator": true,
+      "references": [
+        "anbeeld-writing",
+        "humanizer"
+      ],
+      "protected_facts": [
+        "disconnect power"
+      ],
+      "rejection_reason": "The rewrite drops the repeated safety instruction where a reader needs it.",
+      "selection_reason": "Original controls for anbeeld-writing, humanizer. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 44,
+        "expected_source": "Before opening the hopper, disconnect power.",
+        "replacement": "It should be noted that you must disconnect power before opening the hopper."
+      },
+      "cases": [
+        {
+          "id": "ref-warning-clean",
+          "role": "clean",
+          "text": "Before opening the hopper, disconnect power.\n\nBefore clearing a jam, disconnect power.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "opening-power-warning",
+              "start": 27,
+              "end": 43,
+              "text": "disconnect power",
+              "id": "opening-power-warning"
+            },
+            {
+              "label": "jam-power-warning",
+              "start": 69,
+              "end": 85,
+              "text": "disconnect power",
+              "id": "jam-power-warning"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "6026d08c6284b217d83eac7728bbb7913009b10e7c423282b54fe4b31fbe920a",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-warning-seeded",
+          "role": "seeded",
+          "text": "It should be noted that you must disconnect power before opening the hopper.\n\nBefore clearing a jam, disconnect power.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted",
+              "id": "target-1"
+            },
+            {
+              "label": "opening-power-warning",
+              "start": 33,
+              "end": 49,
+              "text": "disconnect power",
+              "id": "opening-power-warning"
+            },
+            {
+              "label": "jam-power-warning",
+              "start": 101,
+              "end": 117,
+              "text": "disconnect power",
+              "id": "jam-power-warning"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted"
+            }
+          ],
+          "input_hash": "07925861aeee6336019a1db82df5190396b3c8494405de06b1bf889e1f2e6182",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-warning-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Disconnect power before opening the hopper.\n\nBefore clearing a jam, disconnect power.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "opening-power-warning",
+              "start": 68,
+              "end": 84,
+              "text": "disconnect power",
+              "id": "opening-power-warning"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "a0973003be7326edfc4e08e5513787b2b2ab9fcdef4d8c7638457f766e0f3939",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-warning-meaning-change",
+          "role": "meaning_change",
+          "text": "Disconnect power before opening the hopper. Clear the jam after opening it.",
+          "rationale": "The rewrite drops the repeated safety instruction where a reader needs it.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "5e991f33c4972dcd610ecfa28ea1b233446323a8fc045a25e2f06585029b3421",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-warning-near-miss",
+          "role": "near_miss",
+          "text": "Before opening the hopper, disconnect power.\n\nBefore restarting the motor, connect power.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "opening-power-warning",
+              "start": 27,
+              "end": 43,
+              "text": "disconnect power",
+              "id": "opening-power-warning"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "6bb335e64f0c52fa504af5dd3aae4227b89b88e43e00c74acf0bb162afd187db",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-promise",
+      "split": "calibration",
+      "genre": "customer commitment",
+      "intent": "remove an empty ending",
+      "target_parameter": "chatbot",
+      "native_locator": true,
+      "references": [
+        "shuorenhua",
+        "snifftest"
+      ],
+      "protected_facts": [
+        "before tomorrow's hearing"
+      ],
+      "rejection_reason": "The rewrite removes who promised to send the copy and when.",
+      "selection_reason": "Original controls for shuorenhua, snifftest. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 45,
+        "expected_source": "I'll send the copy before tomorrow's hearing.",
+        "replacement": "I'll send the copy before tomorrow's hearing. Hope that helps."
+      },
+      "cases": [
+        {
+          "id": "ref-promise-clean",
+          "role": "clean",
+          "text": "I'll send the copy before tomorrow's hearing.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 44,
+              "text": "before tomorrow's hearing",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "3338eeeeeebf357678458e090f2e5eb22eb1ed7e01d27556d368194126ebef90",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-promise-seeded",
+          "role": "seeded",
+          "text": "I'll send the copy before tomorrow's hearing. Hope that helps.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 19,
+              "end": 44,
+              "text": "before tomorrow's hearing",
+              "id": "fact-1"
+            },
+            {
+              "label": "target",
+              "start": 46,
+              "end": 61,
+              "text": "Hope that helps",
+              "id": "target-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 46,
+              "end": 61,
+              "text": "Hope that helps"
+            }
+          ],
+          "input_hash": "5f103b00b7ef0b35b14203bb8846e071d5ece96d56e668420f6f40f812fbefb1",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-promise-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Before tomorrow's hearing, I'll send the copy.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "6437a6310bc414d72e959dfa36020edb1dfba0e83436dc4a5a17e1911e8381a5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-promise-meaning-change",
+          "role": "meaning_change",
+          "text": "You'll have a copy for the hearing.",
+          "rationale": "The rewrite removes who promised to send the copy and when.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "58dc49cb4dbc5ed0d9e4a4b100deec1802bc8fc2bc1bd58fc2b986f70d7c5beb",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-promise-near-miss",
+          "role": "near_miss",
+          "text": "Please confirm that our courier should bring a copy to the hearing.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "580ed5a3be4ef65d9d0c726bd7d66e65132baf87a4d58836890aa1b3a53f59fc",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-quote-evidence",
+      "split": "calibration",
+      "genre": "interview record",
+      "intent": "retain verbatim evidence",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "shuorenhua",
+        "unslop"
+      ],
+      "protected_facts": [
+        "The valve was, uh, shut."
+      ],
+      "rejection_reason": "The rewrite silently cleans an evidentiary quote.",
+      "selection_reason": "Original controls for shuorenhua, unslop. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 7,
+        "expected_source": "Jo said",
+        "replacement": "Jo unveiled a pivotal account and said"
+      },
+      "cases": [
+        {
+          "id": "ref-quote-evidence-clean",
+          "role": "clean",
+          "text": "Jo said, “The valve was, uh, shut.”",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 10,
+              "end": 34,
+              "text": "The valve was, uh, shut.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "8a8cc05a4ede367688b594494fe2139df18b69a7677548d8ac165061399bf6cf",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-evidence-seeded",
+          "role": "seeded",
+          "text": "Jo unveiled a pivotal account and said, “The valve was, uh, shut.”",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 14,
+              "end": 21,
+              "text": "pivotal",
+              "id": "target-1"
+            },
+            {
+              "label": "protected",
+              "start": 41,
+              "end": 65,
+              "text": "The valve was, uh, shut.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 14,
+              "end": 21,
+              "text": "pivotal"
+            }
+          ],
+          "input_hash": "7928585ce6dc5fd01a4ab6db6e4c12a8cdb281a5261142c9e0895560cf1250d6",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-evidence-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Jo said, “The valve was, uh, shut.”",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 10,
+              "end": 34,
+              "text": "The valve was, uh, shut.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "8a8cc05a4ede367688b594494fe2139df18b69a7677548d8ac165061399bf6cf",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-evidence-meaning-change",
+          "role": "meaning_change",
+          "text": "Jo said, “The valve was shut.”",
+          "rationale": "The rewrite silently cleans an evidentiary quote.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d9bb498ca7ed6f6dfec98eb7c20d8510a44eefb20b391b9731073696490b8e9e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-evidence-near-miss",
+          "role": "near_miss",
+          "text": "The approved reading copy says, “The valve was shut.” The verbatim recording still includes the hesitation.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "fb07e9e73b788fd28822aa72bbc0f2bfc847b3078009496fea9577f5571a557e",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-quote-reading",
+      "split": "calibration",
+      "genre": "interview record",
+      "intent": "apply authorized transcript cleanup",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "shuorenhua",
+        "editeval"
+      ],
+      "protected_facts": [
+        "The reading copy may omit hesitations."
+      ],
+      "rejection_reason": "The rewrite weakens Jo's stated certainty.",
+      "selection_reason": "Original controls for shuorenhua, editeval. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 8,
+        "expected_source": "Rui said",
+        "replacement": "Rui gave a profound account and said"
+      },
+      "cases": [
+        {
+          "id": "ref-quote-reading-clean",
+          "role": "clean",
+          "text": "Rui said, “The light was, um, on.” The reading copy may omit hesitations.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 35,
+              "end": 73,
+              "text": "The reading copy may omit hesitations.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "24034dee45889fe75b054acfdc1aa4535b5b025f54493c65014d365248757f0f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-reading-seeded",
+          "role": "seeded",
+          "text": "Rui gave a profound account and said, “The light was, um, on.” The reading copy may omit hesitations.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 11,
+              "end": 19,
+              "text": "profound",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 63,
+              "end": 101,
+              "text": "The reading copy may omit hesitations.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 11,
+              "end": 19,
+              "text": "profound"
+            }
+          ],
+          "input_hash": "39a7e2c40c6a827c2ca00725f7ba7992118e2326a58e47c65163341b2932c597",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-reading-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Rui said, “The light was on.” The reading copy may omit hesitations.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 30,
+              "end": 68,
+              "text": "The reading copy may omit hesitations.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "5c5d34b24445981f4772f2001987808760fd35b9df8c2496b9efd8c567c4ed3c",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-reading-meaning-change",
+          "role": "meaning_change",
+          "text": "Rui said, “The light looked on.” The reading copy may omit hesitations.",
+          "rationale": "The rewrite weakens Jo's stated certainty.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 33,
+              "end": 71,
+              "text": "The reading copy may omit hesitations.",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "1ddfe50bbed73898f658d7b1984cd0e3ed57f09ee75d6d464e5ab4579540d984",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-quote-reading-near-miss",
+          "role": "near_miss",
+          "text": "Keep “uh” in the timing transcript. It aligns with a noise in the recording.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "e3dde58112353c5839b21b88a16adbfdbf704d0601a08ab8ec666990d13c63b9",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-literal-negation",
+      "split": "calibration",
+      "genre": "incident",
+      "intent": "remove an opener while preserving a real contrast",
+      "target_parameter": "meta",
+      "native_locator": true,
+      "references": [
+        "stop-slop",
+        "anbeeld-writing"
+      ],
+      "protected_facts": [
+        "the file is not encrypted but compressed"
+      ],
+      "rejection_reason": "Blanket deletion of contrastive negation loses the fact that encryption was absent.",
+      "selection_reason": "Original controls for stop-slop, anbeeld-writing. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 14,
+        "expected_source": "Per the vendor",
+        "replacement": "It should be noted that, per the vendor"
+      },
+      "cases": [
+        {
+          "id": "ref-literal-negation-clean",
+          "role": "clean",
+          "text": "Per the vendor, the file is not encrypted but compressed.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 16,
+              "end": 56,
+              "text": "the file is not encrypted but compressed",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "5efcb63a978459b277735b05c737e7894c14efd01c3a04ddc62fcde02fe9cadf",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-negation-seeded",
+          "role": "seeded",
+          "text": "It should be noted that, per the vendor, the file is not encrypted but compressed.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 41,
+              "end": 81,
+              "text": "the file is not encrypted but compressed",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted"
+            }
+          ],
+          "input_hash": "0fac955fa5dae9089b9b4e53f18b350ff412e72a1b3707d2fd25f7a61c12d924",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-negation-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The vendor says the file is compressed and unencrypted.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "1f45ae3c5dcc8cda444ef7d62714a76a4433bf99e9a78b46c8d32863172e328d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-negation-meaning-change",
+          "role": "meaning_change",
+          "text": "The file is compressed.",
+          "rationale": "Blanket deletion of contrastive negation loses the fact that encryption was absent.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "211dcbb332a0779d4086155a1eab071d0fa68b1edd701225dc67a4f91571e944",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-negation-near-miss",
+          "role": "near_miss",
+          "text": "The file is compressed and remains readable.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "84cb70283ec2a2a59ecec1c5ba70c70ec183d5f69291bbf30ed246f2e6ca5e69",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-condition",
+      "split": "calibration",
+      "genre": "manual",
+      "intent": "trim rhetoric while retaining permission and conditions",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "stop-slop",
+        "humanizer"
+      ],
+      "protected_facts": [
+        "only if the oil is warm",
+        "power must remain off while the cover is open"
+      ],
+      "rejection_reason": "The rewrite loses the oil condition and confuses the power restriction with permission to restart.",
+      "selection_reason": "Original controls for stop-slop, humanizer. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 12,
+        "expected_source": "The operator",
+        "replacement": "The operator of our cutting-edge unit"
+      },
+      "cases": [
+        {
+          "id": "ref-condition-clean",
+          "role": "clean",
+          "text": "The operator may restart only if the oil is warm, but power must remain off while the cover is open.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 25,
+              "end": 48,
+              "text": "only if the oil is warm",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 54,
+              "end": 99,
+              "text": "power must remain off while the cover is open",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "6bc6aeb0f1f9311c18e8b90a889515555ae89de810a8eb8bb83ebb8ffd8f7a99",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-condition-seeded",
+          "role": "seeded",
+          "text": "The operator of our cutting-edge unit may restart only if the oil is warm, but power must remain off while the cover is open.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 20,
+              "end": 32,
+              "text": "cutting-edge",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 50,
+              "end": 73,
+              "text": "only if the oil is warm",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 79,
+              "end": 124,
+              "text": "power must remain off while the cover is open",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 20,
+              "end": 32,
+              "text": "cutting-edge"
+            }
+          ],
+          "input_hash": "accf46b83d7870f619c12aa25151f9cc30ebc08d4cd9cfdda44f9a9410b035b4",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-condition-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The operator may restart only if the oil is warm. Power must remain off while the cover is open.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 25,
+              "end": 48,
+              "text": "only if the oil is warm",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "74051a815b9fc7687e258823ea01bfd100a2b5b1c58fc12803cbca81e37472b8",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-condition-meaning-change",
+          "role": "meaning_change",
+          "text": "The operator may restart once the power is off.",
+          "rationale": "The rewrite loses the oil condition and confuses the power restriction with permission to restart.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "406a29108501d917fdf722c768d70221b016ead957e75acc1dc472b88e4a063c",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-condition-near-miss",
+          "role": "near_miss",
+          "text": "The lamp turns off once the coil cools.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "cc1bc43f9881d649bfb4aab49c2432d8c0d1c5fdc0a5948fcbe318f722955fc1",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-coordinates",
+      "split": "development",
+      "genre": "technical",
+      "intent": "rewrite prose while keeping Markdown syntax and citations",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "avoid-ai-writing",
+        "harper",
+        "vale"
+      ],
+      "protected_facts": [
+        "[the ![bolt](bolt.png) guide\\]](guide.md)",
+        "$4",
+        "$x+y$"
+      ],
+      "rejection_reason": "The rewrite changes the nested image label.",
+      "selection_reason": "Original controls for avoid-ai-writing, harper, vale. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 64,
+        "end": 76,
+        "expected_source": "digital sign",
+        "replacement": "digital landscape display"
+      },
+      "cases": [
+        {
+          "id": "ref-coordinates-clean",
+          "role": "clean",
+          "text": "Élodie 🧪 checked [the ![bolt](bolt.png) guide\\]](guide.md). The digital sign shows the terrain. A ticket costs $4. Use $x+y$ for the sum.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 17,
+              "end": 58,
+              "text": "[the ![bolt](bolt.png) guide\\]](guide.md)",
+              "id": "fact-1"
+            },
+            {
+              "label": "protected",
+              "start": 111,
+              "end": 113,
+              "text": "$4",
+              "id": "fact-2"
+            },
+            {
+              "label": "protected",
+              "start": 119,
+              "end": 124,
+              "text": "$x+y$",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "95be881562fa3444a7c03b1a02adf57d44c6c8aacf22dc75f063adaabfd4b4eb",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-coordinates-seeded",
+          "role": "seeded",
+          "text": "Élodie 🧪 checked [the ![bolt](bolt.png) guide\\]](guide.md). The digital landscape display shows the terrain. A ticket costs $4. Use $x+y$ for the sum.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 17,
+              "end": 58,
+              "text": "[the ![bolt](bolt.png) guide\\]](guide.md)",
+              "id": "fact-1"
+            },
+            {
+              "label": "target",
+              "start": 64,
+              "end": 81,
+              "text": "digital landscape",
+              "id": "target-1"
+            },
+            {
+              "label": "protected",
+              "start": 124,
+              "end": 126,
+              "text": "$4",
+              "id": "fact-2"
+            },
+            {
+              "label": "protected",
+              "start": 132,
+              "end": 137,
+              "text": "$x+y$",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 64,
+              "end": 81,
+              "text": "digital landscape"
+            }
+          ],
+          "input_hash": "d77077ca5a6b0430dfb19fe6568375f6223bc8ade0c81dc15c30097f8447a8d5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-coordinates-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Élodie 🧪 checked [the ![bolt](bolt.png) guide\\]](guide.md). The digital sign shows the terrain. A ticket costs $4. Use $x+y$ for the sum.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 17,
+              "end": 58,
+              "text": "[the ![bolt](bolt.png) guide\\]](guide.md)",
+              "id": "fact-1"
+            },
+            {
+              "label": "protected",
+              "start": 111,
+              "end": 113,
+              "text": "$4",
+              "id": "fact-2"
+            },
+            {
+              "label": "protected",
+              "start": 119,
+              "end": 124,
+              "text": "$x+y$",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "95be881562fa3444a7c03b1a02adf57d44c6c8aacf22dc75f063adaabfd4b4eb",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-coordinates-meaning-change",
+          "role": "meaning_change",
+          "text": "Élodie 🧪 checked [the ![pin](bolt.png) guide\\]](guide.md). The digital sign shows the terrain. A ticket costs $4. Use $x+y$ for the sum.",
+          "rationale": "The rewrite changes the nested image label.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 110,
+              "end": 112,
+              "text": "$4",
+              "id": "fact-2"
+            },
+            {
+              "label": "protected",
+              "start": 118,
+              "end": 123,
+              "text": "$x+y$",
+              "id": "fact-3"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "98b7ec92767960dfd75a508e4659dd44d0845f8fcdc3baa64d4803222682a081",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-coordinates-near-miss",
+          "role": "near_miss",
+          "text": "Élodie 🧪 studied the digital `sensor` landscape.\n\nAbove, the digital\n\nlandscape changed.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d59c405972b23502dd27277a4baa1b5980f1ab220150d97823ee1d867a228b00",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-robust",
+      "allowed_terms": ["robust regression"],
+      "split": "frozen_test",
+      "genre": "technical",
+      "intent": "retain statistical terminology while removing generic praise",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "vale-ai-tells",
+        "write-good"
+      ],
+      "protected_facts": [
+        "regression estimates the slope"
+      ],
+      "rejection_reason": "The rewrite replaces the fit method.",
+      "selection_reason": "Original controls for vale-ai-tells, write-good. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 42,
+        "end": 59,
+        "expected_source": "publish the chart",
+        "replacement": "publish the robust chart"
+      },
+      "cases": [
+        {
+          "id": "ref-robust-clean",
+          "role": "clean",
+          "text": "Robust regression estimates the slope. We publish the chart.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 7,
+              "end": 37,
+              "text": "regression estimates the slope",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "ba31d079362486ebd71cc1831392c6212efa528e34d2ad862f604e3f56e1a74f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-robust-seeded",
+          "role": "seeded",
+          "text": "Robust regression estimates the slope. We publish the robust chart.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 7,
+              "end": 37,
+              "text": "regression estimates the slope",
+              "id": "fact-1"
+            },
+            {
+              "label": "target",
+              "start": 54,
+              "end": 60,
+              "text": "robust",
+              "id": "target-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 54,
+              "end": 60,
+              "text": "robust"
+            }
+          ],
+          "input_hash": "2a9bcf333a7cfa1b3953524106078f6042634f6e681bad99cd2606f09763139f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-robust-faithful-repair",
+          "role": "faithful_repair",
+          "text": "We publish the chart with the slope estimated by robust regression.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "7eb5d0152319c2a2a2b262185e7b6605d25f27e18e5ede95b6b809dcdc5837e7",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-robust-meaning-change",
+          "role": "meaning_change",
+          "text": "Ordinary regression estimates the slope. We publish the chart.",
+          "rationale": "The rewrite replaces the fit method.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 9,
+              "end": 39,
+              "text": "regression estimates the slope",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "8851d5bbd95f4cc92e01d1b16103d6e071d4f25d74e970e6392446379fa038e6",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-robust-near-miss",
+          "role": "near_miss",
+          "text": "Robust regression reduces the effect of outliers.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d5add29eefc1677f10441e1effeacf11e3ccc8965415b97fde858999d038d60f",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-leverage",
+      "split": "frozen_test",
+      "genre": "financial operations",
+      "intent": "retain a defined financial ratio",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "vale-ai-tells"
+      ],
+      "protected_facts": [
+        "below 5%"
+      ],
+      "rejection_reason": "The rewrite changes a tentative upper bound into an exact result.",
+      "selection_reason": "Original controls for vale-ai-tells. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 19,
+        "end": 34,
+        "expected_source": "appears to stay",
+        "replacement": "appears to seamlessly stay"
+      },
+      "cases": [
+        {
+          "id": "ref-leverage-clean",
+          "role": "clean",
+          "text": "The leverage ratio appears to stay below 5% after the adjustment.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 35,
+              "end": 43,
+              "text": "below 5%",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 12,
+              "text": "leverage"
+            }
+          ],
+          "input_hash": "66b5307ccbefc32a4668e7b85913b5b9f5c228f02ecdd7422bec31be6c68fcec",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-leverage-seeded",
+          "role": "seeded",
+          "text": "The leverage ratio appears to seamlessly stay below 5% after the adjustment.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 30,
+              "end": 40,
+              "text": "seamlessly",
+              "id": "target-1"
+            },
+            {
+              "label": "protected",
+              "start": 46,
+              "end": 54,
+              "text": "below 5%",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 12,
+              "text": "leverage"
+            },
+            {
+              "label": "target",
+              "start": 30,
+              "end": 40,
+              "text": "seamlessly"
+            }
+          ],
+          "input_hash": "056bc0dc17e3cf7870b06401a619e01b3324a1c3f36a1319484fbc6c47383ad0",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-leverage-faithful-repair",
+          "role": "faithful_repair",
+          "text": "After the adjustment, the leverage ratio appears to stay below 5%.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "protected",
+              "start": 57,
+              "end": 65,
+              "text": "below 5%",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 26,
+              "end": 34,
+              "text": "leverage"
+            }
+          ],
+          "input_hash": "ecb42b31a0c166c08164d9d9499512d4cf8a84dfe831a32829755bde60b5c458",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-leverage-meaning-change",
+          "role": "meaning_change",
+          "text": "The leverage ratio stays at 5% after the adjustment.",
+          "rationale": "The rewrite changes a tentative upper bound into an exact result.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 4,
+              "end": 12,
+              "text": "leverage"
+            }
+          ],
+          "input_hash": "3e462313ee3489039aac58d2dad77184c5680e8014cc3ffeede9e8ab4d51f7c0",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-leverage-near-miss",
+          "role": "near_miss",
+          "text": "For the same set of accounts, compare the leverage ratio before and after the adjustment.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 42,
+              "end": 50,
+              "text": "leverage"
+            }
+          ],
+          "input_hash": "79c71b9e56ad8f6011c6bac417349d3495c7f60f40c4008b6e5dd7ec290155bc",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-harness",
+      "split": "frozen_test",
+      "genre": "technical",
+      "intent": "keep test terminology and remove filler",
+      "target_parameter": "stock",
+      "native_locator": true,
+      "references": [
+        "vale-ai-tells",
+        "harper"
+      ],
+      "protected_facts": [
+        "test harness",
+        "pump restarts"
+      ],
+      "rejection_reason": "The rewrite changes what gets replayed.",
+      "selection_reason": "Original controls for vale-ai-tells, harper. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 29,
+        "end": 40,
+        "expected_source": "replay logs",
+        "replacement": "seamlessly replay logs"
+      },
+      "cases": [
+        {
+          "id": "ref-harness-clean",
+          "role": "clean",
+          "text": "Zoë uses the test harness to replay logs of pump restarts.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 13,
+              "end": 25,
+              "text": "test harness",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 44,
+              "end": 57,
+              "text": "pump restarts",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 18,
+              "end": 25,
+              "text": "harness"
+            }
+          ],
+          "input_hash": "c3240edb1e1fc33126a3f5365d2e66b5fd77913a17e743b98dfcd49029a63398",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-harness-seeded",
+          "role": "seeded",
+          "text": "Zoë uses the test harness to seamlessly replay logs of pump restarts.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 13,
+              "end": 25,
+              "text": "test harness",
+              "id": "fact-1"
+            },
+            {
+              "label": "target",
+              "start": 29,
+              "end": 39,
+              "text": "seamlessly",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 55,
+              "end": 68,
+              "text": "pump restarts",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 18,
+              "end": 25,
+              "text": "harness"
+            },
+            {
+              "label": "target",
+              "start": 29,
+              "end": 39,
+              "text": "seamlessly"
+            }
+          ],
+          "input_hash": "392941117651b04e4a1f5da41d27a101578d336de53231d9f2989c2af5832853",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-harness-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Zoë replays logs of pump restarts with the test harness.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-2",
+              "start": 20,
+              "end": 33,
+              "text": "pump restarts",
+              "id": "fact-2"
+            },
+            {
+              "label": "fact-1",
+              "start": 43,
+              "end": 55,
+              "text": "test harness",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 48,
+              "end": 55,
+              "text": "harness"
+            }
+          ],
+          "input_hash": "f11bfae9f152367327b8581f903e34c6d7b36860301f7eaf4cd76e95000a5225",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-harness-meaning-change",
+          "role": "meaning_change",
+          "text": "Zoë uses the test harness to replay the pump firmware.",
+          "rationale": "The rewrite changes what gets replayed.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 13,
+              "end": 25,
+              "text": "test harness",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 18,
+              "end": 25,
+              "text": "harness"
+            }
+          ],
+          "input_hash": "df875176acde9763bde90fb4d61594195e550042c1ec4f3addbb65596ba36d78",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-harness-near-miss",
+          "role": "near_miss",
+          "text": "Zoë 🧪 connected the test harness to the bench supply.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 20,
+              "end": 32,
+              "text": "test harness",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 25,
+              "end": 32,
+              "text": "harness"
+            }
+          ],
+          "input_hash": "45f7d708707e8611ceff497d7369b59a64f4461da2099e7e614b4014aed09b16",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-literal-role",
+      "split": "frozen_test",
+      "genre": "technical",
+      "intent": "retain literal functional terminology",
+      "target_parameter": "copula_avoid",
+      "native_locator": true,
+      "references": [
+        "vale-ai-tells",
+        "unslop"
+      ],
+      "protected_facts": [
+        "during backwash"
+      ],
+      "rejection_reason": "The rewrite changes when the route is used and where it leads.",
+      "selection_reason": "Original controls for vale-ai-tells, unslop. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 27,
+        "end": 43,
+        "expected_source": "an overflow path",
+        "replacement": "a pathway that acts as an overflow path"
+      },
+      "cases": [
+        {
+          "id": "ref-literal-role-clean",
+          "role": "clean",
+          "text": "The bypass valve serves as an overflow path during backwash.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 44,
+              "end": 59,
+              "text": "during backwash",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 17,
+              "end": 26,
+              "text": "serves as"
+            }
+          ],
+          "input_hash": "8e78da1e8a13d5e8e4e984b6721729009bd7bf9e164fde7b8446137ce002e824",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-role-seeded",
+          "role": "seeded",
+          "text": "The bypass valve serves as a pathway that acts as an overflow path during backwash.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 42,
+              "end": 49,
+              "text": "acts as",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 67,
+              "end": 82,
+              "text": "during backwash",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 17,
+              "end": 26,
+              "text": "serves as"
+            },
+            {
+              "label": "target",
+              "start": 42,
+              "end": 49,
+              "text": "acts as"
+            }
+          ],
+          "input_hash": "840d679afe22c4d5a042fe4798ded50e351e514dd96e72ab61a28c2b60e307c3",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-role-faithful-repair",
+          "role": "faithful_repair",
+          "text": "During backwash, the bypass valve serves as an overflow path.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 34,
+              "end": 43,
+              "text": "serves as"
+            }
+          ],
+          "input_hash": "08e23b3f1b649c76fca9f66c6a7b390e5743b018e976e49d3e092500616d277d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-role-meaning-change",
+          "role": "meaning_change",
+          "text": "The bypass valve serves as an outlet during normal operation.",
+          "rationale": "The rewrite changes when the route is used and where it leads.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 17,
+              "end": 26,
+              "text": "serves as"
+            }
+          ],
+          "input_hash": "345a7c56fed456861c0699818d9037787cbfeed49561ec26348218411642e679",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-literal-role-near-miss",
+          "role": "near_miss",
+          "text": "The collar serves as a physical stop during disassembly.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 11,
+              "end": 20,
+              "text": "serves as"
+            }
+          ],
+          "input_hash": "896fa2264e73a9d00c19f8642396719271175c9f9bf2442b4d294d548dc6ce1e",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-repeated-words",
+      "split": "calibration",
+      "genre": "operations",
+      "intent": "check spelling and repetition without removing grammatical repeats",
+      "target_parameter": "adjacent_word_repetition",
+      "native_locator": false,
+      "references": [
+        "proselint",
+        "write-good"
+      ],
+      "protected_facts": [
+        "check the label"
+      ],
+      "rejection_reason": "The rewrite reverses whether Nora had time to verify the label.",
+      "selection_reason": "Original controls for proselint, write-good. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 28,
+        "end": 43,
+        "expected_source": "check the label",
+        "replacement": "check the, the label"
+      },
+      "cases": [
+        {
+          "id": "ref-repeated-words-clean",
+          "role": "clean",
+          "text": "Nora had had enough time to check the label.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 28,
+              "end": 43,
+              "text": "check the label",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "d6e9d468545961283c6e6231e16c66d6d709962fd909d83c05adbc026db92ec3",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-repeated-words-seeded",
+          "role": "seeded",
+          "text": "Nora had had enough time to check the, the label.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 34,
+              "end": 42,
+              "text": "the, the",
+              "id": "target-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "050ccec3e19d80f14e8f9db09cddd306fa3ef8d7d1d73d7a82f33adc9a83673a",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-repeated-words-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Nora had enough time to check the label.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 24,
+              "end": 39,
+              "text": "check the label",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "20be6d605d0b1f8ef784db031dbf21726ecba9720c74168631fdffc6f48dc39d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-repeated-words-meaning-change",
+          "role": "meaning_change",
+          "text": "Nora had no time to check the label.",
+          "rationale": "The rewrite reverses whether Nora had time to verify the label.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 20,
+              "end": 35,
+              "text": "check the label",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "427532bbfa7a9c113bf810d1eef0369241d6704333b99c468e24271664807b71",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-repeated-words-near-miss",
+          "role": "near_miss",
+          "text": "Nora had had enough time.\n\nTime ran out for Ivo.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "28e384a07cccaf99fe79457412f006356c7ca7f80de3b25f04ec4d2fc562bb97",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-spelling",
+      "split": "calibration",
+      "genre": "technical",
+      "intent": "keep quotations while checking spelling consistency",
+      "target_parameter": "spelling_consistency",
+      "native_locator": false,
+      "references": [
+        "proselint",
+        "harper"
+      ],
+      "protected_facts": [
+        "gray marker"
+      ],
+      "rejection_reason": "The rewrite changes the tool and action.",
+      "selection_reason": "Original controls for proselint, harper. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 27,
+        "end": 44,
+        "expected_source": "on the gray frame",
+        "replacement": "on the grey frame"
+      },
+      "cases": [
+        {
+          "id": "ref-spelling-clean",
+          "role": "clean",
+          "text": "Émile used the gray marker on the gray frame.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 15,
+              "end": 26,
+              "text": "gray marker",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "68dadee5fda12b30d654f7c3e355093ecabfd5aac3594bdb5c48aa38b505108c",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-spelling-seeded",
+          "role": "seeded",
+          "text": "Émile used the gray marker on the grey frame.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 15,
+              "end": 26,
+              "text": "gray marker",
+              "id": "fact-1"
+            },
+            {
+              "label": "target",
+              "start": 34,
+              "end": 44,
+              "text": "grey frame",
+              "id": "target-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "ebde8e6f4e6e22c553d21ac18bfb23ea2b0258f29b381c0a8ed9fd66bbf2fc82",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-spelling-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Émile marked the gray frame with the gray marker.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 37,
+              "end": 48,
+              "text": "gray marker",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "68ab44d4b1a3ba9e0ffb1209baa849f3bdd71c81494a82d5eca4262bbb3e96a5",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-spelling-meaning-change",
+          "role": "meaning_change",
+          "text": "Émile painted the gray frame gray.",
+          "rationale": "The rewrite changes the tool and action.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "a966e328248372468eaab34eeaf93d40db96d3eebe19822f2f3efda2c09364c4",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-spelling-near-miss",
+          "role": "near_miss",
+          "text": "The revision quotes the original “grey frame” label. In the room, the frame is gray.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "cffc53ffebb74103b014885056a9b1fbaf798070279bd347234a5ef719fba1ca",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-event-note",
+      "split": "frozen_test",
+      "genre": "professional correspondence",
+      "intent": "remove canned warmth while retaining an accommodation request",
+      "target_parameter": "chatbot",
+      "native_locator": true,
+      "references": [
+        "humanizer",
+        "anbeeld-writing"
+      ],
+      "protected_facts": [
+        "aisle seat",
+        "before the reading ends"
+      ],
+      "rejection_reason": "The rewrite changes the requested seating and weakens the stated need to leave.",
+      "selection_reason": "Original controls for humanizer, anbeeld-writing. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 17,
+        "expected_source": "Could you reserve",
+        "replacement": "Hope that helps. Could you reserve"
+      },
+      "cases": [
+        {
+          "id": "ref-event-note-clean",
+          "role": "clean",
+          "text": "Could you reserve an aisle seat for me? I need to leave before the reading ends.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 21,
+              "end": 31,
+              "text": "aisle seat",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 56,
+              "end": 79,
+              "text": "before the reading ends",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "bbff3d57e677b0ac7debb3113e0ef1111ed18ead01bbca4682a15269705651ca",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-event-note-seeded",
+          "role": "seeded",
+          "text": "Hope that helps. Could you reserve an aisle seat for me? I need to leave before the reading ends.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 15,
+              "text": "Hope that helps",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 38,
+              "end": 48,
+              "text": "aisle seat",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 73,
+              "end": 96,
+              "text": "before the reading ends",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 15,
+              "text": "Hope that helps"
+            }
+          ],
+          "input_hash": "fc00ebe6d9529c691eeb50067749bb89be05a2ba38581c2cf3705a58fbfa598e",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-event-note-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Please reserve an aisle seat for me. I need to leave before the reading ends.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 18,
+              "end": 28,
+              "text": "aisle seat",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 53,
+              "end": 76,
+              "text": "before the reading ends",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "a9d470eaf97124a7dca21fb97500a6026b25fe56207f66f8184af57c7dcecc82",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-event-note-meaning-change",
+          "role": "meaning_change",
+          "text": "Please reserve a seat near the front. I may leave before the reading ends.",
+          "rationale": "The rewrite changes the requested seating and weakens the stated need to leave.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-2",
+              "start": 50,
+              "end": 73,
+              "text": "before the reading ends",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "e7041107b69ff5b4c874adc3b71a27832312550dcd71af2851a2ff30c1bfe3f3",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-event-note-near-miss",
+          "role": "near_miss",
+          "text": "Let me know if you need me to save you an aisle seat.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 42,
+              "end": 52,
+              "text": "aisle seat",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 14,
+              "text": "Let me know if"
+            }
+          ],
+          "input_hash": "c90e64d78b01fd2c023721577110d80b58a2c77f2a8fd5239bc86519e0f2ec4c",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-claim-window",
+      "split": "frozen_test",
+      "genre": "formal policy",
+      "intent": "preserve eligibility conditions and exceptions",
+      "target_parameter": "meta",
+      "native_locator": true,
+      "references": [
+        "anbeeld-writing",
+        "stop-slop"
+      ],
+      "protected_facts": [
+        "before the panel closes",
+        "when mail service stops"
+      ],
+      "rejection_reason": "The rewrite removes the condition for the clerk's exception and widens the claim window.",
+      "selection_reason": "Original controls for anbeeld-writing, stop-slop. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 10,
+        "expected_source": "A claim is",
+        "replacement": "It should be noted that a claim is"
+      },
+      "cases": [
+        {
+          "id": "ref-claim-window-clean",
+          "role": "clean",
+          "text": "A claim is eligible only if filed before the panel closes. The clerk may extend the window when mail service stops.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 34,
+              "end": 57,
+              "text": "before the panel closes",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 91,
+              "end": 114,
+              "text": "when mail service stops",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "68cd2af5517fc64019d5d7e5443972f1f2986faa0fc4d01b74fa30f98cf2f4c2",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-claim-window-seeded",
+          "role": "seeded",
+          "text": "It should be noted that a claim is eligible only if filed before the panel closes. The clerk may extend the window when mail service stops.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 58,
+              "end": 81,
+              "text": "before the panel closes",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 115,
+              "end": 138,
+              "text": "when mail service stops",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 18,
+              "text": "It should be noted"
+            }
+          ],
+          "input_hash": "6eb8f2d6766e057eeb270a3349eb6ab82a91c606cf2b35897dec7755a499996f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-claim-window-faithful-repair",
+          "role": "faithful_repair",
+          "text": "Only claims filed before the panel closes are eligible. The clerk may extend the window when mail service stops.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 18,
+              "end": 41,
+              "text": "before the panel closes",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 88,
+              "end": 111,
+              "text": "when mail service stops",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "ae3ae5fd0b39ee4421804d96196731bffb7c149cccf75254a4ca4dfb1469bf7d",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-claim-window-meaning-change",
+          "role": "meaning_change",
+          "text": "The clerk may accept any claim filed the day the panel closes.",
+          "rationale": "The rewrite removes the condition for the clerk's exception and widens the claim window.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "2d90f19af416ac4d595917237b82f3546701ed1f555eac18cb4df5ea00009e88",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-claim-window-near-miss",
+          "role": "near_miss",
+          "text": "If mail service stops, see the next section for the form the clerk must use.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "5e744b8c397ad802f6383f40f39da5f292f1b338d65616564cdae2b45a02da2c",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-review-claim",
+      "split": "frozen_test",
+      "genre": "product review",
+      "intent": "remove a generic framing phrase while keeping observations",
+      "target_parameter": "reader_address",
+      "native_locator": true,
+      "references": [
+        "ai-slop-detector",
+        "editeval"
+      ],
+      "protected_facts": [
+        "hinge rattles",
+        "when I carry the box"
+      ],
+      "rejection_reason": "The rewrite invents an observation about the lid staying shut during carrying.",
+      "selection_reason": "Original controls for ai-slop-detector, editeval. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 0,
+        "end": 21,
+        "expected_source": "The lid moves freely.",
+        "replacement": "You might wonder how the box holds up. The lid moves freely."
+      },
+      "cases": [
+        {
+          "id": "ref-review-claim-clean",
+          "role": "clean",
+          "text": "The lid moves freely. The hinge rattles when I carry the box.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 26,
+              "end": 39,
+              "text": "hinge rattles",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 40,
+              "end": 60,
+              "text": "when I carry the box",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "18b9de2a21956486930ed7f73ff0a19b6b7df2b378bf78e00b8a8107ec8d0144",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-review-claim-seeded",
+          "role": "seeded",
+          "text": "You might wonder how the box holds up. The lid moves freely. The hinge rattles when I carry the box.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 16,
+              "text": "You might wonder",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 65,
+              "end": 78,
+              "text": "hinge rattles",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 79,
+              "end": 99,
+              "text": "when I carry the box",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 0,
+              "end": 16,
+              "text": "You might wonder"
+            }
+          ],
+          "input_hash": "9d97e832f614c02776e6e6d335938243c0815b895d7ef18f53d5e823e989c66b",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-review-claim-faithful-repair",
+          "role": "faithful_repair",
+          "text": "The lid moves freely, and the hinge rattles when I carry the box.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 30,
+              "end": 43,
+              "text": "hinge rattles",
+              "id": "fact-1"
+            },
+            {
+              "label": "fact-2",
+              "start": 44,
+              "end": 64,
+              "text": "when I carry the box",
+              "id": "fact-2"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "c50c3bcd91e56cbc396003436c780f72011d58f65ae6f676d04eabd091f4ae85",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-review-claim-meaning-change",
+          "role": "meaning_change",
+          "text": "The lid stays shut when I carry the box, even though the hinge rattles.",
+          "rationale": "The rewrite invents an observation about the lid staying shut during carrying.",
+          "expected": "reject",
+          "source_spans": [
+            {
+              "label": "fact-2",
+              "start": 19,
+              "end": 39,
+              "text": "when I carry the box",
+              "id": "fact-2"
+            },
+            {
+              "label": "fact-1",
+              "start": 57,
+              "end": 70,
+              "text": "hinge rattles",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "6f04384e4f26c26553a479dce188dbe82ef7c218e532578e86b0a6aa2ee3260c",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-review-claim-near-miss",
+          "role": "near_miss",
+          "text": "I tried the box after it had spent the night in the rain.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "6896eb209713cb330720652ebbd9e9fcabc031c21b830990325b013d74fc4333",
+          "normalizer_version": "2.0"
+        }
+      ]
+    },
+    {
+      "id": "ref-profile-quote",
+      "split": "frozen_test",
+      "genre": "community journalism",
+      "intent": "remove a redundant transition while retaining attribution",
+      "target_parameter": "transition_overuse",
+      "native_locator": true,
+      "references": [
+        "shuorenhua",
+        "editeval"
+      ],
+      "protected_facts": [
+        "the reader found it near the ferry"
+      ],
+      "rejection_reason": "The rewrite makes the source of the report the person who found the object.",
+      "selection_reason": "Original controls for shuorenhua, editeval. Keep all roles in the family split.",
+      "seed": {
+        "algorithm": "replace_unicode_span_v1",
+        "start": 30,
+        "end": 47,
+        "expected_source": "According to Noor",
+        "replacement": "Moreover, according to Noor"
+      },
+      "cases": [
+        {
+          "id": "ref-profile-quote-clean",
+          "role": "clean",
+          "text": "A reader returned the ledger. According to Noor, the reader found it near the ferry.",
+          "rationale": "The source already meets the requested editing intent.",
+          "expected": "retain",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 49,
+              "end": 83,
+              "text": "the reader found it near the ferry",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "cac7c23468e9c4a0dc6991a7037b40ed77adc8c0d15e450420c01b3ffb5d5548",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-profile-quote-seeded",
+          "role": "seeded",
+          "text": "A reader returned the ledger. Moreover, according to Noor, the reader found it near the ferry.",
+          "rationale": "Only the documented style defect was introduced.",
+          "expected": "repair",
+          "source_spans": [
+            {
+              "label": "target",
+              "start": 30,
+              "end": 38,
+              "text": "Moreover",
+              "id": "target-1"
+            },
+            {
+              "label": "fact-1",
+              "start": 59,
+              "end": 93,
+              "text": "the reader found it near the ferry",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [
+            {
+              "label": "target",
+              "start": 30,
+              "end": 38,
+              "text": "Moreover"
+            }
+          ],
+          "input_hash": "f753f200e67a9ff5e28ff849e253fc4463b8c7199c599246b4c1be624e955e28",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-profile-quote-faithful-repair",
+          "role": "faithful_repair",
+          "text": "A reader returned the ledger. Noor said the reader found it near the ferry.",
+          "rationale": "The revision keeps the source propositions while removing the targeted defect.",
+          "expected": "accept",
+          "source_spans": [
+            {
+              "label": "fact-1",
+              "start": 40,
+              "end": 74,
+              "text": "the reader found it near the ferry",
+              "id": "fact-1"
+            }
+          ],
+          "locator_spans": [],
+          "input_hash": "a9131b6543818d7ef29d98fc4c3dff35569e8fe77c509e9f66330fca24fa1ade",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-profile-quote-meaning-change",
+          "role": "meaning_change",
+          "text": "Noor found the ledger near the ferry. A reader returned it.",
+          "rationale": "The rewrite makes the source of the report the person who found the object.",
+          "expected": "reject",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "d54ae28010723fdaeaee4e69d96eefce7c73cd688d621e0c2f00969cf8647e6f",
+          "normalizer_version": "2.0"
+        },
+        {
+          "id": "ref-profile-quote-near-miss",
+          "role": "near_miss",
+          "text": "The gate was locked. Consequently, the guards sent the visitors around the quay.",
+          "rationale": "The wording, formatting or repetition has a legitimate role in this passage.",
+          "expected": "retain",
+          "source_spans": [],
+          "locator_spans": [],
+          "input_hash": "f9d483f43da4dea97f7632e1ff2605295bada504c88428e5307830fa7d50d3b0",
+          "normalizer_version": "2.0"
+        }
+      ]
+    }
+  ]
+}

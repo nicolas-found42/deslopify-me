@@ -277,6 +277,7 @@ impl<A: EngineApi> Context<'_, A> {
             || (cfg!(feature = "parity-fixtures") && origin == crate::providers::FIXTURE_JEV_ORIGIN)
         {
             self.state.lock().evaluation_metadata["native_final_score_receipt"] = json!({
+                "payload_version": crate::payload::NATIVE_PAYLOAD_VERSION,
                 "evidence_origin": origin,
                 "source_hash": text_hash(self.original),
                 "candidate_hash": candidate_hash,

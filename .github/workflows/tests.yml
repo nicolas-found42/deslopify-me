@@ -16,6 +16,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --all-features
+      - name: Exercise the offline reference-study tools
+        run: |
+          cargo test --locked --example reference_locator_score
+          cargo build --locked --features parity-fixtures --example reference_study_editor
+          REFERENCE_STUDY_ADAPTER="$PWD/target/debug/examples/reference_study_editor" python3 -m unittest discover -s scripts -p 'test_reference_study*.py'
       - name: Install and exercise all six commands outside the checkout
         run: |
           cargo install --locked --path . --root "$RUNNER_TEMP/deslop-install"

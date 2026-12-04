@@ -122,6 +122,12 @@ pub fn verify_native_cli_receipts(root: &Path) {
     rejects(&multi, Path::new("evaluation.json"), |eval| {
         eval["metadata"]["native_final_score_receipt"]["candidate_hash"] = json!("0".repeat(64));
     });
+    rejects(&multi, Path::new("evaluation.json"), |eval| {
+        eval["metadata"]["scoring_context"]["semantic_audit_version"] = json!("unknown");
+    });
+    rejects(&multi, Path::new("evaluation.json"), |eval| {
+        eval["metadata"]["native_final_score_receipt"]["payload_version"] = json!(99);
+    });
     rejects(&multi, Path::new("history.json"), |history| {
         history["units"][0]["scores"]["voice"] = json!(0.031);
     });
@@ -140,5 +146,8 @@ pub fn verify_native_cli_receipts(root: &Path) {
         .expect("fresh style request");
     rejects(&multi, &request, |packet| {
         packet["state"]["text"] = json!("Unrelated candidate prose.");
+    });
+    rejects(&multi, &request, |packet| {
+        packet["payload_version"] = json!(99);
     });
 }

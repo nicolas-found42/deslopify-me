@@ -157,6 +157,19 @@ impl EngineApi for LiveEngineApi {
             .map_err(provider_error)
     }
 
+    async fn audit_with_allow(
+        &self,
+        original: &str,
+        rewrite: &str,
+        scope: &str,
+        allow: &[String],
+    ) -> Result<(Audit, f64), EngineError> {
+        self.scorer
+            .audit_with_allow(original, rewrite, scope, allow)
+            .await
+            .map_err(provider_error)
+    }
+
     async fn rewrite(
         &self,
         model: &str,

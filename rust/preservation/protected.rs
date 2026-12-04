@@ -4,10 +4,11 @@ use super::{
     IndexedText, Span, compile, is_blank, is_line_break, is_space, kind_of, lines, matches, trim,
 };
 use fancy_regex::Regex;
-use focaccia::CaseFold;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, MetadataBlockKind, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
-use std::{collections::HashMap, sync::LazyLock};
+use std::sync::LazyLock;
+
+mod legacy;
 
 patterns! {
     FENCE_OPEN = r"^ {0,3}(`{3,}|~{3,})([^\n]*)";
@@ -17,11 +18,11 @@ patterns! {
     TABLE_DELIMITER = r"\A {0,3}\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\z";
     QUOTE_MARKER = r"^ {0,3}>";
     EXPLICIT_BLOCK = r"^ {0,3}(?:#{1,6}\s|[-*+]\s|`{3,}|~{3,})";
-    LINK_DEFINITION = r"(?m)^ {0,3}\[([^\]\n]+)\]:[^\n]+(?:\n[ \t]+[^\n]+)*";
-    LINK_REFERENCE = r"!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?";
     PIPE_TABLE = r"(?m)^[ \t]*\|[^\n]*\|[ \t]*$";
+    FRONTMATTER_KEY = r"^[A-Za-z_][A-Za-z0-9_.-]*:[ \t]|^[A-Za-z_][A-Za-z0-9_.-]*:$";
+    HTML_PROTECTED = r#"(?is)<!--.*?-->|<(/?)(code|pre)(?=[\s/>])(?:[^>'"]|"[^"]*"|'[^']*')*>"#;
+    REDACTION = r"\[(?:REDACTED|NAME WITHHELD)\]";
     FOOTNOTE = r"(?m)^ {0,3}\[\^[^\]\n]+\]:[^\n]*(?:\n(?:[ \t]{4}|\t)[^\n]*)*";
-    INLINE_LINK = r"!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)";
     URL = r"https?://[^\s)>\]]+|www\.[^\s)>\]]+|[\w.+-]+@[\w-]+\.[\w.-]+";
     QUOTE = r#"“[^”]*”|(?<!\w)‘[^’\n]+’(?!\w)|"[^"\n]+"|(?<!\w)\x27[^\x27\n]+\x27(?!\w)"#;
     NUMERIC_CITATION = r"\[(?:\d+(?:\s*[-–,;]\s*\d+)*|\^[^\]\n]+)\]";
@@ -47,42 +48,6 @@ static AUTHOR_CITATION: LazyLock<Regex> = LazyLock::new(|| {
 
 fn covered(start: usize, end: usize, spans: &[Span<'_>]) -> bool {
     spans.iter().any(|s| start < s.end && s.start < end)
-}
-
-fn code_blocks(text: &str) -> Vec<Span<'_>> {
-    let mut result = Vec::new();
-    let mut opening = None;
-    for (offset, line) in lines(text) {
-        if let Some((start, character, length)) = opening {
-            let closer = line
-                .strip_suffix("\r\n")
-                .or_else(|| line.strip_suffix('\n'))
-                .unwrap_or(line);
-            let indent = closer.bytes().take_while(|&c| c == b' ').count();
-            let run = closer[indent..]
-                .bytes()
-                .take_while(|&c| c == character)
-                .count();
-            if indent <= 3
-                && run >= length
-                && closer[indent + run..]
-                    .bytes()
-                    .all(|c| matches!(c, b' ' | b'\t'))
-            {
-                result.push(Span::new(text, "code", start, offset + line.len()));
-                opening = None;
-            }
-        } else if let Some(markers) = FENCE_OPEN.captures(line).expect("valid fence regex") {
-            let run = markers[1].as_bytes();
-            if run[0] != b'`' || !markers[2].contains('`') {
-                opening = Some((offset, run[0], run.len()));
-            }
-        }
-    }
-    if let Some((start, _, _)) = opening {
-        result.push(Span::new(text, "code", start, text.len()));
-    }
-    result
 }
 
 fn add_table_and_quote_blocks<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
@@ -130,53 +95,147 @@ fn add_table_and_quote_blocks<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>)
     }
 }
 
-fn add_headings_and_indented_code<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let mut headings: Vec<_> = HEADING
-        .captures_iter(text)
-        .map(|capture| capture.expect("heading regex match"))
-        .map(|captures| {
-            let heading = captures.get(0).expect("whole heading");
-            let title = captures.get(2).expect("heading title");
-            (heading.range(), captures[1].len(), title.as_str())
-        })
-        .collect();
-    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
-        if !matches!(
-            event,
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented) | Tag::Heading { .. })
-        ) || covered(range.start, range.end, candidates)
-        {
-            continue;
-        }
-        match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
-                let prefix = &text[..range.start];
-                let indent = prefix
-                    .rsplit_once(is_line_break)
-                    .map_or(prefix, |(_, line)| line);
-                let start = if indent.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
-                    range.start - indent.len()
-                } else {
-                    range.start
-                };
-                candidates.push(Span::new(text, "code", start, range.end));
-            }
-            Event::Start(Tag::Heading { level, .. }) => {
-                let source = text[range.clone()].trim_end_matches(is_line_break);
-                if let Some((title, underline)) = source.rsplit_once(is_line_break)
-                    && matches(&SETEXT_UNDERLINE, underline)
+fn line_indent_start(text: &str, start: usize) -> usize {
+    let prefix = &text[..start];
+    let indent = prefix
+        .rsplit_once(is_line_break)
+        .map_or(prefix, |(_, line)| line);
+    if indent.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
+        start - indent.len()
+    } else {
+        start
+    }
+}
+
+fn markdown_options(text: &str) -> Options {
+    let mut options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
+    let mut lines = text.lines();
+    if lines.next() == Some("---")
+        && lines
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .is_some_and(|line| matches(&FRONTMATTER_KEY, line))
+    {
+        options |= Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
+    }
+    options
+}
+
+fn add_html<'a>(
+    text: &'a str,
+    range: std::ops::Range<usize>,
+    open: &mut Vec<(&'a str, usize)>,
+    candidates: &mut Vec<Span<'a>>,
+) {
+    for captures in HTML_PROTECTED.captures_iter(&text[range.clone()]) {
+        let captures = captures.expect("HTML token regex");
+        let token = captures.get(0).unwrap();
+        let start = range.start + token.start();
+        let end = range.start + token.end();
+        if let Some(tag) = captures.get(2) {
+            if captures.get(1).unwrap().as_str() == "/" {
+                if text[range.start + tag.end()..end - 1].trim().is_empty()
+                    && open
+                        .last()
+                        .is_some_and(|(name, _)| name.eq_ignore_ascii_case(tag.as_str()))
                 {
-                    headings.push((
-                        range.start..range.start + source.len(),
-                        level as usize,
-                        title,
-                    ));
+                    let (_, start) = open.pop().unwrap();
+                    candidates.push(Span::new(text, "code", start, end));
                 }
+            } else if !token.as_str().ends_with("/>") {
+                open.push((tag.as_str(), start));
             }
-            _ => {}
+        } else {
+            candidates.push(Span::new(text, "html_comment", start, end));
         }
     }
-    headings.retain(|(range, _, _)| !covered(range.start, range.end, candidates));
+}
+
+fn is_escaped(text: &str, start: usize) -> bool {
+    text.as_bytes()[..start]
+        .iter()
+        .rev()
+        .take_while(|&&byte| byte == b'\\')
+        .count()
+        % 2
+        != 0
+}
+
+fn redaction_spans(text: &str) -> impl Iterator<Item = Span<'_>> {
+    REDACTION
+        .find_iter(text)
+        .map(Result::unwrap)
+        .filter(|marker| !is_escaped(text, marker.start()))
+        .map(|marker| Span::new(text, "redaction", marker.start(), marker.end()))
+}
+
+fn markdown_spans(text: &str) -> Vec<Span<'_>> {
+    let parser = Parser::new_ext(text, markdown_options(text));
+    let mut candidates: Vec<_> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| Span::new(text, "link", definition.span.start, definition.span.end))
+        .collect();
+    let mut headings = Vec::new();
+    let mut html_open = Vec::new();
+    for (event, range) in parser.into_offset_iter() {
+        let kind = match event {
+            Event::Start(Tag::CodeBlock(_)) => {
+                candidates.push(Span::new(
+                    text,
+                    "code",
+                    line_indent_start(text, range.start),
+                    range.end,
+                ));
+                continue;
+            }
+            Event::Code(_) => "code",
+            Event::InlineMath(_) | Event::DisplayMath(_) => "math",
+            Event::Start(Tag::MetadataBlock(MetadataBlockKind::YamlStyle)) => "frontmatter",
+            Event::Start(Tag::HtmlBlock) => {
+                add_html(text, range, &mut Vec::new(), &mut candidates);
+                continue;
+            }
+            Event::InlineHtml(_) => {
+                add_html(text, range, &mut html_open, &mut candidates);
+                continue;
+            }
+            Event::End(
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell,
+            ) => {
+                html_open.clear();
+                continue;
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => "link",
+            Event::Start(Tag::Table(_)) => "table",
+            Event::Start(Tag::BlockQuote(_)) => "quotation",
+            Event::Start(Tag::Heading { level, .. }) => {
+                let start = line_indent_start(text, range.start);
+                let source = text[start..range.end].trim_end_matches(is_line_break);
+                let title = if let Some(captures) = HEADING.captures(source).expect("heading regex")
+                {
+                    captures.get(2).unwrap().as_str()
+                } else if let Some((title, underline)) = source.rsplit_once(is_line_break)
+                    && matches(&SETEXT_UNDERLINE, underline)
+                {
+                    title
+                } else {
+                    continue;
+                };
+                headings.push((start..start + source.len(), level as usize, title));
+                continue;
+            }
+            _ => continue,
+        };
+        candidates.push(Span::new(text, kind, range.start, range.end));
+    }
+    // Preserve the existing loose pipe-table and block-quote conventions.
+    add_table_and_quote_blocks(text, &mut candidates);
+    headings.retain(|(range, _, _)| {
+        !candidates
+            .iter()
+            .any(|span| span.start <= range.start && range.end <= span.end)
+    });
     headings.sort_unstable_by_key(|(range, _, _)| range.start);
     for (index, (heading, level, title)) in headings.iter().enumerate() {
         if matches(&REFERENCES, trim(title).trim_matches(['*', '_'])) {
@@ -189,71 +248,7 @@ fn add_headings_and_indented_code<'a>(text: &'a str, candidates: &mut Vec<Span<'
             candidates.push(Span::new(text, "heading", heading.start, heading.end));
         }
     }
-}
-
-fn add_inline_code<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let mut runs = Vec::new();
-    let mut ends_by_length = HashMap::<usize, Vec<usize>>::new();
-    let bytes = text.as_bytes();
-    let mut end = 0;
-    while let Some(offset) = bytes[end..].iter().position(|&byte| byte == b'`') {
-        let start = end + offset;
-        let length = bytes[start..]
-            .iter()
-            .take_while(|&&byte| byte == b'`')
-            .count();
-        end = start + length;
-        runs.push(start..end);
-        ends_by_length.entry(length).or_default().push(end);
-    }
-    for opening in runs {
-        if opening.start > 0 && bytes[opening.start - 1] == b'\\'
-            || covered(opening.start, opening.end, candidates)
-        {
-            continue;
-        }
-        let ends = &ends_by_length[&opening.len()];
-        if let Some(&end) = ends.get(ends.partition_point(|&end| end <= opening.end)) {
-            if !covered(opening.start, end, candidates) {
-                candidates.push(Span::new(text, "code", opening.start, end));
-            }
-        }
-    }
-}
-
-fn add_reference_links<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let mut definitions = Vec::new();
-    for captures in LINK_DEFINITION.captures_iter(text) {
-        let captures = captures.expect("link definition regex match");
-        let definition = captures.get(0).unwrap();
-        let key = captures.get(1).unwrap().as_str();
-        if !key.starts_with('^') && !covered(definition.start(), definition.end(), candidates) {
-            definitions.push(key);
-            candidates.push(Span::new(
-                text,
-                "link",
-                definition.start(),
-                definition.end(),
-            ));
-        }
-    }
-    let fold = CaseFold::Full;
-    definitions.sort_unstable_by(|a, b| fold.casecmp(a, b));
-    for captures in LINK_REFERENCE.captures_iter(text) {
-        let captures = captures.expect("link reference regex match");
-        let reference = captures.get(0).unwrap();
-        let label = captures
-            .get(2)
-            .filter(|label| !label.as_str().is_empty())
-            .unwrap_or_else(|| captures.get(1).unwrap());
-        if definitions
-            .binary_search_by(|key| fold.casecmp(key, label.as_str()))
-            .is_ok()
-            && !covered(reference.start(), reference.end(), candidates)
-        {
-            candidates.push(Span::new(text, "link", reference.start(), reference.end()));
-        }
-    }
+    candidates
 }
 
 fn priority(kind: &str) -> u8 {
@@ -273,15 +268,10 @@ fn priority(kind: &str) -> u8 {
 
 fn detect<'a>(indexed: &IndexedText<'a>) -> Vec<Span<'a>> {
     let text = indexed.text;
-    let mut candidates = code_blocks(text);
-    add_table_and_quote_blocks(text, &mut candidates);
-    add_headings_and_indented_code(text, &mut candidates);
-    add_inline_code(text, &mut candidates);
-    add_reference_links(text, &mut candidates);
+    let mut candidates = markdown_spans(text);
     for (kind, pattern) in [
         ("table", &*PIPE_TABLE),
         ("footnote", &*FOOTNOTE),
-        ("link", &*INLINE_LINK),
         ("url", &*URL),
         ("quotation", &*QUOTE),
         ("citation", &*AUTHOR_CITATION),
@@ -293,6 +283,20 @@ fn detect<'a>(indexed: &IndexedText<'a>) -> Vec<Span<'a>> {
             Span::new(text, kind, found.start(), found.end())
         }));
     }
+    candidates.extend(redaction_spans(text));
+    // Discard nested ranges before resolving partial overlaps. At equal bounds
+    // the existing kind precedence still decides which diagnostic to report.
+    candidates.sort_unstable_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+    let mut outer = None;
+    candidates.retain(|span| {
+        if outer
+            .is_some_and(|(start, end)| span.end <= end && (start, end) != (span.start, span.end))
+        {
+            return false;
+        }
+        outer = Some((span.start, span.end));
+        true
+    });
     candidates.sort_by_cached_key(|span| {
         let characters = indexed.offset(span.end) - indexed.offset(span.start);
         (
@@ -319,8 +323,15 @@ pub(crate) struct ProtectedText<'a> {
 
 impl<'a> ProtectedText<'a> {
     pub(crate) fn new(text: &'a str) -> Self {
+        Self::for_payload(text, crate::payload::Version::Current)
+    }
+
+    pub(crate) fn for_payload(text: &'a str, version: crate::payload::Version) -> Self {
         let source = IndexedText::new(text);
-        let spans = detect(&source);
+        let spans = match version {
+            crate::payload::Version::Legacy => legacy::detect(&source),
+            crate::payload::Version::Current => detect(&source),
+        };
         Self { source, spans }
     }
 
@@ -330,6 +341,20 @@ impl<'a> ProtectedText<'a> {
 
     pub(crate) fn spans(&self) -> &[Span<'a>] {
         &self.spans
+    }
+
+    pub(crate) fn redactions(&self) -> impl Iterator<Item = Span<'a>> + '_ {
+        // Quoted or linked markers retain their referent even when the outer
+        // construct supplies the exact-preservation range.
+        redaction_spans(self.source.text).filter(|marker| {
+            !self.spans.iter().any(|span| {
+                matches!(
+                    span.kind,
+                    "code" | "math" | "frontmatter" | "html_comment" | "url"
+                ) && span.start <= marker.start
+                    && marker.end <= span.end
+            })
+        })
     }
 
     pub(crate) fn masked<F>(&self, retain_cr: bool, mask: F) -> Vec<char>
@@ -351,7 +376,15 @@ impl<'a> ProtectedText<'a> {
     pub(crate) fn analysis_view(&self, semantic: bool) -> String {
         let mut chars = self.masked(true, |span| {
             !semantic
-                || matches!(span.kind, "references" | "heading" | "table" | "footnote")
+                || matches!(
+                    span.kind,
+                    "references"
+                        | "heading"
+                        | "table"
+                        | "footnote"
+                        | "frontmatter"
+                        | "html_comment"
+                )
                 || (span.kind == "code" && span.text.contains('\n'))
                 || (span.kind == "quotation"
                     && span.text.trim_start_matches(is_space).starts_with('>'))
@@ -388,7 +421,16 @@ impl<'a> ProtectedText<'a> {
         let text = self.source.text;
         let masked: String = self
             .masked(false, |span| {
-                matches!(span.kind, "code" | "table" | "quotation" | "footnote")
+                matches!(
+                    span.kind,
+                    "code"
+                        | "table"
+                        | "quotation"
+                        | "footnote"
+                        | "frontmatter"
+                        | "html_comment"
+                        | "math"
+                )
             })
             .into_iter()
             .collect();

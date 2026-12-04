@@ -13,6 +13,7 @@ use crate::{
         evaluation::{Evaluate, SCHEMA_VERSION, evaluate},
     },
     engine::{AuditRechecks, LOW_CONFIDENCE, Rechecks, Scores, StyleScore, StyleStage},
+    payload::Version,
     preservation,
     providers::{
         ScoreRequest, StyleAnswers, StyleQuestions, TypedAudit, production_answer_options,
@@ -68,7 +69,7 @@ fn request_files(dir: &Path, suffix: &str) -> Result<BTreeMap<usize, std::path::
     Ok(files)
 }
 
-fn load_pairs(root: &Path, metadata: &Value) -> Result<Vec<Pair>> {
+fn load_pairs(root: &Path, metadata: &Value, version: Version) -> Result<Vec<Pair>> {
     let dir = root.join("requests");
     let requests = request_files(&dir, "-request.json")?;
     let responses = request_files(&dir, "-response.json")?;
@@ -89,6 +90,7 @@ fn load_pairs(root: &Path, metadata: &Value) -> Result<Vec<Pair>> {
             let response = read_receipt(&responses[&ordinal])?;
             if request["model"] != metadata["requested_model"]
                 || request["schema_version"] != SCHEMA_VERSION
+                || !version.matches_receipt(&request)
                 || request["evaluator_endpoint"] != metadata["evaluator_endpoint"]
                 || ["evidence_origin", "evaluator_adapter", "sdk_version"]
                     .into_iter()
@@ -229,14 +231,15 @@ fn style_scores(
     candidate: &str,
     profile: &str,
     declared_allow: &[String],
+    version: Version,
 ) -> Result<StyleRound> {
     if set.source_hash != text_hash(source) || set.candidate_hash != text_hash(candidate) {
         return Err("saved style request does not match source and candidate".into());
     }
-    let mut allowed = preservation::Source::of(source, profile).allow();
+    let mut allowed = preservation::Source::for_payload(source, profile, version).allow();
     allowed.extend(declared_allow.iter().cloned());
     let allowed: Vec<_> = allowed.into_iter().collect();
-    let plan = StyleQuestions::production(
+    let plan = StyleQuestions::production_for_payload(
         params,
         ScoreRequest {
             text: candidate,
@@ -246,10 +249,11 @@ fn style_scores(
             stage: set.stage,
             ..Default::default()
         },
+        version,
     );
     let allowed = json!(allowed);
     let findings = json!(plan.findings);
-    let source_views = crate::spec::ScoringViews::new(source);
+    let source_views = crate::spec::ScoringViews::for_payload(source, version);
     let mut answers = StyleAnswers::default();
     let mut seen = HashSet::new();
     for pair in &set.pairs {
@@ -313,7 +317,7 @@ fn style_scores(
         return Err("saved style score set omitted mandatory occurrence answers".into());
     }
     if params.iter().any(|p| p.id == "heading_style")
-        && preservation::headings_unchanged(source, candidate)
+        && preservation::headings_unchanged_for_payload(source, candidate, version)
     {
         if answers
             .records
@@ -350,9 +354,11 @@ fn semantic_values(
     source: &str,
     candidate: &str,
     scope: &str,
+    allow: &[String],
+    version: Version,
 ) -> Result<BTreeMap<String, Vec<f64>>> {
     let mut values = BTreeMap::<String, Vec<f64>>::new();
-    let plan = TypedAudit::prepare(source, candidate, scope)?;
+    let plan = TypedAudit::for_payload(source, candidate, scope, allow, version)?;
     for (state, questions) in plan.requests {
         for (id, expected_question) in questions {
             for pair in pairs {
@@ -419,21 +425,7 @@ fn minimum_preservation(audit: &preservation::Audit) -> Result<f64> {
         .ok_or_else(|| "saved native run lacks mandatory semantic checks".into())
 }
 
-fn final_audit(
-    pairs: &[Pair],
-    source: &str,
-    candidate: &str,
-    scope: &str,
-    probabilities: &Value,
-) -> Result<f64> {
-    let audit = replay_audit(semantic_values(pairs, source, candidate, scope)?)?;
-    if probabilities.as_object() != Some(&audit.probabilities) {
-        return Err("saved final semantic probabilities disagree with the typed replies".into());
-    }
-    minimum_preservation(&audit)
-}
-
-fn alternatives_for(source: &str, context: &Value) -> Result<Vec<units::Unit>> {
+fn alternatives_for(source: &str, context: &Value, version: Version) -> Result<Vec<units::Unit>> {
     let words: String = context["unit_words"]
         .as_str()
         .unwrap_or_default()
@@ -444,7 +436,7 @@ fn alternatives_for(source: &str, context: &Value) -> Result<Vec<units::Unit>> {
         .as_ref()
         .and_then(crate::runner::count)
         .ok_or("native unit word count cannot be parsed")?;
-    units::split_units(source, words).map_err(str::to_owned)
+    units::split_for_payload(source, words, version).map_err(str::to_owned)
 }
 
 fn exact_scores(value: &Value, params: &[Param]) -> Result<BTreeMap<String, f64>> {
@@ -476,19 +468,36 @@ fn replay_unit_style(
     profile: &str,
     declared_allow: &[String],
     params: &[Param],
+    version: Version,
 ) -> Result<BTreeMap<String, f64>> {
     let (initial, remaining) = sets
         .split_first()
         .filter(|(initial, _)| initial.stage == "search")
         .ok_or("saved unit lacks its first typed score set")?;
-    let mut round = style_scores(initial, params, source, candidate, profile, declared_allow)?;
+    let mut round = style_scores(
+        initial,
+        params,
+        source,
+        candidate,
+        profile,
+        declared_allow,
+        version,
+    )?;
     let repeat =
         |sets: &[&ScoreSet<'_>], mut rechecks: Rechecks, round: &mut StyleRound| -> Result<()> {
             for set in sets {
                 if !rechecks.needs_reply() {
                     return Err("saved unit has unexpected repeatability scoring requests".into());
                 }
-                let typed = style_scores(set, params, source, candidate, profile, declared_allow)?;
+                let typed = style_scores(
+                    set,
+                    params,
+                    source,
+                    candidate,
+                    profile,
+                    declared_allow,
+                    version,
+                )?;
                 rechecks.record(|id| typed.scores[id]);
                 round.low_confidence = typed.low_confidence;
             }
@@ -527,9 +536,31 @@ struct ScoreReplay<'a> {
     declared_allow: &'a [String],
     pairs: &'a [Pair],
     sets: BTreeMap<usize, ScoreSet<'a>>,
+    version: Version,
 }
 
 impl ScoreReplay<'_> {
+    fn audit(
+        &self,
+        pairs: &[Pair],
+        source: &str,
+        candidate: &str,
+        scope: &str,
+    ) -> Result<preservation::Audit> {
+        let mut allowed =
+            preservation::Source::for_payload(source, self.profile, self.version).allow();
+        allowed.extend(self.declared_allow.iter().cloned());
+        let allow: Vec<_> = allowed.into_iter().collect();
+        replay_audit(semantic_values(
+            pairs,
+            source,
+            candidate,
+            scope,
+            &allow,
+            self.version,
+        )?)
+    }
+
     fn local_scores(&self, candidate: &str, history: &Value) -> Result<BTreeMap<String, f64>> {
         let units = &self.units;
         let rows = history["units"]
@@ -573,6 +604,7 @@ impl ScoreReplay<'_> {
                 self.profile,
                 self.declared_allow,
                 self.params,
+                self.version,
             )?;
             for (id, score) in &scores {
                 let evidence = if id == "faithful" {
@@ -581,12 +613,7 @@ impl ScoreReplay<'_> {
                     } else {
                         let first_style_request = unit_sets[0].pairs[0].ordinal;
                         let before_scoring = &self.pairs[..first_style_request - 1];
-                        let audit = replay_audit(semantic_values(
-                            before_scoring,
-                            &unit.text,
-                            text,
-                            "full",
-                        )?)?;
+                        let audit = self.audit(before_scoring, &unit.text, text, "full")?;
                         minimum_preservation(&audit)? == *score
                     }
                 } else {
@@ -642,6 +669,7 @@ impl ScoreReplay<'_> {
                 candidate,
                 self.profile,
                 self.declared_allow,
+                self.version,
             )
         };
         let round = read_scores(first)?;
@@ -719,13 +747,18 @@ impl ScoreReplay<'_> {
             .iter()
             .rposition(|pair| pair.request.get("score_binding").is_some())
             .map_or(0, |index| index + 1);
-        let faithful = final_audit(
+        let audit = self.audit(
             &self.pairs[first_audit..first_score - 1],
             source,
             candidate,
             audit_scope,
-            &saved["semantic_probabilities"],
         )?;
+        if saved["semantic_probabilities"].as_object() != Some(&audit.probabilities) {
+            return Err(
+                "saved final semantic probabilities disagree with the typed replies".into(),
+            );
+        }
+        let faithful = minimum_preservation(&audit)?;
         scores.insert(
             "faithful".into(),
             if source == candidate { 1.0 } else { faithful },
@@ -759,10 +792,14 @@ fn replay_saved(
 ) -> Result<Value> {
     let metadata = &saved["metadata"];
     let context = &metadata["scoring_context"];
+    let version = Version::from_context(context)?;
     let source_hash = text_hash(source);
     let candidate_hash = text_hash(candidate);
     let receipt = &metadata["native_final_score_receipt"];
     let returned = &saved["returned_text"];
+    if !version.matches_receipt(metadata) || !version.matches_receipt(receipt) {
+        return Err("native receipt payload version disagrees with its scoring context".into());
+    }
     if metadata["source_hash"] != source_hash
         || receipt["evidence_origin"] != context["evidence_origin"]
         || receipt["source_hash"] != source_hash
@@ -806,17 +843,18 @@ fn replay_saved(
     if metadata["policy_hash"] != policy {
         return Err("native receipt does not match the saved scoring policy".into());
     }
-    let pairs = load_pairs(root, metadata)?;
+    let pairs = load_pairs(root, metadata, version)?;
     let sets = score_sets(&pairs)?;
     let history = read_receipt(&root.join("history.json"))?;
     let replay = ScoreReplay {
-        units: alternatives_for(source, context)?,
+        units: alternatives_for(source, context, version)?,
         audience: &context["audience"],
         profile,
         params: &execution_params,
         declared_allow: &declared_allow,
         pairs: &pairs,
         sets,
+        version,
     };
     let local = replay.local_scores(candidate, &history)?;
     let fresh = replay.fresh_scores(source, candidate, receipt)?;
@@ -829,8 +867,8 @@ fn replay_saved(
         .keys()
         .map(|id| (id.clone(), local[id].min(fresh[id])))
         .collect();
-    let exact =
-        preservation::check(candidate, &preservation::Source::of(source, profile)).is_empty();
+    let baseline = preservation::Source::for_payload(source, profile, version);
+    let exact = preservation::check_for_payload(candidate, &baseline, version).is_empty();
     let repeated = history["units"]
         .as_array()
         .unwrap()

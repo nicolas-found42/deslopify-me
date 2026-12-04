@@ -1,10 +1,11 @@
 //! Lossless paragraph and sentence grouping with original separators.
 
+use crate::payload::Version;
 use crate::preservation::{
-    IndexedText, ProtectedText, is_blank, is_space, lines, sentence_spans, trim, word_count,
+    IndexedText, ProtectedText, is_blank, is_space, lines, trim, word_count,
 };
 
-pub const SEGMENTER_VERSION: &str = "2.0";
+pub const SEGMENTER_VERSION: &str = "3.0";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Unit {
@@ -30,10 +31,18 @@ impl Unit {
 }
 
 pub fn split_units(text: &str, max_words: usize) -> Result<Vec<Unit>, &'static str> {
+    split_for_payload(text, max_words, Version::Current)
+}
+
+pub(crate) fn split_for_payload(
+    text: &str,
+    max_words: usize,
+    version: Version,
+) -> Result<Vec<Unit>, &'static str> {
     if max_words == 0 {
         return Err("max_words must be positive");
     }
-    let parsed = ProtectedText::new(text);
+    let parsed = ProtectedText::for_payload(text, version);
     let indexed = parsed.source();
     let protected = parsed.spans();
     let span_ranges: Vec<_> = protected
@@ -113,7 +122,9 @@ pub fn split_units(text: &str, max_words: usize) -> Result<Vec<Unit>, &'static s
             expanded.push(unit);
             continue;
         }
-        let boundaries = sentence_spans(&unit.text, true)
+        let boundaries = ProtectedText::for_payload(&unit.text, version)
+            .analyze_sentences(true)
+            .1
             .into_iter()
             .map(|sentence| sentence.end)
             .filter(|&end| {

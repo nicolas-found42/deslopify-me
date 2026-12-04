@@ -807,14 +807,7 @@ pub fn validate_scoring_context(
             "dataset scorer model or rubric differs from the pinned production contract".into(),
         );
     }
-    if context["prompt_version"] != "3.0"
-        || [
-            "normalizer_version",
-            "segmenter_version",
-            "semantic_audit_version",
-        ]
-        .iter()
-        .any(|k| context[*k] != "2.0")
+    if crate::payload::Version::from_context(context).is_err()
         || context["semantic_floor"] != SEMANTIC_FLOOR.to_string()
     {
         return Err(

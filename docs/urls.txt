@@ -118,6 +118,7 @@ guides/deslop-the-clipboard/#from-any-shell-without-the-app
 guides/run-the-benchmark/
 guides/run-the-benchmark/#run-the-held-out-texts
 guides/run-the-benchmark/#compare-a-writer-team
+guides/run-the-benchmark/#resume-a-run
 guides/run-the-benchmark/#read-the-summary
 guides/run-the-benchmark/#find-out-why-a-text-failed
 guides/calibrate-the-floors/
@@ -134,6 +135,7 @@ reference/cli/#--output
 reference/cli/#--out-dir
 reference/cli/#--copy
 reference/cli/#--check-against
+reference/cli/#--profile
 reference/cli/#the-app
 reference/cli/#--tui
 reference/cli/#--here
@@ -330,6 +332,8 @@ reference/tools/#deslop-bench---patience
 reference/tools/#deslop-bench---polish
 reference/tools/#deslop-bench---temp
 reference/tools/#deslop-bench---parallel
+reference/tools/#deslop-bench---resume
+reference/tools/#deslop-bench---alternate-style
 reference/tools/#deslop-bench---system-file
 reference/tools/#deslop-bench---tag
 reference/tools/#deslop-bench---tolerance
@@ -365,6 +369,11 @@ reference/tools/#deslop-make-battery
 reference/tools/#deslop-make-battery---calibration
 reference/tools/#deslop-make-battery---out
 reference/tools/#deslop-corpus-floors
+reference/tools/#deslop-corpus-floors-select
+reference/tools/#deslop-corpus-floors-select---out
+reference/tools/#deslop-corpus-floors-select---data
+reference/tools/#deslop-corpus-floors-select---per-domain
+reference/tools/#deslop-corpus-floors-select---previous
 reference/tools/#deslop-corpus-floors-score
 reference/tools/#deslop-corpus-floors-score---out
 reference/tools/#deslop-corpus-floors-score---per-domain

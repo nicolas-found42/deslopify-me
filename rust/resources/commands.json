@@ -7,7 +7,7 @@
       "Open the app or supply text": ["input", "tui", "no_hold", "here"],
       "Save or copy the result": ["output", "out_dir", "copy"],
       "Writer team": ["writers", "price", "escalate"],
-      "Offline checks": ["check_against"]
+      "Offline checks": ["check_against", "profile"]
     },
     "actions": [
       {
@@ -18,6 +18,11 @@
         "options": ["--check-against"],
         "type": "Path",
         "help": ["offline preservation check; prints JSON without API calls"]
+      },
+      {
+        "options": ["--profile"],
+        "choices": ["general", "academic"],
+        "help": ["editing profile (default: general); both profiles apply the same exact preservation checks"]
       },
       {
         "options": ["-o", "--output"],
@@ -110,7 +115,7 @@
   },
   "bench": {
     "prog": "deslop-bench",
-    "description": "Benchmark: run the whole deslopifier (live: Jev and the selected writers) on the corpus and report what it did.\n\nFor every text: the loop's own verdict (required parameters passing, mean, rounds, cost, time) plus checks the loop never saw, so the result is\nnot just the loop grading itself:\n  holdout_slop   mean over Jev phrasings of each parameter that the battery does NOT use, input vs output\n  holdout_faith  two fidelity phrasings the gate does not use, output against input\n  computed       deterministic candidate signals (not final quality judgments), input vs output\n  words, the share of the input's words kept in order, and whether the output is the input unchanged\n\n    deslop-bench                            # corpus pairs (sloppy side) + held-out texts\n    deslop-bench --set heldout --tag run2   # one set\n    deslop-bench --writers meta-llama/llama-3.1-8b-instruct --tag llama\n    deslop-bench --set heldout --writers ollama:gpt-oss:20b,ollama:deepseek-v4.1-flash\nResults: bench/<timestamp>-<tag>/{summary.md,results.json,<id>/report.md}. The key is OPENROUTER_API_KEY and is never printed.\n",
+    "description": "Benchmark: run the whole deslopifier (live: Jev and the selected writers) on the corpus and report what it did.\n\nFor every text: the loop's own verdict (required parameters passing, mean, rounds, cost, time) plus checks the loop never saw, so the result is\nnot just the loop grading itself:\n  holdout_slop   mean over available alternate Jev style questions, input vs output (use --alternate-style for the frozen diagnostic)\n  holdout_faith  two fidelity phrasings the gate does not use, output against input\n  computed       deterministic candidate signals (not final quality judgments), input vs output\n  words, the share of the input's words kept in order, and whether the output is the input unchanged\n\n    deslop-bench                            # corpus pairs (sloppy side) + held-out texts\n    deslop-bench --set heldout --tag run2   # one set\n    deslop-bench --writers meta-llama/llama-3.1-8b-instruct --tag llama\n    deslop-bench --set heldout --writers ollama:gpt-oss:20b,ollama:deepseek-v4.1-flash\nResume an interrupted run with deslop-bench --resume PATH. Results and manifest go in bench/<timestamp>-<tag>/. The key is OPENROUTER_API_KEY and is never printed.\n",
     "actions": [
       {
         "options": ["--set"],
@@ -119,8 +124,7 @@
       },
       {
         "options": ["--ids"],
-        "default": "",
-        "help": ["comma-", "separated text ids to run"]
+        "help": ["comma-separated case IDs in the selected set"]
       },
       {
         "options": ["--writers"],
@@ -177,6 +181,17 @@
       {
         "options": ["--tag"],
         "default": ""
+      },
+      {
+        "options": ["--resume"],
+        "type": "Path",
+        "help": ["resume a saved benchmark folder with its recorded settings"]
+      },
+      {
+        "options": ["--alternate-style"],
+        "kind": "StoreTrue",
+        "default": false,
+        "help": ["include the frozen alternate style diagnostic questions"]
       }
     ]
   },
@@ -350,7 +365,7 @@
   },
   "corpus_floors": {
     "prog": "deslop-corpus-floors",
-    "description": "Proxy floors from large external corpora: score them, then derive one floor per judged parameter.\n\n    deslop-corpus-floors score  --out data/external/scores/corpus.jsonl [--per-domain 1000]\n    deslop-corpus-floors floors --scores data/external/scores/corpus.jsonl [--out proxy_floors.json]\n\nPools (150-250 words; provenance and checksums in docs/notes/evaluation-data.md):\n  human   MAGE human passages, all splits, up to --per-domain per genre: text that should pass.\n  ai      Beemo instruction-tuned model outputs: text that usually carries AI style.\n  edited  Beemo expert edits of those outputs, paired by id and judged against the output they edit.\n\nFloor policy (half A by content hash chooses, half B reports): each parameter's floor is the 2nd percentile of its\nhuman scores on half A, kept inside [0.30, 0.70]. 0.70 is TypeSafe's documented \"no defect\" line (P(defect) <= 0.30),\nso no floor is stricter; 0.30 is its \"defect\" line, so no floor passes a defect the judge rates >= 0.70.\n\"Human\" is a strong prior, not a label: these are proxy floors. calibration_status stays \"pending\" until\nindependently human-labelled per-parameter evidence validates them (deslop-calibrate).\n",
+    "description": "Proxy floors from large external corpora: score them, then derive one floor per judged parameter.\n\n    deslop-corpus-floors select --out selection.jsonl [--previous previous.jsonl]\n    deslop-corpus-floors score  --out data/external/scores/corpus.jsonl [--per-domain 1000]\n    deslop-corpus-floors floors --scores data/external/scores/corpus.jsonl [--out proxy_floors.json]\n\nPools (150-250 words; provenance and checksums in docs/notes/evaluation-data.md):\n  human   MAGE human passages, all splits, up to --per-domain per genre: text that should pass.\n  ai      Beemo instruction-tuned model outputs: text that usually carries AI style.\n  edited  Beemo expert edits of those outputs, paired by id and judged against the output they edit.\n\nFloor policy (half A by content hash chooses, half B reports): each parameter's floor is the 2nd percentile of its\nhuman scores on half A, kept inside [0.30, 0.70]. 0.70 is TypeSafe's documented \"no defect\" line (P(defect) <= 0.30),\nso no floor is stricter; 0.30 is its \"defect\" line, so no floor passes a defect the judge rates >= 0.70.\n\"Human\" is a strong prior, not a label: these are proxy floors. calibration_status stays \"pending\" until\nindependently human-labelled per-parameter evidence validates them (deslop-calibrate).\n",
     "children": {
       "score": {
         "prog": "deslop-corpus-floors score",
@@ -369,6 +384,34 @@
             "options": ["--concurrency"],
             "type": "int",
             "default": 12
+          }
+        ]
+      },
+      "select": {
+        "prog": "deslop-corpus-floors select",
+        "description": "Record selected and excluded samples and compare with a previous selection ledger offline.",
+        "actions": [
+          {
+            "options": ["--data"],
+            "type": "Path",
+            "default": "@workspace/data/external",
+            "help": ["directory containing the MAGE and Beemo source files"]
+          },
+          {
+            "options": ["--out"],
+            "type": "Path",
+            "required": true,
+            "help": ["new JSONL selection ledger path"]
+          },
+          {
+            "options": ["--previous"],
+            "type": "Path",
+            "help": ["earlier selection ledger with the same source data"]
+          },
+          {
+            "options": ["--per-domain"],
+            "type": "int",
+            "default": 1000
           }
         ]
       },

@@ -48,6 +48,7 @@ const FOCI: [(&str, &str); 10] = [
 pub(super) const CROSS: &str = "crossover";
 pub(super) const CONTRAST: &str = "contrast";
 pub(super) const ALL_SMALL: &str = FOCI[1].1;
+const EXACT_PRESERVATION: &str = "Keep quotations, citations, tables, headings, links, reference entries, YAML frontmatter, HTML comments and code, math, and redactions exactly as supplied. Preserve every occurrence, citation-to-claim association, and redaction referent. Keep the original form of each number, including units and comparison symbols.";
 
 #[derive(Clone)]
 pub(super) struct Slot {
@@ -131,7 +132,7 @@ pub(super) fn prompt(
     if profile == "academic" {
         lines.push(preservation::ACADEMIC_INSTRUCTIONS.into());
     }
-    lines.push("Keep quotations, citations, tables, headings, links, and reference entries exactly as supplied. Preserve every occurrence and citation-to-claim association.".into());
+    lines.push(EXACT_PRESERVATION.into());
     if island.source.text != text {
         lines.push(format!(
             "ORIGINAL TEXT (the meaning to keep; do not copy its slop):\n{}\n",
@@ -264,7 +265,7 @@ pub(super) fn local_prompt(
         format!("\nThese words may stay: {}.", allow.join(", "))
     };
     format!(
-        "Rewrite ONE sentence of the text below. Reply with the JSON object as usual, but its \"text\" field must hold only the new version of that one sentence, not the whole text.\n\nTHE WHOLE TEXT (context only, do not return it):\n{parent}\n\nTHE SENTENCE TO REWRITE:\n{}\n\nWHAT IS WRONG WITH IT: {}. {}\nHOW TO FIX IT: {}\n\nKeep every fact, number, name, condition, cause, commitment and warning the sentence states. If the sentence states nothing a reader could check or act on (pure hype or a generic upbeat line), you may delete it: set \"text\" to the single word DELETE. Do not add anything the text does not say.{allowed}",
+        "Rewrite ONE sentence of the text below. Reply with the JSON object as usual, but its \"text\" field must hold only the new version of that one sentence, not the whole text.\n\nTHE WHOLE TEXT (context only, do not return it):\n{parent}\n\nTHE SENTENCE TO REWRITE:\n{}\n\nWHAT IS WRONG WITH IT: {}. {}\nHOW TO FIX IT: {}\n\n{EXACT_PRESERVATION}\nKeep every fact, number, name, condition, cause, commitment and warning the sentence states. If the sentence states nothing a reader could check or act on (pure hype or a generic upbeat line), you may delete it: set \"text\" to the single word DELETE. Do not add anything the text does not say.{allowed}",
         str_field(target, "text"),
         parameter.label,
         chains::defect_of(parameter),

@@ -1,0 +1,14 @@
+{
+ "meta": {"budget": Infinity, "holdout_cost": 0.0002},
+ "rows": [
+  {
+   "id": "h-bullets",
+   "cost": 0.0749,
+   "outcome": "A quoted \"NaN\" is text.",
+   "success": false,
+   "holdout_slop_in": NaN,
+   "holdout_slop_out": NaN,
+   "holdout_faith": 0.99
+  }
+ ]
+}

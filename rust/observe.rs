@@ -18,7 +18,7 @@ pub fn load(path: &Path) -> io::Result<Vec<Value>> {
     read_events(path, false)
 }
 
-fn read_events(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
+pub(crate) fn read_events(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
     let path = if path.is_dir() {
         path.join("events.jsonl")
     } else {
@@ -74,6 +74,62 @@ fn folders(path: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 pub fn build(path: &Path) -> std::io::Result<(bool, Map<String, Value>)> {
+    if path.join("manifest.json").is_file() {
+        let rows = crate::bench::observed_rows(path)?;
+        let active = crate::bench::run_active(path)?;
+        let mut summaries = Map::new();
+        for (id, dir, row) in rows {
+            let recorded = row["edit_status"] == "recorded";
+            let events = read_events(&dir, !recorded)?;
+            let mut summary = summarize(&events, recorded);
+            summary["verdict"] = row["verdict"].clone();
+            summary["running"] =
+                serde_json::json!(active && !recorded && row["edit_status"] != "pending");
+            if recorded {
+                for (source, target) in [
+                    ("outcome", "outcome"),
+                    ("success", "success"),
+                    ("outcome_code", "outcome_code"),
+                    ("verdict_reasons", "reasons"),
+                ] {
+                    summary[target] = row[source].clone();
+                }
+            }
+            summary["benchmark"] = selected(
+                &row,
+                &[
+                    "arm",
+                    "edit_status",
+                    "edit_attempts",
+                    "edit_recovered",
+                    "holdout_status",
+                    "uncertain_edit_attempts",
+                    "uncertain_holdout_attempts",
+                    "cost",
+                    "holdout_cost",
+                    "recorded_cost",
+                    "source_fallback",
+                    "exact_unchanged",
+                    "unchanged",
+                    "kept",
+                    "measurements",
+                    "holdout_errors",
+                    "holdout_calls",
+                    "holdout_seconds",
+                    "holdout_missing_usage_calls",
+                    "edit_judge_calls",
+                    "edit_judge_questions",
+                    "edit_judge_answered",
+                    "edit_writer_calls",
+                    "edit_observed_seconds",
+                    "edit_missing_usage_calls",
+                    "interrupted_edit_usage",
+                ],
+            );
+            summaries.insert(id, summary);
+        }
+        return Ok((false, summaries));
+    }
     let is_file = path.is_file();
     let single = is_file || path.join("events.jsonl").is_file();
     let runs = if single {

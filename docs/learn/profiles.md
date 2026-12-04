@@ -6,7 +6,7 @@ A pattern that is slop in a blog post can be correct elsewhere. Academic methods
 
 ## Profiles
 
-The editor uses the general profile for every draft. The source text supplies the context for the judge and the writers.
+The general profile is the default. Use [`--profile academic`](../reference/cli.md#--profile) when editing scholarly text to give the writer explicit instructions about attribution, uncertainty and technical terms. The source text supplies the context for the judge and the writers. Both profiles keep the same exact protections.
 
 Each parameter defines which uses are appropriate in context. Every draft goes through the [content gates](tries.md#the-content-gates) and the [meaning audit](tries.md#the-meaning-audit).
 

@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "harper_cli_version": "3.3.0",
+  "reference_commit": "bdf87390a26662bfb1f0425761cf3439030a6b4e",
+  "command": "harper-cli lint --quiet --dialect us --format json --user-dict-path EMPTY_DICTIONARY --file-dict-path EMPTY_DIRECTORY --no-parallel INPUTS",
+  "exit_status": 1,
+  "meaning": "The CLI returned findings successfully.",
+  "reference_families": [
+    "ref-coordinates",
+    "ref-harness",
+    "ref-repeated-words",
+    "ref-spelling"
+  ],
+  "additional_probes": {
+    "probe-dialect-consistent": "The gray marker stained the gray frame.",
+    "probe-dialect-mixed": "The gray marker stained the grey frame.",
+    "probe-paragraph-seam": "The frame is gray.\n\nGray paint covered the cap.",
+    "probe-punctuation-duplicate": "Nora checked the, the label.",
+    "probe-unicode-duplicate": "Zoë 🧪 connected the the bench supply."
+  },
+  "rows": [
+    {
+      "case_id": "probe-dialect-consistent",
+      "findings": []
+    },
+    {
+      "case_id": "probe-dialect-mixed",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 28,
+          "end": 32,
+          "start_byte": 28,
+          "end_byte": 32,
+          "text": "grey"
+        }
+      ]
+    },
+    {
+      "case_id": "probe-paragraph-seam",
+      "findings": []
+    },
+    {
+      "case_id": "probe-punctuation-duplicate",
+      "findings": []
+    },
+    {
+      "case_id": "probe-unicode-duplicate",
+      "findings": [
+        {
+          "rule": "RepeatedWords",
+          "start": 16,
+          "end": 23,
+          "start_byte": 20,
+          "end_byte": 27,
+          "text": "the the"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-coordinates-clean",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 6,
+          "start_byte": 0,
+          "end_byte": 7,
+          "text": "Élodie"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-coordinates-faithful-repair",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 6,
+          "start_byte": 0,
+          "end_byte": 7,
+          "text": "Élodie"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-coordinates-meaning-change",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 6,
+          "start_byte": 0,
+          "end_byte": 7,
+          "text": "Élodie"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-coordinates-near-miss",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 6,
+          "start_byte": 0,
+          "end_byte": 7,
+          "text": "Élodie"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-coordinates-seeded",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 6,
+          "start_byte": 0,
+          "end_byte": 7,
+          "text": "Élodie"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-harness-clean",
+      "findings": []
+    },
+    {
+      "case_id": "ref-harness-faithful-repair",
+      "findings": []
+    },
+    {
+      "case_id": "ref-harness-meaning-change",
+      "findings": []
+    },
+    {
+      "case_id": "ref-harness-near-miss",
+      "findings": []
+    },
+    {
+      "case_id": "ref-harness-seeded",
+      "findings": []
+    },
+    {
+      "case_id": "ref-repeated-words-clean",
+      "findings": [
+        {
+          "rule": "RepeatedWords",
+          "start": 5,
+          "end": 12,
+          "start_byte": 5,
+          "end_byte": 12,
+          "text": "had had"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-repeated-words-faithful-repair",
+      "findings": []
+    },
+    {
+      "case_id": "ref-repeated-words-meaning-change",
+      "findings": []
+    },
+    {
+      "case_id": "ref-repeated-words-near-miss",
+      "findings": [
+        {
+          "rule": "RepeatedWords",
+          "start": 5,
+          "end": 12,
+          "start_byte": 5,
+          "end_byte": 12,
+          "text": "had had"
+        },
+        {
+          "rule": "SpellCheck",
+          "start": 44,
+          "end": 47,
+          "start_byte": 44,
+          "end_byte": 47,
+          "text": "Ivo"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-repeated-words-seeded",
+      "findings": [
+        {
+          "rule": "RepeatedWords",
+          "start": 5,
+          "end": 12,
+          "start_byte": 5,
+          "end_byte": 12,
+          "text": "had had"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-spelling-clean",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 5,
+          "start_byte": 0,
+          "end_byte": 6,
+          "text": "Émile"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-spelling-faithful-repair",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 5,
+          "start_byte": 0,
+          "end_byte": 6,
+          "text": "Émile"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-spelling-meaning-change",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 5,
+          "start_byte": 0,
+          "end_byte": 6,
+          "text": "Émile"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-spelling-near-miss",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 34,
+          "end": 38,
+          "start_byte": 36,
+          "end_byte": 40,
+          "text": "grey"
+        }
+      ]
+    },
+    {
+      "case_id": "ref-spelling-seeded",
+      "findings": [
+        {
+          "rule": "SpellCheck",
+          "start": 0,
+          "end": 5,
+          "start_byte": 0,
+          "end_byte": 6,
+          "text": "Émile"
+        },
+        {
+          "rule": "SpellCheck",
+          "start": 34,
+          "end": 38,
+          "start_byte": 35,
+          "end_byte": 39,
+          "text": "grey"
+        }
+      ]
+    }
+  ]
+}

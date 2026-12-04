@@ -48,6 +48,10 @@ deslop edited.md --check-against draft.md
 
 Runs the [content gates](../learn/tries.md#the-content-gates) on the input against this original, offline, and prints JSON. Makes no API call and needs no key. Exits 0 when the checks pass, 1 when they fail and 2 when a file cannot be read. A pass does not prove the meaning is the same: the JSON says whether a meaning review is still required. See [Check an edit offline](../guides/check-an-edit-offline.md).
 
+### `--profile`
+
+Select `general` (the default) or `academic` for the current invocation. Both profiles use the same [exact-preservation checks](../learn/units.md#protected-material). The academic profile asks the writer to retain scholarly qualifications, attribution and technical terms.
+
 ## The app
 
 The app and command line use your saved team. Explicit writer choices apply to the current invocation.
@@ -104,4 +108,4 @@ Sets an optional fallback writer using `provider:model`. Pass `--escalate ''` to
 
 ## Editing policy
 
-Every run uses the general profile and the audience implied by the source. The judge and the 31 mandatory floors come from the bundled policy. Sections target 220 words. Each round schedules one try per writer slot per active section with temperatures from 0.2 to 0.5. The run finishes when the document passes final verification or you stop it. Press Ctrl+C once to finish the round or twice to stop immediately. See [the search](../learn/search.md) and [stopping a run](../learn/limits.md).
+A run uses the selected profile and the audience implied by the source. The judge and the 31 mandatory floors come from the bundled policy. Sections target 220 words. Each round schedules one try per writer slot per active section with temperatures from 0.2 to 0.5. The run finishes when the document passes final verification or you stop it. Press Ctrl+C once to finish the round or twice to stop immediately. See [the search](../learn/search.md) and [stopping a run](../learn/limits.md).

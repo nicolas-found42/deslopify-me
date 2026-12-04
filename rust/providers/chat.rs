@@ -1,6 +1,6 @@
 use super::{
-    Member, NATIVE_CLIENT, OPENROUTER, ProviderError, fixture_openrouter_base, http, numeric,
-    provider, reasoning, truthy, value_text,
+    Member, NATIVE_CLIENT, OPENROUTER, ProviderError, fixture_ollama_base, fixture_openrouter_base,
+    http, numeric, provider, reasoning, truthy, value_text,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -138,10 +138,10 @@ impl ChatGenerator {
                 format!("unknown writer provider {}", member.provider),
             )
         })?;
-        let fixture_url = if prov.id == OPENROUTER {
-            fixture_openrouter_base()?
-        } else {
-            None
+        let fixture_url = match prov.id {
+            OPENROUTER => fixture_openrouter_base()?,
+            "ollama" => fixture_ollama_base()?,
+            _ => None,
         }
         .map(|base| format!("{base}/v1"));
         Self::for_member_at(
@@ -224,6 +224,19 @@ impl ChatGenerator {
 
     pub fn billing(&self) -> &'static str {
         self.member.billing()
+    }
+
+    pub(crate) fn benchmark_identity(&self) -> Value {
+        json!({
+            "system_sha256": crate::battery::text_hash(&self.system),
+            "endpoint_sha256": crate::battery::text_hash(&self.endpoint),
+            "max_tokens": self.spec.max_tokens,
+            "json_mode": self.spec.json_mode,
+            "model_concurrency": self.spec.concurrency,
+            "request_options": self.spec.extra_body,
+            "billing": self.member.billing(),
+            "reasoning_effort": self.member.reasoning_effort,
+        })
     }
 
     fn request(&self, prompt: &str, temperature: f64) -> (Value, Vec<OptionalField>) {

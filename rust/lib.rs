@@ -42,6 +42,7 @@ pub mod json;
 mod math;
 pub mod observe;
 mod output;
+mod payload;
 pub mod preservation;
 pub mod providers;
 pub mod runner;

@@ -4,6 +4,10 @@ use std::{fs, io, sync::Mutex};
 
 const SOURCE: &str = "It is important to note that the valve keeps the tank cool.";
 const REWRITE: &str = "The valve keeps the tank cool.";
+const CODE_SOURCE: &str = "The logger records [the `fixed` field](/path) here today.";
+const CODE_REWRITE: &str = "The logger records [the `broken` field](/path) here.";
+const CROSS_UNIT_SOURCE: &str = "The log includes a literal ` marker. It closes on a Friday.";
+const CROSS_UNIT_REWRITE: &str = "It closes on a Friday `.";
 
 #[derive(Clone, Copy)]
 enum Scenario {
@@ -11,6 +15,8 @@ enum Scenario {
     AcceptEdit,
     Repair,
     BrokenNumbers,
+    BrokenProtectedLink,
+    NewCodeAcrossUnits,
     ChangedMeaning,
     UncertainMeaning,
     FailedDocument,
@@ -53,6 +59,9 @@ impl EngineApi for Fixture {
             .map(|param| (param.id.clone(), 0.999))
             .collect();
         if !matches!(self.scenario, Scenario::AcceptSource) && request.text == SOURCE
+            || matches!(self.scenario, Scenario::BrokenProtectedLink) && request.text == CODE_SOURCE
+            || matches!(self.scenario, Scenario::NewCodeAcrossUnits)
+                && request.text == "It closes on a Friday."
             || matches!(self.scenario, Scenario::ContradictsUnit)
                 && matches!(request.stage, "final_verification" | "final_recheck")
         {
@@ -165,6 +174,8 @@ impl EngineApi for Fixture {
         }
         let rewritten = match self.scenario {
             Scenario::BrokenNumbers => "The valve keeps 6 tanks cool.",
+            Scenario::BrokenProtectedLink => CODE_REWRITE,
+            Scenario::NewCodeAcrossUnits => CROSS_UNIT_REWRITE,
             Scenario::Repair if !repair => "The valve keeps 6 tanks cool.",
             _ => REWRITE,
         };
@@ -312,6 +323,54 @@ async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()>
     assert!(fs::read_to_string(path.join("report.md"))?.contains("The valve keeps the tank cool."));
     assert!(path.join("history.json").is_file() && path.join("evaluation.json").is_file());
     Ok(())
+}
+
+#[tokio::test]
+async fn editing_checks_protected_links_before_semantic_review() {
+    for profile in ["general", "academic"] {
+        let (mut config, state) = setup(CODE_SOURCE);
+        config.profile = profile.into();
+        let fixture = Fixture::new(Scenario::BrokenProtectedLink);
+        assert_eq!(
+            run(&config, &state, &fixture, CODE_SOURCE).await.unwrap(),
+            CODE_SOURCE
+        );
+        assert!(state.snapshot().funnel["gates"] > 0);
+        assert!(
+            !fixture
+                .called()
+                .iter()
+                .any(|call| call.starts_with("audit:") && call.ends_with(CODE_REWRITE))
+        );
+    }
+}
+
+#[tokio::test]
+async fn assembled_document_catches_code_created_across_unit_boundaries() {
+    for profile in ["general", "academic"] {
+        let (mut config, state) = setup(CROSS_UNIT_SOURCE);
+        config.unit_words = 7;
+        config.profile = profile.into();
+        let fixture = Fixture::new(Scenario::NewCodeAcrossUnits);
+        assert_eq!(
+            run(&config, &state, &fixture, CROSS_UNIT_SOURCE)
+                .await
+                .unwrap(),
+            CROSS_UNIT_SOURCE
+        );
+        assert!(
+            fixture
+                .called()
+                .iter()
+                .any(|call| call.starts_with("audit:") && call.ends_with(CROSS_UNIT_REWRITE))
+        );
+        let outcome = state.snapshot().outcome;
+        assert!(
+            outcome.contains("Final preservation check failed"),
+            "{outcome}"
+        );
+        assert!(outcome.contains("(code)"), "{outcome}");
+    }
 }
 
 #[tokio::test]

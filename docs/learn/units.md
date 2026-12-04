@@ -13,13 +13,16 @@ A **unit** is a part of the document edited on its own. The splitter cuts the te
 
 **Protected material** is text that must survive character for character, in the same order and the same number of times:
 
-- quotations and block quotations;
-- headings, pipe tables, code, links, URLs and email addresses;
-- citations, footnotes and reference sections.
+- Quotations, block quotes, headings, tables, citations, footnotes and reference sections.
+- Markdown inline code, fenced and indented code blocks, links, images, reference definitions, bare URLs and email addresses.
+- YAML frontmatter with opening and closing `---` at the start of a file and a first entry of the form `key: value`.
+- Closed HTML comments and paired `<code>` or `<pre>` elements.
+- Markdown math delimited by `$…$` or `$$…$$` when parsed as math.
+- The explicit redaction markers `[REDACTED]` and `[NAME WITHHELD]`.
 
-Every number in the editable text must survive too, in order, with its sign, unit, currency and decimals. A detected name cannot disappear, and a new name cannot appear. A unit may drop a name only when the document keeps it elsewhere.
+For nested material, Deslop keeps the outer source range. For example, the raw label, delimiters and destination of a link containing inline code stay together. Unmatched backticks, escaped dollar delimiters, prices, ordinary brackets and a standalone rule remain subject to the ordinary text and structure checks.
 
-The recognizer covers common Markdown and citation forms. It is not a complete Markdown, Word, PDF or APA parser.
+Both editing profiles apply these checks. Numeric occurrences keep their original representation and order, including signs, decimals, exponents, currencies, recognized unit symbols, range delimiters and comparison operators. For example, `8 mg`, `<5%` and `1–3 kg` keep those exact forms. The meaning audit checks that unchanged numbers and redactions still belong to the same claims or people. A detected name cannot disappear, and a new name cannot appear. A unit may drop a name only when the document keeps it elsewhere.
 
 ## Frozen units
 

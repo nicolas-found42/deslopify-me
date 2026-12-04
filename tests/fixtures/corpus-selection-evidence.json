@@ -1,0 +1,308 @@
+{
+  "schema_version": 1,
+  "description": "Read-only trial comparing per-domain caps on the same local MAGE and Beemo bytes. The normalizer stayed at version 2.0.",
+  "before": {
+    "header": {
+      "schema_version": 1,
+      "per_domain": 1,
+      "normalizer_version": "2.0",
+      "corpora": {
+        "beemo/train-00000-of-00001.parquet": "5df88f7941e873db3c6e2be4e4085db50fa824f7fc626685f0e317e935a188db",
+        "mage/test.csv": "dcb8a8a8de1459d382ac2da5e0f1c39452e8bc47d186d7393f3ed4308f762ac7",
+        "mage/train.csv": "07b95008964d6be412aa764aa1e515d652c345305cebc522a7612c6015ba373a",
+        "mage/valid.csv": "005e200957a4da551c8ac37079f43811db9c32f5141e3bdabb1caa257588691f"
+      }
+    },
+    "decision_count": 437056,
+    "selected": {
+      "mage": 8,
+      "beemo": 1218
+    },
+    "reasons": {
+      "word_count": 123825,
+      "non_human_label": 281824,
+      "duplicate": 7,
+      "eligible": 1226,
+      "domain_cap": 27018,
+      "original_word_count": 2944,
+      "edited_word_count": 212
+    }
+  },
+  "comparison": {
+    "previous_normalizer_version": "2.0",
+    "current_normalizer_version": "2.0",
+    "previous_per_domain": 1,
+    "current_per_domain": 2,
+    "unchanged": 1226,
+    "changes": {
+      "mage/test/37595": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/test/37595",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca",
+          "normalized_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca",
+          "source_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca"
+        }
+      },
+      "mage/train/234946": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/train/234946",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372",
+          "normalized_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372",
+          "source_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372"
+        }
+      },
+      "mage/train/247339": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/train/247339",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d",
+          "normalized_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d",
+          "source_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d"
+        }
+      },
+      "mage/train/254778": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/train/254778",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f",
+          "normalized_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f",
+          "source_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f"
+        }
+      },
+      "mage/train/262141": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/train/262141",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50",
+          "normalized_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50",
+          "source_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50"
+        }
+      },
+      "mage/train/295581": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/train/295581",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7",
+          "normalized_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7",
+          "source_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7"
+        }
+      },
+      "mage/train/312298": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/train/312298",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b",
+          "normalized_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b",
+          "source_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b"
+        }
+      },
+      "mage/valid/55664": {
+        "status": "entered",
+        "previous": null,
+        "current": {
+          "id": "mage/valid/55664",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e",
+          "normalized_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e",
+          "source_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e"
+        }
+      }
+    }
+  },
+  "after": {
+    "header": {
+      "schema_version": 1,
+      "per_domain": 2,
+      "normalizer_version": "2.0",
+      "corpora": {
+        "beemo/train-00000-of-00001.parquet": "5df88f7941e873db3c6e2be4e4085db50fa824f7fc626685f0e317e935a188db",
+        "mage/test.csv": "dcb8a8a8de1459d382ac2da5e0f1c39452e8bc47d186d7393f3ed4308f762ac7",
+        "mage/train.csv": "07b95008964d6be412aa764aa1e515d652c345305cebc522a7612c6015ba373a",
+        "mage/valid.csv": "005e200957a4da551c8ac37079f43811db9c32f5141e3bdabb1caa257588691f"
+      }
+    },
+    "decision_count": 437056,
+    "selected": {
+      "mage": 16,
+      "beemo": 1218
+    },
+    "reasons": {
+      "word_count": 123825,
+      "non_human_label": 281824,
+      "duplicate": 7,
+      "eligible": 1234,
+      "domain_cap": 27010,
+      "original_word_count": 2944,
+      "edited_word_count": 212
+    }
+  },
+  "reverse_comparison": {
+    "previous_normalizer_version": "2.0",
+    "current_normalizer_version": "2.0",
+    "previous_per_domain": 2,
+    "current_per_domain": 1,
+    "unchanged": 1226,
+    "changes": {
+      "mage/test/37595": {
+        "status": "left",
+        "previous": {
+          "id": "mage/test/37595",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca",
+          "normalized_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca",
+          "source_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca"
+        },
+        "current": {
+          "id": "mage/test/37595",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "8ea63904b581813d074e597d0a01d2e979e82d66ce1c9cf637aa1d260102d6ca"
+        }
+      },
+      "mage/train/234946": {
+        "status": "left",
+        "previous": {
+          "id": "mage/train/234946",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372",
+          "normalized_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372",
+          "source_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372"
+        },
+        "current": {
+          "id": "mage/train/234946",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "da60f37df7a75458f6d6a426f213b9042ada0481a1df892cc44d172c86944372"
+        }
+      },
+      "mage/train/247339": {
+        "status": "left",
+        "previous": {
+          "id": "mage/train/247339",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d",
+          "normalized_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d",
+          "source_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d"
+        },
+        "current": {
+          "id": "mage/train/247339",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "816e4bc7b1c0115d3648b9502676668520bd529aad1d09d1d12fccf62cf4459d"
+        }
+      },
+      "mage/train/254778": {
+        "status": "left",
+        "previous": {
+          "id": "mage/train/254778",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f",
+          "normalized_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f",
+          "source_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f"
+        },
+        "current": {
+          "id": "mage/train/254778",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "856ab67ff4e97b3e1c6b71f0b0f8fd423a3ea6ba136ebb778f7c7ba759da182f"
+        }
+      },
+      "mage/train/262141": {
+        "status": "left",
+        "previous": {
+          "id": "mage/train/262141",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50",
+          "normalized_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50",
+          "source_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50"
+        },
+        "current": {
+          "id": "mage/train/262141",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "a22b5478ad0c0d91af66bf45015edbcc1a40f72b73399dbeeee37a6c52355a50"
+        }
+      },
+      "mage/train/295581": {
+        "status": "left",
+        "previous": {
+          "id": "mage/train/295581",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7",
+          "normalized_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7",
+          "source_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7"
+        },
+        "current": {
+          "id": "mage/train/295581",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "e5af02d9fbbcb3e666f5f0004edbe3051891659d1e717c800db62e36202b2af7"
+        }
+      },
+      "mage/train/312298": {
+        "status": "left",
+        "previous": {
+          "id": "mage/train/312298",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b",
+          "normalized_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b",
+          "source_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b"
+        },
+        "current": {
+          "id": "mage/train/312298",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "77c117b02547c84e33a8d3ab5a0b14731b1384ddb0eee0ff6993e633c3510c0b"
+        }
+      },
+      "mage/valid/55664": {
+        "status": "left",
+        "previous": {
+          "id": "mage/valid/55664",
+          "selected": true,
+          "reason": "eligible",
+          "input_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e",
+          "normalized_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e",
+          "source_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e"
+        },
+        "current": {
+          "id": "mage/valid/55664",
+          "selected": false,
+          "reason": "domain_cap",
+          "input_hash": "49e9a648f7f0a968463771947d2f35ee64a55d2454860466194b868ecb187d7e"
+        }
+      }
+    }
+  }
+}

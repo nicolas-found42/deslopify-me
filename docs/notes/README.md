@@ -13,6 +13,10 @@ These notes record why deslopify-me works the way it does: the measurements, the
 | [calibration.md](calibration.md) | the calibration data contract and what its report measures |
 | [evaluation-data.md](evaluation-data.md) | the downloaded corpora, their licences and provenance |
 | [external-resources.md](external-resources.md) | a survey of outside tools, rule sets and datasets |
+| [reference-corpus.md](reference-corpus.md) | original diagnostic fixtures, offline selection, and project dispositions |
+| [reference-implementation-plan.md](reference-implementation-plan.md) | the fixes and experiments planned from the 14 reference projects |
+| [Frozen reference baseline](reference-baseline/README.md) | baseline observations, prompts and rebuild recipe |
+| [reference-study.md](reference-study.md) | the blinded comparison, offline scorecard and proposed budget |
 | [repository-organization.md](repository-organization.md) | the Rust source layout, release entry points and development checks |
 | [research-and-policy.md](research-and-policy.md) | the research behind the policy, with primary sources |
 | [historical-benchmarks.md](historical-benchmarks.md) | benchmark claims from an older snapshot, kept as history |

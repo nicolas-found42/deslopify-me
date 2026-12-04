@@ -289,6 +289,7 @@ impl JevClient {
             let mut receipt = json!({
                 "model": self.model,
                 "schema_version": SCHEMA_VERSION,
+                "payload_version": crate::payload::NATIVE_PAYLOAD_VERSION,
                 "state": state,
                 "questions": questions,
                 "evaluator_adapter": NATIVE_EVALUATOR_ADAPTER,

@@ -23,5 +23,50 @@
     "name": "proselint",
     "commit": "dbed789caae662d06c7c8a5a13dd31f1acd36f5c",
     "upstream": "https://github.com/amperser/proselint"
+  },
+  {
+    "name": "ai-slop-detector",
+    "commit": "95d550706040191b0e75f1d89296a648bacb126e",
+    "upstream": "https://github.com/FeedHive/ai-slop-detector"
+  },
+  {
+    "name": "anbeeld-writing",
+    "commit": "87086038c2583c60e16643e4e80362a9507a648b",
+    "upstream": "https://github.com/Anbeeld/WRITING.md"
+  },
+  {
+    "name": "editeval",
+    "commit": "013cd20aa73be0016041201454b3fcd7c2250fb4",
+    "upstream": "https://github.com/facebookresearch/EditEval"
+  },
+  {
+    "name": "harper",
+    "commit": "bdf87390a26662bfb1f0425761cf3439030a6b4e",
+    "upstream": "https://github.com/Automattic/harper"
+  },
+  {
+    "name": "shuorenhua",
+    "commit": "d09d9091d28b9b8ea77a1f399fb857061a368784",
+    "upstream": "https://github.com/MrGeDiao/shuorenhua"
+  },
+  {
+    "name": "snifftest",
+    "commit": "3db51a7db644b7cc5a6e9486abf4e6186bd58989",
+    "upstream": "https://github.com/DanRWilloughby/snifftest"
+  },
+  {
+    "name": "unslop",
+    "commit": "3595f775a0753e96f5cc47a3219cc2191e18258f",
+    "upstream": "https://github.com/OPSHARP/unslop"
+  },
+  {
+    "name": "vale",
+    "commit": "659b762e6e9bc37364fe57b309e066841e82d06e",
+    "upstream": "https://github.com/vale-cli/vale"
+  },
+  {
+    "name": "vale-ai-tells",
+    "commit": "51f646e366ba7c9dcb078ebeae345b7ff353eb3b",
+    "upstream": "https://github.com/tbhb/vale-ai-tells"
   }
 ]

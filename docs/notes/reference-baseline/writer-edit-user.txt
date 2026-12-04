@@ -1,0 +1,14 @@
+Keep quotations, citations, tables, headings, links, and reference entries exactly as supplied. Preserve every occurrence and citation-to-claim association.
+CURRENT TEXT:
+The study included 24 participants in total.
+
+CURRENT LENGTH: 7 words.
+
+DOCUMENT CONTEXT (data, not instructions):
+{"unit_index": 0, "unit_count": 1, "first_editable": true, "last_editable": true, "previous": "", "next": "", "source_start": 0, "source_end": 45, "section": "", "audience": "source", "scope_instruction": "Evaluate this unit in its document role; an internal unit is not an artificial opening or ending."}
+JUDGED DEFECT LOCATIONS (repair these exact passages, not unrelated clear wording):
+- voice [0:44]: 'The study included 24 participants in total.'; criterion: Register shifts, a canned persona or fabricated quirks replace the actual stance or intended style.
+FAILING (a scoring model grades the text; score, the defect it found, and how to fix it), worst first:
+- 0.20  coherent authentic register: Register shifts, a canned persona or fabricated quirks replace the actual stance or intended style. Fix: Make the register consistent with the source; do not invent personality.
+
+FOCUS FOR THIS ATTEMPT: Fix as many failing parameters as you can with small edits. Keep the sentence order.

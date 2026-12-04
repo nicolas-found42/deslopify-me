@@ -7,10 +7,10 @@ This guide assumes [protected material](../learn/units.md#protected-material) an
 ## Run the check
 
 ```sh
-deslop edited.md --check-against original.md
+deslop edited.md --check-against original.md --profile academic
 ```
 
-[`--check-against`](../reference/cli.md#--check-against) runs the content gates on `edited.md` against `original.md`.
+[`--check-against`](../reference/cli.md#--check-against) runs the content gates on `edited.md` against `original.md`. The default profile is `general`. Both profiles apply the same exact-preservation checks, including Markdown source ranges and numeric units and comparison operators.
 
 ## Read the result
 

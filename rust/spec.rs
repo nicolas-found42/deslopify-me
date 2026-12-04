@@ -1,11 +1,15 @@
 //! Prose diagnostics and candidate spans shared by editing, calibration, and judging.
 
+use crate::payload::Version;
 use crate::preservation::{IndexedText, ProtectedText, compile, patterns, trim};
 use fancy_regex::{Match, Regex};
 use focaccia::CaseFold;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
+
+mod prose;
+use prose::{AllowedPhrases, Prose, permitted};
 
 pub use crate::preservation::{
     Sentence, Source, check, edit_key, kind_of, mask, names, numbers, restore_edges,
@@ -341,7 +345,10 @@ pub fn negpar_frame(frame: &str) -> String {
 }
 
 pub fn without_filler(text: &str) -> String {
-    let mut text = mask(text);
+    mask_filler(mask(text))
+}
+
+pub(crate) fn mask_filler(mut text: String) -> String {
     for pattern in [
         &*STOCK_RX,
         &*PHRASE_RX,
@@ -359,10 +366,53 @@ pub fn without_filler(text: &str) -> String {
 }
 
 pub fn filler_hits(text: &str) -> Vec<String> {
-    let view = mask(text);
+    let parsed = ProtectedText::new(text);
+    let mut seen = BTreeSet::new();
+    filler_candidates(&parsed, &[])
+        .into_iter()
+        .filter_map(|(_, phrase)| seen.insert(phrase.clone()).then_some(phrase))
+        .collect()
+}
+
+pub(crate) fn filler_candidates(
+    parsed: &ProtectedText<'_>,
+    allow: &[String],
+) -> Vec<(std::ops::Range<usize>, String)> {
+    let source = parsed.source();
+    let allowed = AllowedPhrases::new(allow);
+    let mut hits = Vec::new();
+    for region in Prose::regions(parsed) {
+        let exceptions = allowed.occurrences(&region.text);
+        for pattern in [
+            &*STOCK_RX,
+            &*PHRASE_RX,
+            &*TRANSITION_RX,
+            &*FILLER_RX,
+            &*NEGPAR_RX,
+        ] {
+            for matched in found(pattern, &region.text) {
+                if permitted(matched.range(), &exceptions) {
+                    continue;
+                }
+                let range = region.source_range(matched.range());
+                let phrase = if std::ptr::eq(pattern, &*NEGPAR_RX) {
+                    negpar_frame(matched.as_str())
+                } else {
+                    matched.as_str().trim_matches([' ', ',']).to_owned()
+                };
+                hits.push((source.offset(range.start)..source.offset(range.end), phrase));
+            }
+        }
+    }
+    hits.sort_by(|(a, phrase_a), (b, phrase_b)| a.start.cmp(&b.start).then(phrase_a.cmp(phrase_b)));
+    hits.dedup();
+    hits
+}
+
+pub(crate) fn legacy_filler_hits(view: &str) -> Vec<String> {
     let mut hits = BTreeSet::new();
     for pattern in [&*STOCK_RX, &*PHRASE_RX, &*TRANSITION_RX, &*FILLER_RX] {
-        hits.extend(found(pattern, &view).map(|matched| {
+        hits.extend(found(pattern, view).map(|matched| {
             (
                 matched.start(),
                 matched.as_str().trim_matches([' ', ',']).to_owned(),
@@ -370,7 +420,7 @@ pub fn filler_hits(text: &str) -> Vec<String> {
         }));
     }
     hits.extend(
-        found(&NEGPAR_RX, &view).map(|matched| (matched.start(), negpar_frame(matched.as_str()))),
+        found(&NEGPAR_RX, view).map(|matched| (matched.start(), negpar_frame(matched.as_str()))),
     );
     let mut seen = BTreeSet::new();
     hits.into_iter()
@@ -501,29 +551,22 @@ pub fn findings(text: &str, allow: &[String], _profile: &str) -> Vec<Value> {
 }
 
 fn style_analysis(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
-    let parsed = ProtectedText::new(text);
+    style_analysis_for_payload(text, allow, Version::Current)
+}
+
+fn style_analysis_for_payload(
+    text: &str,
+    allow: &[String],
+    version: Version,
+) -> (ScoringViews, Vec<Value>) {
+    let parsed = ProtectedText::for_payload(text, version);
     let source = parsed.source();
     let (view, sentences) = parsed.analyze_sentences(false);
-    let indexed = IndexedText::new(&view);
-    let allowed: Vec<_> = allow.iter().map(|word| curly(word)).collect();
-    let mut findings: Vec<Finding> = Vec::new();
-    for &(parameter, pattern, reason) in LOCATORS {
-        for matched in found(pattern, &view) {
-            if parameter == "stock"
-                && allowed
-                    .iter()
-                    .any(|word| CaseFold::Full.case_eq(matched.as_str(), word))
-            {
-                continue;
-            }
-            let fragment = matched.as_str();
-            let start = indexed.offset(
-                matched.start() + fragment.len() - fragment.trim_start_matches([' ', ',']).len(),
-            );
-            let end = indexed.offset(matched.start() + fragment.trim_end_matches([' ', ',']).len());
-            findings.push(Finding::occurrence(source, parameter, start..end, reason));
-        }
-    }
+    let mut findings = if version == Version::Legacy {
+        legacy_lexical_findings(source, &view, allow)
+    } else {
+        lexical_findings(&parsed, allow)
+    };
     let openers: Vec<_> = sentences
         .iter()
         .map(|sentence| sentence.words().into_iter().next().unwrap_or_default())
@@ -541,6 +584,7 @@ fn style_analysis(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
             let lo = sentences[start].start;
             let hi = sentences[end - 1].end;
             let count = end - start;
+            let crosses_blocks = sentences[start].block != sentences[end - 1].block;
             findings.push(Finding {
                 parameter_id: "opener_repetition",
                 start: lo,
@@ -549,7 +593,11 @@ fn style_analysis(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
                 reason: format!("{count} consecutive sentences open with \"{first}\"."),
                 observed: count,
                 screening_limit: OPENER_RUN_MIN - 1,
-                scope: "paragraph",
+                scope: if version == Version::Current && crosses_blocks {
+                    "document"
+                } else {
+                    "paragraph"
+                },
             });
         }
         start = end;
@@ -570,6 +618,73 @@ fn style_analysis(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
     )
 }
 
+fn lexical_findings<'a>(parsed: &ProtectedText<'a>, allow: &[String]) -> Vec<Finding<'a>> {
+    let source = parsed.source();
+    let allowed = AllowedPhrases::new(allow);
+    let mut findings: Vec<Finding> = Vec::new();
+    for region in Prose::regions(&parsed) {
+        let exceptions = allowed.occurrences(&region.text);
+        for &(parameter, pattern, reason) in LOCATORS {
+            for matched in found(pattern, &region.text) {
+                if parameter == "stock" && permitted(matched.range(), &exceptions) {
+                    continue;
+                }
+                let fragment = matched.as_str();
+                let start = matched.start() + fragment.len()
+                    - fragment.trim_start_matches([' ', ',']).len();
+                let end = matched.start() + fragment.trim_end_matches([' ', ',']).len();
+                let original = region.source_range(start..end);
+                if matched.start() == 0
+                    && matches!(
+                        parameter,
+                        "transition_overuse" | "section_summary" | "enumeration_scaffold"
+                    )
+                    && !starts_prose_line(source.text, original.start)
+                {
+                    continue;
+                }
+                let characters = source.offset(original.start)..source.offset(original.end);
+                findings.push(Finding::occurrence(source, parameter, characters, reason));
+            }
+        }
+    }
+    findings
+}
+
+fn starts_prose_line(source: &str, start: usize) -> bool {
+    let prefix = source[..start].rsplit(['\r', '\n']).next().unwrap();
+    let prefix = prefix.trim_start_matches(crate::preservation::is_space);
+    prefix.chars().all(|c| matches!(c, '*' | '_'))
+}
+
+fn legacy_lexical_findings<'a>(
+    source: &IndexedText<'a>,
+    view: &str,
+    allow: &[String],
+) -> Vec<Finding<'a>> {
+    let indexed = IndexedText::new(view);
+    let allowed: Vec<_> = allow.iter().map(|word| curly(word)).collect();
+    let mut findings = Vec::new();
+    for &(parameter, pattern, reason) in LOCATORS {
+        for matched in found(pattern, view) {
+            if parameter == "stock"
+                && allowed
+                    .iter()
+                    .any(|word| CaseFold::Full.case_eq(matched.as_str(), word))
+            {
+                continue;
+            }
+            let fragment = matched.as_str();
+            let start = indexed.offset(
+                matched.start() + fragment.len() - fragment.trim_start_matches([' ', ',']).len(),
+            );
+            let end = indexed.offset(matched.start() + fragment.trim_end_matches([' ', ',']).len());
+            findings.push(Finding::occurrence(source, parameter, start..end, reason));
+        }
+    }
+    findings
+}
+
 pub fn format_view(text: &str) -> String {
     format_view_of(&ProtectedText::new(text))
 }
@@ -582,7 +697,11 @@ pub(crate) struct ScoringViews {
 
 impl ScoringViews {
     pub(crate) fn new(text: &str) -> Self {
-        let parsed = ProtectedText::new(text);
+        Self::for_payload(text, Version::Current)
+    }
+
+    pub(crate) fn for_payload(text: &str, version: Version) -> Self {
+        let parsed = ProtectedText::for_payload(text, version);
         Self {
             prose: parsed.analysis_view(false),
             markup: format_view_of(&parsed),
@@ -691,7 +810,15 @@ pub fn capped(rows: &[Value], limit: usize) -> Vec<Value> {
 }
 
 pub(crate) fn style_evidence(text: &str, allow: &[String]) -> (ScoringViews, Vec<Value>) {
-    let (views, findings) = style_analysis(text, allow);
+    style_evidence_for_payload(text, allow, Version::Current)
+}
+
+pub(crate) fn style_evidence_for_payload(
+    text: &str,
+    allow: &[String],
+    version: Version,
+) -> (ScoringViews, Vec<Value>) {
+    let (views, findings) = style_analysis_for_payload(text, allow, version);
     (views, capped(&findings, 6))
 }
 
@@ -795,6 +922,66 @@ pub fn analysis_view(text: &str, _profile: &str, semantic: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opener_finding_names_the_document_scope_across_paragraphs() {
+        let source = "We tested the pump. We opened its vent.\n\nWe shut the valve.";
+        let findings = findings(source, &[], "general");
+        let opener = findings
+            .iter()
+            .find(|item| item["parameter_id"] == "opener_repetition")
+            .unwrap();
+        assert_eq!(opener["scope"], "document");
+        assert_eq!(opener["text"], source);
+        assert_eq!(opener["start"], 0);
+        assert_eq!(opener["end"], 59);
+    }
+
+    #[test]
+    fn stock_findings_stay_inside_editable_prose_blocks() {
+        for source in [
+            "Résumé digital `skip` landscape.",
+            "Résumé digital\r\n\r\nlandscape.",
+            "- Résumé digital\n- landscape.",
+            "Résumé digital [skip](https://example.org) landscape.",
+        ] {
+            let findings = findings(source, &[], "general");
+            assert!(
+                findings.iter().all(|item| item["parameter_id"] != "stock"),
+                "{source:?}: {findings:?}"
+            );
+        }
+        let source = "Résumé **digital**\r\nlandscape.";
+        let findings = findings(source, &[], "general");
+        let stock = findings
+            .iter()
+            .find(|item| item["parameter_id"] == "stock")
+            .unwrap();
+        assert_eq!(stock["start"], 9);
+        assert_eq!(stock["end"], 29);
+        assert_eq!(stock["text"], "digital**\r\nlandscape");
+    }
+
+    #[test]
+    fn stock_findings_match_decoded_entities_and_report_original_coordinates() {
+        for (source, fragment, end) in [
+            ("Résumé digital&#32;landscape.", "digital&#32;landscape", 28),
+            (
+                "Résumé digital&nbsp;landscape.",
+                "digital&nbsp;landscape",
+                29,
+            ),
+            ("Résumé r&#111;bust work.", "r&#111;bust", 18),
+        ] {
+            let found = findings(source, &[], "general");
+            assert_eq!(found.len(), 1, "{source:?}");
+            assert_eq!(found[0]["parameter_id"], "stock");
+            assert_eq!(found[0]["text"], fragment);
+            assert_eq!(found[0]["start"], 7);
+            assert_eq!(found[0]["end"], end);
+        }
+        assert!(findings(r"Résumé digital\&#32;landscape.", &[], "general").is_empty());
+    }
 
     #[test]
     fn findings_locate_markup_in_the_original_unicode_text() {

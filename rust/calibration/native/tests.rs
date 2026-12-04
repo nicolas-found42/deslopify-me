@@ -126,7 +126,10 @@ fn style(
 
 fn semantic(root: &Path, ordinal: &mut usize, source: &str, candidate: &str) -> Map<String, Value> {
     let mut probabilities = Map::new();
-    for (state, questions) in preservation::audit_requests(source, candidate, "full").unwrap() {
+    let (_, requests) =
+        preservation::audit_manifest_for_payload(source, candidate, "full", &[], Version::Legacy)
+            .unwrap();
+    for (state, questions) in requests {
         let questions = questions
             .into_iter()
             .map(|(id, value)| {
@@ -645,7 +648,7 @@ fn unit_style_rechecks_use_all_failures_and_the_latest_search_confidence() {
                 readings,
             );
         }
-        let pairs = load_pairs(root, &metadata).unwrap();
+        let pairs = load_pairs(root, &metadata, Version::Legacy).unwrap();
         let sets = score_sets(&pairs).unwrap();
         replay_unit_style(
             &sets.values().collect::<Vec<_>>(),
@@ -654,6 +657,7 @@ fn unit_style_rechecks_use_all_failures_and_the_latest_search_confidence() {
             "general",
             &[],
             params,
+            Version::Legacy,
         )
     };
 
@@ -785,7 +789,16 @@ async fn style_replay_matches_live_polarity_and_confidence() {
         })
         .collect();
     let sets = score_sets(&pairs).unwrap();
-    let round = style_scores(&sets[&1], &params, source, candidate, "general", &[]).unwrap();
+    let round = style_scores(
+        &sets[&1],
+        &params,
+        source,
+        candidate,
+        "general",
+        &[],
+        Version::Current,
+    )
+    .unwrap();
     assert_eq!(live["plain"]["score"], 0.875);
     assert!(live["plain"]["confidence"].is_null());
     assert_eq!(live["plain"]["raw"]["confidence"], 0.125);
@@ -809,6 +822,7 @@ async fn style_replay_matches_live_polarity_and_confidence() {
         "general",
         &[],
         &params,
+        Version::Current,
     )
     .unwrap();
     assert_eq!(

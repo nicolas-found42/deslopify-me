@@ -568,6 +568,10 @@ fn fixture_base(name: &str) -> Result<Option<String>, ProviderError> {
     Ok(None)
 }
 
+fn fixture_ollama_base() -> Result<Option<String>, ProviderError> {
+    fixture_base("DESLOP_TEST_OLLAMA_BASE")
+}
+
 fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
     fixture_base("DESLOP_TEST_OPENROUTER_BASE")
 }
@@ -1001,6 +1005,7 @@ pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, P
         let fixture_url = match provider.id {
             OPENROUTER => fixture_openrouter_base()?,
             "groq" => fixture_base("DESLOP_TEST_GROQ_BASE")?,
+            "ollama" => fixture_ollama_base()?,
             _ => None,
         };
         let url = if let Some(base) = fixture_url {

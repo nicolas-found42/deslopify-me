@@ -212,11 +212,11 @@ impl<'a, A: EngineApi> Context<'a, A> {
             .map_err(|reason| EngineError::new("ValueError", reason))?;
         let floors = config.floors();
         let scoring_context = json!({
-            "model": config.jev_model, "sdk_version": api.sdk_version(), "prompt_version": "3.0",
+            "model": config.jev_model, "sdk_version": api.sdk_version(), "prompt_version": crate::payload::WRITER_PROMPT_VERSION,
             "rubric_hash": battery::rubric_hash(&config.battery), "normalizer_version": spec::NORMALIZER_VERSION,
             "segmenter_version": spec::SEGMENTER_VERSION, "profile": config.profile, "audience": config.audience,
             "allow_hash": canonical_digest(&json!(config.allow)), "unit_words": config.count_text("unit_words", config.unit_words),
-            "semantic_audit_version": "2.0", "semantic_floor": preservation::AUTO_ACCEPT.to_string(),
+            "semantic_audit_version": crate::payload::SEMANTIC_AUDIT_VERSION, "semantic_floor": preservation::AUTO_ACCEPT.to_string(),
             "evidence_origin": api.evidence_origin(), "evaluator_adapter": api.evaluator_adapter()
         });
         let calibration: Map<String, Value> = config
@@ -243,6 +243,7 @@ impl<'a, A: EngineApi> Context<'a, A> {
             snapshot.n_frozen = parts.iter().filter(|part| part.frozen).count();
             snapshot.evaluation_metadata = json!({
                 "schema_version": SCHEMA_VERSION, "policy_hash": policy,
+                "payload_version": crate::payload::NATIVE_PAYLOAD_VERSION,
                 "requested_model": config.jev_model, "sdk_version": api.sdk_version(), "profile": config.profile,
                 "scoring_context": scoring_context, "calibration": calibration,
                 "evidence_origin": api.evidence_origin(), "evaluator_adapter": api.evaluator_adapter(),
@@ -544,8 +545,15 @@ impl<'a, A: EngineApi> Context<'a, A> {
         unit: &str,
         scope: &str,
     ) -> Result<Audit> {
-        let (audit_state, questions) = preservation::audit_request(original, candidate, scope)
-            .map_err(EngineError::evaluation)?;
+        let allow = self.allow(&preservation::Source::of(original, &self.config.profile));
+        let (audit_state, questions) = preservation::audit_request_for_payload(
+            original,
+            candidate,
+            scope,
+            &allow,
+            crate::payload::Version::Current,
+        )
+        .map_err(EngineError::evaluation)?;
         let candidate_hash = text_hash(candidate);
         let one_audit = async |stage: &str| {
             let audit = self
@@ -553,7 +561,8 @@ impl<'a, A: EngineApi> Context<'a, A> {
                     "audit",
                     stage,
                     json!({"unit": unit, "candidate_hash": candidate_hash, "scope": scope}),
-                    self.api.audit(original, candidate, scope),
+                    self.api
+                        .audit_with_allow(original, candidate, scope, &allow),
                 )
                 .await?;
             if !audit.expected.iter().eq(questions.keys())

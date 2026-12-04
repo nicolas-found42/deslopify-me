@@ -51,6 +51,7 @@ pub(super) fn recorded_outcome(summary: &Value) -> Option<&str> {
 
 pub(super) fn verdict_text(summary: &Value) -> &'static str {
     match string(&summary["verdict"]) {
+        "" if summary["benchmark"].is_object() => "PENDING · Editing has yet to finish.",
         "degraded" => "DEGRADED · Writer problems limited the run.",
         "invalid" => "INVALID · The run could not measure editing.",
         _ if truth(&summary["writer_calls"]) => "VALID · The writers got through.",
@@ -129,9 +130,38 @@ fn report_rows(name: &str, summary: &Value) -> Lines {
         let style = match string(&s["verdict"]) {
             "degraded" => Style::Yellow,
             "invalid" => Style::Red,
+            "" if s["benchmark"].is_object() => Style::Plain,
             _ => Style::Green,
         };
         rows.push((style, format!("Run verdict · {}", verdict_text(s))));
+    }
+    if let Some(bench) = s["benchmark"].as_object() {
+        rows.text(format!(
+            "Benchmark stages · editing {}, holdout {}",
+            string(&bench["edit_status"]),
+            string(&bench["holdout_status"])
+        ));
+        rows.text(format!(
+            "Uncertain attempts · editing {}, holdout {}",
+            num(&bench["uncertain_edit_attempts"]),
+            num(&bench["uncertain_holdout_attempts"])
+        ));
+        if bench["cost"].is_number() {
+            rows.text(format!(
+                "Benchmark recorded cost · editing ${:.4} · holdout ${:.4} · combined ${:.4}",
+                num(&bench["cost"]),
+                num(&bench["holdout_cost"]),
+                num(&bench["recorded_cost"])
+            ));
+        }
+        if let Some(exact) = bench["exact_unchanged"].as_bool() {
+            let retained = if truth(&bench["source_fallback"]) {
+                " · source fallback"
+            } else {
+                ""
+            };
+            rows.text(format!("Exact unchanged · {exact}{retained}"));
+        }
     }
     add_verdict_reasons(&mut rows, s);
     if let Some(code) = recorded_outcome(s) {
@@ -380,6 +410,8 @@ fn built_rows(single: bool, summaries: &Map<String, Value>) -> Lines {
             for (name, record) in summaries {
                 let (result, verdict) = if truth(&record["running"]) {
                     ("In progress", String::new())
+                } else if record["benchmark"].is_object() && record["verdict"].is_null() {
+                    ("Editing pending", String::new())
                 } else {
                     (
                         recorded_outcome(record).unwrap_or("Finished"),

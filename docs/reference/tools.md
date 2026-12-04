@@ -64,7 +64,7 @@ deslop-bench --set heldout
 deslop-bench --set heldout --ids h-bullets,h-long-memo
 ```
 
-Comma-separated text ids to run, from the chosen set. See [run records](../learn/run-records.md).
+Comma-separated case IDs from the chosen set. Each selected case runs once. See [run records](../learn/run-records.md).
 
 ### `deslop-bench --writers`
 
@@ -96,7 +96,19 @@ The writer temperature range, `low,high`. Default: `0.2,0.5`. See [a try](../lea
 
 ### `deslop-bench --parallel`
 
-Texts processed at the same time. Default: 4. See [the writer team](../learn/writer-team.md#when-a-writer-fails).
+Positive number of texts processed at the same time. Default: 4. See [the writer team](../learn/writer-team.md#when-a-writer-fails).
+
+### `deslop-bench --resume`
+
+```sh
+deslop-bench --resume bench/20261202-140000-oc
+```
+
+Resume an interrupted benchmark using its saved settings and completed stages. See [Resume a run](../guides/run-the-benchmark.md#resume-a-run) and [run records](../learn/run-records.md).
+
+### `deslop-bench --alternate-style`
+
+Include the frozen alternate-wording style questions. The default bundled policy runs fidelity questions only. See [Run the benchmark](../guides/run-the-benchmark.md) and [the style battery](../learn/parameters.md).
 
 ### `deslop-bench --system-file`
 
@@ -273,6 +285,31 @@ Where the battery goes. Default: `battery_deslop.json`. See [the battery](../lea
 ## deslop-corpus-floors
 
 Scores large human and AI corpora with the judge, then derives one proxy floor per judged parameter. See [where the floors come from](../learn/calibration.md#where-the-floors-come-from).
+
+### `deslop-corpus-floors select`
+
+```sh
+deslop-corpus-floors select --out selection.jsonl
+deslop-corpus-floors select --out selection-next.jsonl --previous selection.jsonl
+```
+
+Records which local MAGE and Beemo rows the scorer selects and why it excludes other rows. The JSONL records identify the source files by hash, capture the normalizer version, and include hashes and pairing for selected passages. The command runs offline. [Selection evidence](../notes/reference-corpus.md#corpus-selection) [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
+
+### `deslop-corpus-floors select --out`
+
+Where to write the new JSONL ledger. Required. Use a new path for each run. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
+
+### `deslop-corpus-floors select --data`
+
+Directory that contains the MAGE CSVs and Beemo Parquet file. Default is `data/external`. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
+
+### `deslop-corpus-floors select --per-domain`
+
+Maximum number of eligible MAGE passages per domain. The default is 1000. Beemo selection is independent of this setting. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
+
+### `deslop-corpus-floors select --previous`
+
+Path to an earlier selection ledger with the same source file hashes. Adds a comparison with the IDs, hashes, decisions and reasons for samples that entered, left or changed. The comparison includes the number of unchanged selections. [Where the floors come from](../learn/calibration.md#where-the-floors-come-from)
 
 ### `deslop-corpus-floors score`
 

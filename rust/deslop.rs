@@ -27,12 +27,11 @@ fn read(path: &str, offline: bool) -> Result<output::InputText, ReadError> {
     }
     let bytes = fs::read(arguments::path(&crate::path_string(path))).map_err(ReadError::Io)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| encoding_error(path))?;
-    let value = crate::normalize_newlines(text);
     Ok(output::InputText {
         value: if offline {
-            arguments::decode(value.as_bytes())
+            arguments::decode(text.as_bytes())
         } else {
-            value
+            text.to_owned()
         },
         invalid_utf8_at: None,
     })
@@ -137,7 +136,7 @@ pub fn run(args: &[String]) -> i32 {
         return check_against(
             path,
             input.filter(|s| !s.is_empty()).unwrap_or("-"),
-            "general",
+            options["profile"].as_str().unwrap_or("general"),
         );
     }
     let interactive = input.is_none() && io::stdin().is_terminal();
