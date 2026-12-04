@@ -20,8 +20,6 @@ use std::{
     time::Instant,
 };
 
-const MAX_ROWS: usize = 300;
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Sort {
     Model,
@@ -241,7 +239,6 @@ impl Picker {
             if self.reverse { order.reverse() } else { order }
         });
         let count = filtered.len();
-        filtered.truncate(MAX_ROWS);
         self.row = current
             .and_then(|id| filtered.iter().position(|model| model.spec() == id))
             .unwrap_or(0);
@@ -253,18 +250,13 @@ impl Picker {
         } else {
             format!("{noun}s")
         };
-        let cutoff = if count > MAX_ROWS {
-            format!(" (first {MAX_ROWS} shown)")
-        } else {
-            String::new()
-        };
         let marks = if self.single || self.marked.is_empty() {
             String::new()
         } else {
             format!(" · {} marked", self.marked.len())
         };
         self.status = format!(
-            "{} · {count} {quantity}{cutoff}{marks}",
+            "{} · {count} {quantity}{marks}",
             PROVIDERS[self.provider].label
         );
     }
@@ -766,6 +758,13 @@ impl Picker {
         ));
         if let Some(label) = billing_label(p.billing) {
             text.push(format!("Price\n{label}"));
+            if model.price_in.is_some() && model.price_out.is_some() {
+                text.push(format!(
+                    "List prices per million tokens\nInput {}\nOutput {}\nYour plan or CLI account sets what you pay. List prices show each model's relative cost.",
+                    price(model.price_in),
+                    price(model.price_out)
+                ));
+            }
         } else {
             text.push(format!(
                 "Prices per million tokens\nInput {}\nOutput {}",
@@ -1280,8 +1279,15 @@ impl Picker {
             )
         );
         frame.text(right, stats_y, &context, stats_w, ink);
+        let list_price = model.price_in.is_some() && model.price_out.is_some();
         if let Some(label) = billing_label(provider.billing) {
             frame.text(right, stats_y + 1, label, stats_w, muted);
+            if list_price {
+                let input = format!("List in  {}", price(model.price_in));
+                let output = format!("List out {}", price(model.price_out));
+                frame.text(right, stats_y + 2, &input, stats_w, ink);
+                frame.text(right, stats_y + 3, &output, stats_w, ink);
+            }
         } else {
             let input = format!("Input    {}", price(model.price_in));
             let output = format!("Output   {}", price(model.price_out));

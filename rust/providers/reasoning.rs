@@ -133,22 +133,12 @@ fn known_efforts(provider: &str, model: &str) -> &'static [ReasoningEffort] {
         ("groq", "openai/gpt-oss-20b" | "openai/gpt-oss-120b") => &[Low, Medium, High],
         ("groq", "qwen/qwen3.8-27b") => &[Off, Low, Medium, High],
         ("groq", "meta-models/muse-spark-open") => &[Low, Medium, High, XHigh],
-        ("zai" | "zai-coding", "glm-4.6" | "glm-4.7" | "glm-5" | "glm-5.1") => &[Off, On],
-        ("zai" | "zai-coding", "glm-5.2") => &[Off, High, Max],
-        ("zai" | "zai-coding", "glm-5.3" | "glm-5.3-flash" | "glm-5.4") => &[Low, High, Max],
+        ("zai-coding", "glm-4.6" | "glm-4.7" | "glm-5" | "glm-5.1") => &[Off, On],
+        ("zai-coding", "glm-5.2") => &[Off, High, Max],
+        ("zai-coding", "glm-5.3" | "glm-5.3-flash" | "glm-5.4") => &[Low, High, Max],
         ("ollama", "gpt-oss:20b" | "gpt-oss:120b" | "gpt-oss:20b-cloud" | "gpt-oss:120b-cloud") => {
             &[Low, Medium, High]
         }
-        ("meta", "muse-wonder-1.0" | "muse-spark-1.3" | "muse-ember-1.0") => {
-            &[Minimal, Low, Medium, High, XHigh, Max]
-        }
-        (
-            "meta",
-            "muse-spark-1.3-contributor"
-            | "muse-spark-1.2-contributor"
-            | "muse-spark-1.2"
-            | "muse-spark-1.1",
-        ) => &[Minimal, Low, Medium, High, XHigh],
         _ => &[],
     }
 }
@@ -250,7 +240,7 @@ pub(super) fn apply_reasoning(member: &Member, fields: &mut Map<String, Value>) 
             fields.entry("provider").or_insert_with(|| json!({}))["require_parameters"] =
                 json!(true);
         }
-        "zai" | "zai-coding" => {
+        "zai-coding" => {
             let thinking = if effort == Off { "disabled" } else { "enabled" };
             fields.insert("thinking".into(), json!({"type": thinking}));
             if !matches!(effort, Off | On) {

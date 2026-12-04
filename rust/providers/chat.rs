@@ -58,7 +58,7 @@ pub fn writer_spec(member: &Member) -> WriterSpec {
     spec.extra_body = match member.provider.as_str() {
         "groq" if model.contains("gpt-oss") => Some(json!({"reasoning_effort": "low"})),
         "groq" if model.contains("qwen3") => Some(json!({"reasoning_effort": "none"})),
-        "zai" | "zai-coding" => Some(json!({"thinking": {"type": "disabled"}})),
+        "zai-coding" => Some(json!({"thinking": {"type": "disabled"}})),
         "ollama" | "opencode-go" => Some(json!({
             "reasoning_effort": if model.contains("gpt-oss") {"low"} else {"none"}
         })),
@@ -98,7 +98,6 @@ enum OptionalField {
     ExtraBody,
     ResponseFormat,
     StreamOptions,
-    Temperature,
 }
 
 impl OptionalField {
@@ -107,7 +106,6 @@ impl OptionalField {
             Self::ExtraBody => "extra_body",
             Self::ResponseFormat => "response_format",
             Self::StreamOptions => "stream_options",
-            Self::Temperature => "temperature",
         }
     }
 }
@@ -149,7 +147,7 @@ impl ChatGenerator {
             key,
             system_override,
             profile,
-            fixture_url.as_deref().unwrap_or(&prov.base()?),
+            fixture_url.as_deref().unwrap_or(prov.base_url),
         )
     }
 
@@ -161,7 +159,7 @@ impl ChatGenerator {
         profile: &str,
         base_url: &str,
     ) -> Result<Self, ProviderError> {
-        if let Some(problem) = member.problem() {
+        if let Some(problem) = member.call_problem() {
             return Err(ProviderError::new("ValueError", problem));
         }
         let provided_system = system_override.filter(|system| !system.is_empty());
@@ -186,14 +184,8 @@ impl ChatGenerator {
         let session = provider(&member.provider)
             .and_then(|p| p.session_header)
             .map(|name| (name, format!("deslopify-me-{}", uuid::Uuid::new_v4())));
-        let redirect = if member.provider == "anthropic" {
-            // reqwest strips Bearer authorization on cross-origin redirects, but an x-api-key
-            // header is provider-specific.
-            reqwest::redirect::Policy::none()
-        } else {
-            reqwest::redirect::Policy::limited(20)
-        };
-        let mut client = http::client_builder(Duration::from_secs(35), 100)?.redirect(redirect);
+        let mut client = http::client_builder(Duration::from_secs(35), 100)?
+            .redirect(reqwest::redirect::Policy::limited(20));
         if provider(&member.provider).is_some_and(|p| p.billing == "local") {
             client = client.no_proxy();
         }
@@ -202,15 +194,7 @@ impl ChatGenerator {
         })?;
         Ok(Self {
             client,
-            endpoint: format!(
-                "{}/{}",
-                base_url.trim_end_matches('/'),
-                if member.provider == "anthropic" {
-                    "messages"
-                } else {
-                    "chat/completions"
-                }
-            ),
+            endpoint: format!("{}/chat/completions", base_url.trim_end_matches('/')),
             key: key.to_owned(),
             model: member.model.clone(),
             system,
@@ -240,13 +224,6 @@ impl ChatGenerator {
     }
 
     fn request(&self, prompt: &str, temperature: f64) -> (Value, Vec<OptionalField>) {
-        if self.member.provider == "anthropic" {
-            return (
-                json!({"model":self.model, "system":self.system, "max_tokens":self.spec.max_tokens,
-                "messages":[{"role":"user","content":prompt}]}),
-                vec![],
-            );
-        }
         let dropped = self.dropped.lock().unwrap();
         let mut fields = Map::new();
         fields.insert("model".into(), json!(self.model));
@@ -258,13 +235,8 @@ impl ChatGenerator {
                 {"role": "user", "content": prompt},
             ]),
         );
-        let max_field = if self.member.provider == "openai" {
-            "max_completion_tokens"
-        } else {
-            "max_tokens"
-        };
         fields.insert(
-            max_field.into(),
+            "max_tokens".into(),
             json!(reasoning::output_budget(&self.member, self.spec.max_tokens)),
         );
 
@@ -281,13 +253,8 @@ impl ChatGenerator {
             present.push(OptionalField::StreamOptions);
             fields.insert("stream_options".into(), json!({"include_usage": true}));
         }
-        if reasoning::allows_temperature(&self.member)
-            && !dropped.contains(&OptionalField::Temperature)
-        {
+        if reasoning::allows_temperature(&self.member) {
             fields.insert("temperature".into(), json!(temperature));
-            if self.member.provider == "openai" {
-                present.push(OptionalField::Temperature);
-            }
         }
         if !dropped.contains(&OptionalField::ExtraBody)
             && let Some(extra) = self.spec.extra_body.as_ref().and_then(Value::as_object)
@@ -399,11 +366,7 @@ impl ChatGenerator {
             .header("X-Stainless-Retry-Count", "0")
             .header("X-Stainless-Read-Timeout", "35")
             .body(crate::json::compact(body, false));
-        if self.member.provider == "anthropic" {
-            request = request
-                .header("x-api-key", &self.key)
-                .header("anthropic-version", "2023-06-01");
-        } else if !self.key.is_empty() {
+        if !self.key.is_empty() {
             request = request.bearer_auth(&self.key);
         }
         if let Some((name, value)) = &self.session {
@@ -457,29 +420,6 @@ impl ChatGenerator {
             );
             error.http_message = Some(redact(&full_message, &self.key));
             return Err(error);
-        }
-        if self.member.provider == "anthropic" {
-            let mut bytes = Vec::new();
-            body.read_to_end(&mut bytes).await.map_err(body_error)?;
-            let payload: Value = serde_json::from_slice(&bytes).map_err(|_| {
-                ProviderError::new("JSONDecodeError", "Invalid Anthropic response.")
-            })?;
-            let text: String = payload["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|part| part["type"] == "text")
-                .filter_map(|part| part["text"].as_str())
-                .collect();
-            sink(&text);
-            return Ok(StreamResult {
-                text,
-                first: Some(started.elapsed().as_secs_f64()),
-                usage: Some(
-                    json!({"prompt_tokens":payload["usage"]["input_tokens"], "completion_tokens":payload["usage"]["output_tokens"]}),
-                ),
-                finish_reason: payload["stop_reason"].as_str().map(str::to_owned),
-            });
         }
         let mut decoder = SseDecoder::default();
         let mut result = StreamResult::default();

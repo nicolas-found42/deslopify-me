@@ -236,9 +236,6 @@ impl Provider {
         if let Some(cli) = self.cli {
             return cli.executable().is_none().then(|| cli.install_hint());
         }
-        if self.id == "custom" {
-            return self.base().err().map(|error| error.message);
-        }
         (!self.env.is_empty() && self.key().is_none()).then(|| {
             format!(
                 "{} is not set. Set it and reopen the app from that terminal.",
@@ -255,8 +252,6 @@ impl Provider {
         match (self.cli.is_some(), self.id, self.ready()) {
             (true, _, true) => "CLI installed",
             (true, _, false) => "CLI missing",
-            (_, "custom", true) => "URL set",
-            (_, "custom", false) => "URL needed",
             (_, _, _) if self.env.is_empty() => "Local server",
             (_, _, true) => "API key found",
             _ => "API key missing",
@@ -275,30 +270,6 @@ impl Provider {
             || self.connection_label().into(),
             |cli| format!("CLI installed. If asked to sign in, {}", cli.signin),
         )
-    }
-
-    fn base(&self) -> Result<String, ProviderError> {
-        if self.id != "custom" {
-            return Ok(self.base_url.into());
-        }
-        let invalid = || {
-            ProviderError::new(
-                "ProviderError",
-                "Set DESLOP_CUSTOM_BASE_URL to your OpenAI-compatible API base URL (for example http://127.0.0.1:8000/v1) and reopen the app.",
-            )
-        };
-        let value = std::env::var("DESLOP_CUSTOM_BASE_URL").map_err(|_| invalid())?;
-        let url = reqwest::Url::parse(value.trim()).map_err(|_| invalid())?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(invalid());
-        }
-        Ok(url.as_str().trim_end_matches('/').into())
     }
 
     const fn api(
@@ -361,19 +332,6 @@ pub static PROVIDERS: &[Provider] = &[
         default_model: None,
     },
     Provider {
-        id: "zai",
-        label: "Z.ai",
-        env: &["ZAI_API_KEY"],
-        base_url: "https://api.z.ai/api/paas/v4",
-        models_url: "https://api.z.ai/api/paas/v4/models",
-        billing: "metered",
-        concurrency: Some(3),
-        note: "pay-as-you-go API; needs a balance",
-        session_header: None,
-        cli: None,
-        default_model: None,
-    },
-    Provider {
         id: "zai-coding",
         label: "Z.ai Coding Plan",
         env: &["ZAI_API_KEY"],
@@ -400,19 +358,6 @@ pub static PROVIDERS: &[Provider] = &[
         default_model: None,
     },
     Provider {
-        id: "meta",
-        label: "Meta Model API",
-        env: &["META_MUSE_API_KEY", "MODEL_API_KEY"],
-        base_url: "https://api.meta.ai/v1",
-        models_url: "https://api.meta.ai/v1/models",
-        billing: "metered",
-        concurrency: Some(4),
-        note: "",
-        session_header: None,
-        cli: None,
-        default_model: None,
-    },
-    Provider {
         id: "opencode-go",
         label: "OpenCode Go",
         env: &["OPENCODE_API_KEY"],
@@ -426,49 +371,6 @@ pub static PROVIDERS: &[Provider] = &[
         note: "subscription with 5-hour, weekly and monthly usage limits; each writer sends its own stable session ID",
     },
     Provider::api(
-        "deepseek",
-        "DeepSeek",
-        &["DEEPSEEK_API_KEY"],
-        "https://api.deepseek.com/v1",
-        "metered",
-        Some("deepseek-chat"),
-    ),
-    Provider::api(
-        "openai",
-        "OpenAI",
-        &["OPENAI_API_KEY"],
-        "https://api.openai.com/v1",
-        "metered",
-        Some("gpt-5"),
-    ),
-    Provider::api(
-        "anthropic",
-        "Anthropic",
-        &["ANTHROPIC_API_KEY"],
-        "https://api.anthropic.com/v1",
-        "metered",
-        None,
-    ),
-    Provider::api(
-        "mistral",
-        "Mistral",
-        &["MISTRAL_API_KEY"],
-        "https://api.mistral.ai/v1",
-        "metered",
-        Some("ministral-8b-latest"),
-    ),
-    Provider {
-        session_header: Some("x-opencode-session"),
-        ..Provider::api(
-            "opencode-console",
-            "OpenCode Console",
-            &["OPENCODE_API_KEY"],
-            "https://opencode.ai/inference/openai/v1",
-            "metered",
-            Some("deepseek-v4.1-flash"),
-        )
-    },
-    Provider::api(
         "ollama-local",
         "Ollama (local)",
         &[],
@@ -476,38 +378,11 @@ pub static PROVIDERS: &[Provider] = &[
         "local",
         None,
     ),
-    Provider::api(
-        "lmstudio",
-        "LM Studio (local)",
-        &[],
-        "http://127.0.0.1:1234/v1",
-        "local",
-        None,
-    ),
-    Provider::api(
-        "llamacpp",
-        "llama.cpp (local)",
-        &[],
-        "http://127.0.0.1:8080/v1",
-        "local",
-        None,
-    ),
-    Provider::api(
-        "custom",
-        "Custom API",
-        &["DESLOP_CUSTOM_API_KEY"],
-        "",
-        "metered",
-        None,
-    ),
     Provider::command("claude", "Claude (subscription)", subprocess::CLAUDE),
     Provider::command("codex", "ChatGPT (subscription)", subprocess::CODEX),
-    Provider::command("cursor", "Cursor Agent", subprocess::CURSOR),
     Provider::command("kimi", "Kimi Code", subprocess::KIMI),
     Provider::command("antigravity", "Antigravity CLI", subprocess::ANTIGRAVITY),
     Provider::command("opencode", "OpenCode CLI", subprocess::OPENCODE),
-    Provider::command("zcode", "ZCode CLI", subprocess::ZCODE),
-    Provider::command("omp", "Oh My Pi", subprocess::OMP),
     Provider::command("muse", "Muse Code", subprocess::MUSE),
     Provider::command("vibe", "Mistral Vibe", subprocess::VIBE),
 ];
@@ -578,23 +453,6 @@ fn fixture_openrouter_base() -> Result<Option<String>, ProviderError> {
 
 pub fn provider_status() -> Vec<(&'static Provider, bool)> {
     PROVIDERS.iter().map(|p| (p, p.ready())).collect()
-}
-
-pub fn static_price(provider: &str, model: &str) -> Option<(f64, f64)> {
-    Some(match (provider, model) {
-        ("zai", "glm-4.5" | "glm-4.6" | "glm-4.7") => (0.6, 2.2),
-        ("zai", "glm-4.5-air") => (0.2, 1.1),
-        ("zai", "glm-5") => (1.0, 3.2),
-        ("zai", "glm-5.1" | "glm-5.2" | "glm-5.3") => (1.4, 4.4),
-        ("zai", "glm-5.3-flash") => (0.15, 0.5),
-        ("zai", "glm-5.3-flashx" | "glm-5.3-flashx-legal") => (0.37, 1.25),
-        ("zai", "glm-4.5-flash" | "glm-4.7-flash") => (0.0, 0.0),
-        ("meta", "muse-ember-1.0") => (0.10, 0.50),
-        ("meta", "muse-spark-1.3") => (1.25, 4.25),
-        ("meta", "muse-spark-1.3-contributor") => (0.10, 0.20),
-        ("meta", "muse-wonder-1.0") => (4.0, 20.0),
-        _ => return None,
-    })
 }
 
 pub fn parse_spec(spec: &str) -> (&str, &str) {
@@ -700,13 +558,6 @@ impl Member {
         price_in: Option<f64>,
         price_out: Option<f64>,
     ) -> Self {
-        let (price_in, price_out) = if provider(provider_id).map(|p| p.billing) == Some("metered")
-            && (price_in.is_none() || price_out.is_none())
-        {
-            static_price(provider_id, model).map_or((None, None), |(a, b)| (Some(a), Some(b)))
-        } else {
-            (price_in, price_out)
-        };
         Self {
             provider: provider_id.to_owned(),
             model: model.to_owned(),
@@ -724,9 +575,20 @@ impl Member {
     }
 
     pub fn from_model(info: &ModelInfo) -> Self {
+        // A plan, CLI or local model is not billed by the token, so its list price stays
+        // in the picker instead of pricing the writer.
+        let per_token = !matches!(
+            provider(&info.provider).map(|p| p.billing),
+            Some("flat" | "external" | "local")
+        );
+        let (price_in, price_out) = if per_token {
+            (info.price_in, info.price_out)
+        } else {
+            (None, None)
+        };
         Self {
             reasoning_capabilities: info.reasoning_capabilities.clone(),
-            ..Self::from_parts(&info.provider, &info.id, info.price_in, info.price_out)
+            ..Self::from_parts(&info.provider, &info.id, price_in, price_out)
         }
     }
 
@@ -746,11 +608,18 @@ impl Member {
         }
     }
 
-    pub fn problem(&self) -> Option<String> {
+    /// Why this writer cannot be called at all. A missing price does not stop a call,
+    /// so Test team can try every model.
+    pub fn call_problem(&self) -> Option<String> {
         if provider(&self.provider).is_none() {
             return Some(format!("unknown writer provider {}", self.provider));
         }
-        if let Some(problem) = self.reasoning_effort_problem() {
+        self.reasoning_effort_problem()
+    }
+
+    /// Why this writer cannot join a run, which must count every writer's spend.
+    pub fn problem(&self) -> Option<String> {
+        if let Some(problem) = self.call_problem() {
             return Some(problem);
         }
         (self.billing() == "unpriced").then(|| {
@@ -889,12 +758,29 @@ fn per_million(value: &Value) -> Option<f64> {
         .then(|| format!("{unit:.6}").parse::<f64>().expect("decimal price"))
 }
 
+/// A price already in USD per million tokens.
+fn rate(value: &Value) -> Option<f64> {
+    numeric(value).filter(|n| n.is_finite() && *n >= 0.0)
+}
+
 pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
     let list = if payload.is_object() {
         &payload["data"]
     } else {
         payload
     };
+    // Ollama Cloud lists each model's context window in a separate `models` array.
+    let ollama_contexts: HashMap<&str, i64> = payload["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            Some((
+                model["slug"].as_str()?,
+                model["context_window"].as_i64().filter(|n| *n > 0)?,
+            ))
+        })
+        .collect();
     let mut models: Vec<_> = list
         .as_array()
         .into_iter()
@@ -905,29 +791,9 @@ pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
             }
             let mut info = ModelInfo::new(provider.id, value_text(&model["id"]));
             info.reasoning_capabilities = ReasoningCapabilities::from_catalog(provider.id, model);
+            // Every listed model stays, whatever it outputs: the picker shows the full catalog.
             match provider.id {
                 OPENROUTER | "groq" => {
-                    let outputs = if provider.id == OPENROUTER {
-                        &model["architecture"]["output_modalities"]
-                    } else {
-                        &model["output_modalities"]
-                    };
-                    if let Some(outputs) = outputs.as_array().filter(|outputs| !outputs.is_empty())
-                    {
-                        let text = Value::String("text".into());
-                        if !outputs.contains(&text) || (provider.id == "groq" && outputs.len() != 1)
-                        {
-                            return None;
-                        }
-                    }
-                    if (provider.id == OPENROUTER && info.id.ends_with(":batch"))
-                        || (provider.id == "groq"
-                            && ["guard", "whisper", "orpheus"]
-                                .iter()
-                                .any(|word| info.id.contains(word)))
-                    {
-                        return None;
-                    }
                     if truthy(&model["name"]) {
                         info.name = value_text(&model["name"]);
                     }
@@ -939,46 +805,20 @@ pub fn parse_models(provider: &Provider, payload: &Value) -> Vec<ModelInfo> {
                     info.price_in = per_million(&model["pricing"]["prompt"]);
                     info.price_out = per_million(&model["pricing"]["completion"]);
                 }
-                "anthropic" => {
-                    info.name = model["display_name"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned();
-                }
-                "ollama-local"
-                    if info.id.starts_with("all-minilm") || info.id.contains("embed") =>
-                {
-                    return None;
-                }
-                "meta" => {
-                    let name = info.id.strip_prefix("muse-")?;
-                    if name.starts_with("image") || name.starts_with("voice") {
-                        return None;
+                "opencode-go" => {
+                    if truthy(&model["name"]) {
+                        info.name = value_text(&model["name"]);
                     }
+                    info.context = model["limit"]["context"].as_i64().filter(|n| *n > 0);
+                    // List prices, which set how fast each call uses up the plan's allowance.
+                    info.price_in = rate(&model["cost"]["text"]["input"]["price"]);
+                    info.price_out = rate(&model["cost"]["text"]["output"]["price"]);
                 }
-                _ => {}
+                _ => info.context = ollama_contexts.get(info.id.as_str()).copied(),
             }
             Some(info)
         })
         .collect();
-    if provider.id == "zai" {
-        for id in ["glm-4.7-flash", "glm-4.5-flash"] {
-            if !models.iter().any(|info| info.id == id) {
-                models.push(ModelInfo::new(provider.id, id.into()));
-            }
-        }
-    }
-    if provider.billing == "metered" {
-        for info in &mut models {
-            if (info.price_in.is_none() || info.price_out.is_none())
-                && let Some((input, output)) =
-                    static_price(provider.id.trim_end_matches("-coding"), &info.id)
-            {
-                info.price_in = Some(input);
-                info.price_out = Some(output);
-            }
-        }
-    }
     models.sort_by_cached_key(|info| info.id.to_lowercase());
     models
 }
@@ -999,8 +839,22 @@ pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, P
     if let Some(problem) = provider.setup_problem() {
         return Err(ProviderError::new("ProviderError", problem));
     }
-    let mut models = if provider.cli.is_some() {
-        vec![]
+    let mut models = if let Some(cli) = provider.cli {
+        let mut models: Vec<_> = cli
+            .served_models()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|served| {
+                let mut info = ModelInfo::new(provider.id, served.id);
+                info.name = served.name;
+                info.context = served.context;
+                (info.price_in, info.price_out) = served.price.unzip();
+                info
+            })
+            .collect();
+        models.sort_by_cached_key(|info| info.id.to_lowercase());
+        models.dedup_by(|a, b| a.id == b.id);
+        models
     } else {
         let fixture_url = match provider.id {
             OPENROUTER => fixture_openrouter_base()?,
@@ -1011,12 +865,17 @@ pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, P
         let url = if let Some(base) = fixture_url {
             format!("{base}/v1/models")
         } else if provider.models_url.is_empty() {
-            format!("{}/models", provider.base()?)
+            format!("{}/models", provider.base_url)
         } else {
             provider.models_url.into()
         };
         match list_models_at(provider, &url, &provider.key().unwrap_or_default()) {
-            Ok(models) => models,
+            Ok(mut models) => {
+                if provider.id == "ollama-local" {
+                    add_local_contexts(provider, &url, &mut models);
+                }
+                models
+            }
             Err(error)
                 if provider.default_model.is_none()
                     || error.status_code == Some(401)
@@ -1027,8 +886,9 @@ pub fn list_models(provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>, P
             Err(_) => vec![],
         }
     };
-    if models.is_empty()
+    if (models.is_empty() || provider.cli.is_some())
         && let Some(id) = provider.default_model
+        && !models.iter().any(|info| info.id == id)
     {
         let mut model = ModelInfo::new(provider.id, id.into());
         if id == "default" {
@@ -1079,6 +939,29 @@ pub(crate) fn lookup_model_reasoning(
         .find(|info| info.id == model))
 }
 
+/// Local Ollama gives each model's context window only in its details.
+fn add_local_contexts(provider: &Provider, models_url: &str, models: &mut [ModelInfo]) {
+    let Some(base) = models_url.strip_suffix("/v1/models") else {
+        return;
+    };
+    let url = format!("{base}/api/show");
+    for model in models {
+        let body = serde_json::json!({"model": model.id});
+        if let Ok(show) = catalog_json(provider, &url, "", Some(&body)) {
+            model.context = show_context(&show);
+        }
+    }
+}
+
+/// The model's maximum context from Ollama's `/api/show`, stored under its architecture.
+fn show_context(show: &Value) -> Option<i64> {
+    let info = &show["model_info"];
+    let architecture = info["general.architecture"].as_str().unwrap_or_default();
+    info[format!("{architecture}.context_length")]
+        .as_i64()
+        .filter(|n| *n > 0)
+}
+
 fn catalog_json(
     provider: &Provider,
     url: &str,
@@ -1115,9 +998,6 @@ fn catalog_json(
         .no_deflate()
         .no_zstd()
         .retry(reqwest::retry::never());
-    if provider.id == "anthropic" {
-        builder = builder.redirect(reqwest::redirect::Policy::none());
-    }
     if provider.billing == "local" {
         builder = builder.no_proxy();
     }
@@ -1136,11 +1016,7 @@ fn catalog_json(
     .header("User-Agent", "deslopify-me")
     .header("Accept", "application/json")
     .header("Connection", "close");
-    if provider.id == "anthropic" {
-        request = request
-            .header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01");
-    } else if !key.is_empty() {
+    if !key.is_empty() {
         request = request.bearer_auth(key);
     }
     let response = request.send().map_err(unreachable)?;
@@ -1177,6 +1053,9 @@ pub(crate) fn writer_generators(
     members
         .into_iter()
         .map(|member| {
+            if let Some(problem) = member.problem() {
+                return Err(ProviderError::new("ValueError", problem));
+            }
             let key = provider(&member.provider)
                 .and_then(Provider::key)
                 .unwrap_or_default();

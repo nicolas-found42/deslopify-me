@@ -20,7 +20,7 @@ Open **Writer team**, select a writer with the arrow keys and press **e**. Choos
 
 Every writer needs a known price, because the run must count what it spends. A provider reports the cost of each call, bills tokens at a listed price, or charges a flat plan, shown as "plan". [Reference: providers](../reference/providers.md) says which.
 
-A model with no known price is refused until you give one with [`--price`](../reference/cli.md#--price). `=free` counts it as free. `=skip` leaves its spend out of the cost estimate on purpose, and the report marks it "not counted".
+A run refuses a model with no known price until you give one with [`--price`](../reference/cli.md#--price). **Test team** still tries it, because a test is not part of a run's spend. `=free` counts it as free. `=skip` leaves its spend out of the cost estimate on purpose, and the report marks it "not counted".
 
 ## When a writer fails
 

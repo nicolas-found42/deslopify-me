@@ -31,7 +31,7 @@
       },
       {
         "options": ["--writers"],
-        "help": ["comma-", "separated writer models, each `provider:model` (providers: openrouter, groq, zai, zai-", "coding, ollama, meta, opencode-", "go); a bare id is an OpenRouter model"]
+        "help": ["comma-", "separated writer models, each `provider:model` (providers: openrouter, groq, zai-", "coding, ollama, opencode-", "go); a bare id is an OpenRouter model"]
       },
       {
         "options": ["--price"],

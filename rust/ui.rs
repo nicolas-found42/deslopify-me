@@ -967,7 +967,7 @@ impl<'a> App<'a> {
                 continue;
             }
             let key = provider.key().unwrap_or_default();
-            if let Some(problem) = member.problem() {
+            if let Some(problem) = member.call_problem() {
                 self.setup
                     .writer_status
                     .insert(spec, format!("Test skipped\n{problem}"));
@@ -1335,6 +1335,9 @@ fn test_error(error: &providers::ProviderError, key: &str) -> String {
         }
         Some(403 | 404) => "Check if your provider account can use this model.",
         Some(429) => "The provider limited this call. Wait and try again.",
+        _ if error.name == "RateLimitError" => {
+            "The provider limited this call. Wait and try again."
+        }
         _ => "Check the provider message and try again.",
     };
     if reason.is_empty() {
@@ -1604,6 +1607,18 @@ mod tests {
         drop(send);
         assert!(!app.poll_writer_checks());
         assert!(!app.waiting_for_background());
+    }
+
+    #[test]
+    fn cli_rate_limits_get_rate_limit_guidance_without_a_status_code() {
+        let error = crate::providers::ProviderError::new(
+            "RateLimitError",
+            "Cursor Agent reached a rate limit.",
+        );
+        assert_eq!(
+            super::test_error(&error, ""),
+            "Test failed\nThe provider limited this call. Wait and try again.\nCursor Agent reached a rate limit."
+        );
     }
 
     #[test]

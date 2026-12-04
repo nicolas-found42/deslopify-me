@@ -381,7 +381,7 @@ fn explicit_effort_survives_an_optional_field_retry_and_a_rejection_is_reported(
 #[test]
 fn provider_specific_reasoning_fields_share_the_writer_entry_point() {
     let (url, worker) = fixture(4, |_, _| writer_reply());
-    let mut toggle = Member::from_spec("zai:glm-4.7").with_price(None, None, true);
+    let mut toggle = Member::from_spec("zai-coding:glm-4.7");
     toggle.reasoning_effort = Some(ReasoningEffort::Off);
     let mut named = Member::from_spec("zai-coding:glm-5.4");
     named.reasoning_effort = Some(ReasoningEffort::High);
@@ -811,7 +811,76 @@ fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
 }
 
 #[test]
-fn model_listings_filter_capabilities_and_apply_published_prices() {
+fn plan_catalogs_supply_context_and_list_prices_that_never_price_the_writer() {
+    let go = parse_models(
+        provider("opencode-go").unwrap(),
+        &json!({"data": [{
+            "id": "glm-5.4", "name": "GLM-5.4", "limit": {"context": 1000000, "output": 131072},
+            "cost": {"text": {"input": {"price": 1.4, "cache": {"read": 0.26}}, "output": {"price": 4.4}}}
+        }]}),
+    );
+    assert_eq!(
+        (
+            go[0].name.as_str(),
+            go[0].context,
+            go[0].price_in,
+            go[0].price_out
+        ),
+        ("GLM-5.4", Some(1_000_000), Some(1.4), Some(4.4))
+    );
+    let member = Member::from_model(&go[0]);
+    assert_eq!(
+        (member.billing(), member.price_in, member.price_out),
+        ("flat", None, None)
+    );
+
+    let cloud = parse_models(
+        provider("ollama").unwrap(),
+        &json!({
+            "data": [{"id": "glm-5.4"}, {"id": "ergo"}],
+            "models": [{"slug": "glm-5.4", "context_window": 1048576, "max_context_window": 1048576}]
+        }),
+    );
+    assert_eq!(
+        cloud
+            .iter()
+            .map(|m| (m.id.as_str(), m.context))
+            .collect::<Vec<_>>(),
+        [("ergo", None), ("glm-5.4", Some(1_048_576))]
+    );
+}
+
+#[test]
+fn local_ollama_reads_each_context_window_from_model_details() {
+    let (url, worker) = fixture(2, |_, request| {
+        assert_eq!(request.line.trim(), "POST /api/show HTTP/1.1");
+        assert!(!request.headers.contains_key("authorization"));
+        let model = serde_json::from_str::<Value>(&request.body).unwrap()["model"].clone();
+        if model == "qwen3:0.6b" {
+            json_response(json!({"model_info": {
+                "general.architecture": "qwen3", "qwen3.context_length": 40960, "qwen3.block_count": 28
+            }}))
+        } else {
+            json_response(json!({"model_info": {}}))
+        }
+    });
+    let local = provider("ollama-local").unwrap();
+    let mut models = vec![
+        ModelInfo::new("ollama-local", "qwen3:0.6b".into()),
+        ModelInfo::new("ollama-local", "gemma4:26b".into()),
+    ];
+    add_local_contexts(local, &format!("{url}/v1/models"), &mut models);
+    worker.join().unwrap();
+    assert_eq!((models[0].context, models[1].context), (Some(40960), None));
+    // Ollama Cloud's details use an empty architecture prefix.
+    assert_eq!(
+        show_context(&json!({"model_info": {".context_length": 1048576}})),
+        Some(1_048_576)
+    );
+}
+
+#[test]
+fn model_listings_keep_every_served_model_and_apply_published_prices() {
     let (url, worker) = fixture(1, |_, _| {
         json_response(json!({"data": [
             {"id":"openai/gpt-oss-20b","name":"GPT OSS","context_window":131072,"pricing":{"prompt":"0.000000075","completion":"0.00000030"}},
@@ -827,28 +896,23 @@ fn model_listings_filter_capabilities_and_apply_published_prices() {
     assert_eq!(requests[0].headers["user-agent"], "deslopify-me");
     assert_eq!(
         models.iter().map(|model| model.spec()).collect::<Vec<_>>(),
-        ["groq:openai/gpt-oss-20b", "groq:qwen/qwen3-32b"]
+        [
+            "groq:openai/gpt-oss-20b",
+            "groq:qwen/qwen3-32b",
+            "groq:speak-example",
+            "groq:whisper-large-v3"
+        ]
     );
     assert_eq!(
         (models[0].price_in, models[0].price_out, models[0].context),
         (Some(0.075), Some(0.30), Some(131072))
     );
     assert_eq!(Member::from_model(&models[0]).billing(), "tokens");
-    assert_eq!(Member::from_model(&models[1]).billing(), "unpriced");
+    let unpriced = Member::from_model(&models[1]);
+    assert_eq!(unpriced.billing(), "unpriced");
+    assert_eq!(unpriced.call_problem(), None, "Test team can still call it");
+    assert!(unpriced.problem().unwrap().contains("no known price"));
 
-    let zai = provider("zai").unwrap();
-    let models = parse_models(zai, &json!({"data":[{"id":"glm-5.3-flash"}]}));
-    assert_eq!(
-        models
-            .iter()
-            .map(|model| (model.id.as_str(), model.price_in, model.price_out))
-            .collect::<Vec<_>>(),
-        [
-            ("glm-4.5-flash", Some(0.0), Some(0.0)),
-            ("glm-4.7-flash", Some(0.0), Some(0.0)),
-            ("glm-5.3-flash", Some(0.15), Some(0.5))
-        ]
-    );
     assert_eq!(parse_spec("ollama:gpt-oss:20b"), ("ollama", "gpt-oss:20b"));
     assert_eq!(
         parse_spec("google/gemini:free"),
@@ -1316,7 +1380,7 @@ async fn catalog_requests_identity_and_closes_connection() {
     tokio::time::timeout(Duration::from_secs(3), async {
         let result = tokio::task::spawn_blocking(move || {
             list_models_at(
-                provider("zai").unwrap(),
+                provider("zai-coding").unwrap(),
                 &format!("{url}/v1/models"),
                 "synthetic",
             )
@@ -1458,59 +1522,6 @@ fn endpoint_resolution_cannot_promote_injected_provenance() {
             "child did not run the requested check"
         );
     }
-}
-
-#[test]
-fn anthropic_uses_native_messages_and_model_catalog_authentication() {
-    let (url, worker) = fixture(2, |index, _| {
-        if index == 0 {
-            json_response(json!({"data": [{"id": "claude-test", "display_name": "Claude Test"}]}))
-        } else {
-            json_response(json!({
-                "content": [
-                    {"type": "thinking", "thinking": "hidden"},
-                    {"type": "text", "text": "{\"text\":\"A clear sentence.\",\"change\":\"Clarified.\"}"}
-                ],
-                "usage": {"input_tokens": 100, "output_tokens": 50},
-                "stop_reason": "end_turn"
-            }))
-        }
-    });
-    let member = Member::from_spec("anthropic:claude-test").with_price(Some(2.0), Some(4.0), false);
-    let models = list_models_at(
-        provider("anthropic").unwrap(),
-        &format!("{url}/models"),
-        "synthetic",
-    )
-    .unwrap();
-    assert_eq!(models[0].spec(), member.spec());
-    let writer = ChatGenerator::for_member_at(
-        &member,
-        "synthetic",
-        Some("Edit the draft."),
-        "general",
-        &url,
-    )
-    .unwrap();
-    let reply = writer.rewrite("Draft", 0.2, |_| {}).unwrap();
-    assert_eq!(reply.text, "A clear sentence.");
-    assert_eq!(reply.cost, 0.0004);
-    let requests = worker.join().unwrap();
-    assert_eq!(requests[0].line, "GET /models HTTP/1.1");
-    assert_eq!(requests[1].line, "POST /messages HTTP/1.1");
-    for request in &requests {
-        assert_eq!(request.headers["x-api-key"], "synthetic");
-        assert_eq!(request.headers["anthropic-version"], "2023-06-01");
-        assert!(!request.headers.contains_key("authorization"));
-    }
-    let body: Value = serde_json::from_str(&requests[1].body).unwrap();
-    assert_eq!(body["messages"], json!([{"role":"user","content":"Draft"}]));
-    assert!(
-        body["system"]
-            .as_str()
-            .unwrap()
-            .starts_with("Edit the draft.")
-    );
 }
 
 #[test]
