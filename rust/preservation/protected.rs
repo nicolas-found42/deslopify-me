@@ -1,14 +1,18 @@
 //! Protected Markdown ranges and the offset-preserving views derived from them.
 
-use super::{IndexedText, Span, compile, is_blank, is_space, kind_of, lines, matches, trim};
+use super::{
+    IndexedText, Span, compile, is_blank, is_line_break, is_space, kind_of, lines, matches, trim,
+};
 use fancy_regex::Regex;
 use focaccia::CaseFold;
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
 
 patterns! {
     FENCE_OPEN = r"^ {0,3}(`{3,}|~{3,})([^\n]*)";
     HEADING = r"(?m)^ {0,3}(#{1,6})\s+(.+?)\s*$";
+    SETEXT_UNDERLINE = r"\A {0,3}(?:=+|-+)[ \t]*\z";
     REFERENCES = r"(?i)\A(?:\d+[.)]?\s+)?(?:references|sources|b[iİı]bl[iİı]ography|works c[iİı]ted)\s*\z";
     TABLE_DELIMITER = r"\A {0,3}\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\z";
     QUOTE_MARKER = r"^ {0,3}>";
@@ -126,25 +130,63 @@ fn add_table_and_quote_blocks<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>)
     }
 }
 
-fn add_headings<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
-    let headings: Vec<_> = HEADING
+fn add_headings_and_indented_code<'a>(text: &'a str, candidates: &mut Vec<Span<'a>>) {
+    let mut headings: Vec<_> = HEADING
         .captures_iter(text)
         .map(|capture| capture.expect("heading regex match"))
-        .filter(|captures| {
-            let heading = captures.get(0).unwrap();
-            !covered(heading.start(), heading.end(), candidates)
+        .map(|captures| {
+            let heading = captures.get(0).expect("whole heading");
+            let title = captures.get(2).expect("heading title");
+            (heading.range(), captures[1].len(), title.as_str())
         })
         .collect();
-    for (index, captures) in headings.iter().enumerate() {
-        let heading = captures.get(0).unwrap();
-        if matches(&REFERENCES, trim(&captures[2]).trim_matches(['*', '_'])) {
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        if !matches!(
+            event,
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented) | Tag::Heading { .. })
+        ) || covered(range.start, range.end, candidates)
+        {
+            continue;
+        }
+        match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => {
+                let prefix = &text[..range.start];
+                let indent = prefix
+                    .rsplit_once(is_line_break)
+                    .map_or(prefix, |(_, line)| line);
+                let start = if indent.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
+                    range.start - indent.len()
+                } else {
+                    range.start
+                };
+                candidates.push(Span::new(text, "code", start, range.end));
+            }
+            Event::Start(Tag::Heading { level, .. }) => {
+                let source = text[range.clone()].trim_end_matches(is_line_break);
+                if let Some((title, underline)) = source.rsplit_once(is_line_break)
+                    && matches(&SETEXT_UNDERLINE, underline)
+                {
+                    headings.push((
+                        range.start..range.start + source.len(),
+                        level as usize,
+                        title,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    headings.retain(|(range, _, _)| !covered(range.start, range.end, candidates));
+    headings.sort_unstable_by_key(|(range, _, _)| range.start);
+    for (index, (heading, level, title)) in headings.iter().enumerate() {
+        if matches(&REFERENCES, trim(title).trim_matches(['*', '_'])) {
             let end = headings[index + 1..]
                 .iter()
-                .find(|next| next[1].len() <= captures[1].len())
-                .map_or(text.len(), |captures| captures.get(0).unwrap().start());
-            candidates.push(Span::new(text, "references", heading.start(), end));
+                .find(|(_, next_level, _)| next_level <= level)
+                .map_or(text.len(), |(range, _, _)| range.start);
+            candidates.push(Span::new(text, "references", heading.start, end));
         } else {
-            candidates.push(Span::new(text, "heading", heading.start(), heading.end()));
+            candidates.push(Span::new(text, "heading", heading.start, heading.end));
         }
     }
 }
@@ -233,7 +275,7 @@ fn detect<'a>(indexed: &IndexedText<'a>) -> Vec<Span<'a>> {
     let text = indexed.text;
     let mut candidates = code_blocks(text);
     add_table_and_quote_blocks(text, &mut candidates);
-    add_headings(text, &mut candidates);
+    add_headings_and_indented_code(text, &mut candidates);
     add_inline_code(text, &mut candidates);
     add_reference_links(text, &mut candidates);
     for (kind, pattern) in [

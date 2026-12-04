@@ -151,11 +151,21 @@ pub struct Snapshot {
     pub source_text: String,
     pub funnel: IndexMap<String, usize>,
     pub logq: VecDeque<(f64, String, String)>,
+    pub(crate) log_start: usize,
     pub stop_requested: bool,
     pub abort_requested: bool,
 }
 
 impl Snapshot {
+    pub(crate) fn logs_since(
+        &self,
+        cursor: &mut usize,
+    ) -> impl Iterator<Item = &(f64, String, String)> {
+        let skip = cursor.saturating_sub(self.log_start);
+        *cursor = self.log_start + self.logq.len();
+        self.logq.iter().skip(skip)
+    }
+
     pub(crate) fn is_finished(&self) -> bool {
         matches!(self.status.as_str(), "done" | "stopped" | "error")
     }
@@ -304,6 +314,7 @@ impl RunState {
             let mut state = self.lock();
             if state.logq.len() == 300 {
                 state.logq.pop_front();
+                state.log_start += 1;
             }
             state
                 .logq
@@ -395,5 +406,38 @@ impl RunState {
                 state.calls_jev += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_cursor_advances_after_the_buffer_wraps() {
+        let state = RunState::new(json!({}), None, "");
+        let mut cursor = 0;
+        for index in 0..300 {
+            state.log(index.to_string(), "");
+        }
+        let first = state.snapshot();
+        assert_eq!(first.logs_since(&mut cursor).count(), 300);
+        state.log("next", "");
+        let next = state.snapshot();
+        assert_eq!(
+            next.logs_since(&mut cursor)
+                .map(|(_, message, _)| message.as_str())
+                .collect::<Vec<_>>(),
+            ["next"]
+        );
+        assert_eq!(next.logs_since(&mut cursor).count(), 0);
+        for index in 0..301 {
+            state.log(index.to_string(), "");
+        }
+        let wrapped = state.snapshot();
+        let messages: Vec<_> = wrapped.logs_since(&mut cursor).collect();
+        assert_eq!(messages.len(), 300);
+        assert_eq!(messages[0].1, "1");
+        assert_eq!(messages[299].1, "300");
     }
 }

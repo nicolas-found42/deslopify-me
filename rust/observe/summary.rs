@@ -6,7 +6,6 @@ use super::{array, display, items, num, repr, selected, string, truth};
 use crate::math::{compensated_sum, round};
 
 pub(super) const WRITER_ERRORS: &[&str] = &["writer_transient", "writer_fatal", "writer_other"];
-const NOT_CALL: &[&str] = &["skipped", "cancelled", "unknown"];
 
 pub(super) const OUTCOMES: &[(&str, &str)] = &[
     ("skipped", "Writer skipped"),
@@ -66,12 +65,19 @@ impl Counts {
     }
 }
 
-fn is_call(attempt: &Value) -> bool {
-    !NOT_CALL.contains(&string(&attempt["outcome"]))
-}
-
-fn is_ok_call(attempt: &Value) -> bool {
-    is_call(attempt) && !WRITER_ERRORS.contains(&string(&attempt["outcome"]))
+fn writer_call_counts<'a>(attempts: impl IntoIterator<Item = &'a Value>) -> (u64, u64) {
+    attempts.into_iter().fold((0, 0), |(calls, ok), attempt| {
+        let failed = WRITER_ERRORS.contains(&string(&attempt["outcome"]));
+        // Older records can identify the primary call by its stage or error.
+        let primary = failed || attempt["stages"].get("writer").is_some();
+        let attempt_calls = attempt["writer_calls"]
+            .as_u64()
+            .unwrap_or(u64::from(primary));
+        let attempt_ok = attempt["writer_ok"]
+            .as_u64()
+            .unwrap_or(u64::from(primary && !failed));
+        (calls + attempt_calls, ok + attempt_ok.min(attempt_calls))
+    })
 }
 
 fn percentile(values: &[&Value], quantile: f64) -> Value {
@@ -158,9 +164,10 @@ fn writer_stats(tries: &[&Value]) -> Value {
         }
         [min, max]
     });
+    let (calls, ok) = writer_call_counts(tries.iter().copied());
     json!({
-        "calls": tries.iter().filter(|attempt| is_call(attempt)).count(),
-        "ok": tries.iter().filter(|attempt| is_ok_call(attempt)).count(),
+        "calls": calls,
+        "ok": ok,
         "errors": errors.most_common(usize::MAX),
         "skipped": tries.iter().filter(|attempt| attempt["outcome"] == "skipped").count(),
         "latency_p50": percentile(&latencies, 0.5),
@@ -246,8 +253,8 @@ fn parameter_stats(
 struct Validity<'a> {
     writer_unavailable: bool,
     needed_work: bool,
-    writer_calls: usize,
-    writer_ok: usize,
+    writer_calls: u64,
+    writer_ok: u64,
     outcome: &'a str,
     running: bool,
 }
@@ -393,8 +400,7 @@ pub fn summarize(events: &[Value], finished: bool) -> Value {
             audit_family.add(&AUDIT_SUFFIX.replace(key, ""));
         }
     }
-    let writer_calls = tries.iter().filter(|attempt| is_call(attempt)).count();
-    let writer_ok = tries.iter().filter(|attempt| is_ok_call(attempt)).count();
+    let (writer_calls, writer_ok) = writer_call_counts(tries.iter().copied());
     let writers = by_writer
         .into_iter()
         .map(|(name, attempts)| (name.to_owned(), writer_stats(&attempts)))

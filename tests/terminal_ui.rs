@@ -206,3 +206,28 @@ fn effort_stays_in_session_when_settings_cannot_be_saved() {
     term.send(b"\x11");
     term.wait_for_exit();
 }
+
+#[test]
+fn writer_removal_warns_when_settings_cannot_be_saved() {
+    let work = Scratch::new("terminal-remove-write-failure");
+    let folder = work.0.join("config/deslopify-me");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.json");
+    let saved = serde_json::json!({"settings_version":3,"team":[{
+        "provider":"openrouter","model":"parity/writer","price_in":0.05,"price_out":0.08
+    }]});
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let (mut term, _) = launch(&work, &[]).unwrap();
+    term.read_until("Text to edit", true);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    term.send(b"\t\r");
+    term.read_until("openrouter:parity/writer", true);
+    term.send(b"\t");
+    term.read_until("›1  writer", true);
+    term.send(b"d");
+    term.read_until("Could not save writer settings", true);
+    assert!(path.is_dir());
+    term.send(b"\x11");
+    term.wait_for_exit();
+}

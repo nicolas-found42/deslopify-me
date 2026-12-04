@@ -65,6 +65,8 @@ struct ActiveAttempt<'a> {
     begun: f64,
     mark: f64,
     finished: bool,
+    writer_calls: usize,
+    writer_ok: usize,
 }
 
 impl<'a> ActiveAttempt<'a> {
@@ -87,6 +89,8 @@ impl<'a> ActiveAttempt<'a> {
             begun,
             mark: begun,
             finished: false,
+            writer_calls: 0,
+            writer_ok: 0,
         }
     }
 
@@ -118,7 +122,8 @@ impl<'a> ActiveAttempt<'a> {
             "iteration": self.iteration, "k": candidate.k, "unit": self.island.key,
             "model": slot.model, "focus": slot.label, "temp": round(slot.temp, 2), "parent": slot.parent,
             "seconds": round(candidate.ended.unwrap() - self.begun, 2), "stages": self.stages,
-            "n_fail": candidate.n_fail, "reason": prefix(&candidate.reason, 300)
+            "n_fail": candidate.n_fail, "reason": prefix(&candidate.reason, 300),
+            "writer_calls": self.writer_calls, "writer_ok": self.writer_ok
         });
         let details = event.as_object_mut().unwrap();
         details.insert("outcome".into(), json!(self.result.outcome));
@@ -273,10 +278,10 @@ impl<A: EngineApi> Context<'_, A> {
         let state = self.state.clone();
         let k = task.attempt.key;
         let sink: StreamSink = Arc::new(move |fragment| state.stream(k, fragment));
-        let reply = self
-            .api
-            .rewrite(&slot.model, prompt, slot.temp, sink)
-            .await?;
+        let reply = self.api.rewrite(&slot.model, prompt, slot.temp, sink).await;
+        task.writer_calls += 1;
+        let reply = reply?;
+        task.writer_ok += 1;
         self.state
             .add_cost(check_cost(reply.cost, true)?, Some(&slot.model));
         timing(self.state, &slot.model, &reply);

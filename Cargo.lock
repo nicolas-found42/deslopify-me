@@ -432,6 +432,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "parquet",
+ "pulldown-cmark",
  "rand 0.9.5",
  "regex",
  "reqwest",

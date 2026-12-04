@@ -87,10 +87,9 @@ fn wait(run: &mut runner::Run) -> Result<String, String> {
     while run.alive() {
         if !stopping {
             let snap = run.state.snapshot();
-            for (time, msg, _) in snap.logq.iter().skip(shown) {
+            for (time, msg, _) in snap.logs_since(&mut shown) {
                 output::print_stderr(format_args!("[{time:5.1}s] {msg}"));
             }
-            shown = snap.logq.len();
         }
         if deadline.is_some_and(|until| Instant::now() >= until) {
             break;
@@ -111,7 +110,7 @@ fn wait(run: &mut runner::Run) -> Result<String, String> {
             }
         }
     }
-    for (time, msg, _) in run.state.snapshot().logq.iter().skip(shown) {
+    for (time, msg, _) in run.state.snapshot().logs_since(&mut shown) {
         output::print_stderr(format_args!("[{time:5.1}s] {msg}"));
     }
     handler.close();

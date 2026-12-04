@@ -24,6 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 regex = "1"
 fancy-regex = "0.19"
+pulldown-cmark = { version = "0.13", default-features = false }
 focaccia = "=2.0.0"
 sha2 = "0.10"
 libc = "0.2"

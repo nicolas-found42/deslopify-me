@@ -37,7 +37,7 @@ A line of the run log, as `msg`. See [run records](../learn/run-records.md#event
 
 ### `try`
 
-One try: round, unit, writer, focus, temperature and parent; `outcome` (`gates`, `duplicate`, `duplicate_parent`, `screened`, `semantic`, `faithful`, `scored`, `no_variant`, or a writer error); for a sentence-level try, the flagged parameter and sentence, the screen's answers, and any lost clauses the judge found; `seconds` and `stages`, the seconds spent preparing, queuing, writing, repairing, checking, auditing, scoring and re-checking; the writer's latency, tokens and finish reason; the audit questions it failed; and the parameters it fixed and broke. A writer error keeps its HTTP status, the provider's message and the allowed rate-limit headers. See [where tries end](../learn/tries.md#where-tries-end).
+One try: round, unit, writer, focus, temperature and parent; `outcome` (`gates`, `duplicate`, `duplicate_parent`, `screened`, `semantic`, `faithful`, `scored`, `no_variant`, or a writer error); for a sentence-level try, the flagged parameter and sentence, the screen's answers, and any lost clauses the judge found; `seconds` and `stages`, the seconds spent preparing, queuing, writing, repairing, checking, auditing, scoring and re-checking; the writer's latency, tokens and finish reason; the audit questions it failed; and the parameters it fixed and broke. The `writer_calls` and `writer_ok` counts include settled writer requests and repairs within the try. A writer error keeps its HTTP status, the provider's message and the allowed rate-limit headers. See [where tries end](../learn/tries.md#where-tries-end).
 
 ### `candidate`
 

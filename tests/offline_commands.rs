@@ -74,6 +74,104 @@ fn offline_preservation_identifies_changed_numbers() {
 }
 
 #[test]
+fn offline_preservation_checks_indented_code_and_underlined_headings() {
+    let dir = Scratch::new("markdown-blocks");
+    let deslop = env!("CARGO_BIN_EXE_deslop");
+    for (source, changed, kind) in [
+        (
+            "notes\n=====\n\nA paragraph.\n",
+            "guide\n=====\n\nA paragraph.\n",
+            "heading",
+        ),
+        (
+            "Intro.\n\n    printf x\n",
+            "Intro.\n\n    printf y\n",
+            "code",
+        ),
+        ("Intro.\n\n\tprintf x\n", "Intro.\n\n\tprintf y\n", "code"),
+        ("Intro.\n\n    printf x\n", "Intro.\n\n\tprintf x\n", "code"),
+    ] {
+        fs::write(dir.0.join("source.md"), source).unwrap();
+        fs::write(dir.0.join("edited.md"), changed).unwrap();
+        let args = ["edited.md", "--check-against", "source.md"];
+        assert!(dir.run(deslop, &args, 1).contains(&format!("({kind})")));
+        dir.run(deslop, &["source.md", "--check-against", "source.md"], 0);
+    }
+}
+
+#[test]
+fn output_cannot_overwrite_run_records() {
+    let dir = Scratch::new("output-collision");
+    let deslop = env!("CARGO_BIN_EXE_deslop");
+    let source = "```text\nprotected only\n```\n";
+    fs::write(dir.0.join("source.md"), source).unwrap();
+    let run = |folder: &str, output: &str| {
+        dir.command(
+            deslop,
+            &[
+                "source.md",
+                "--writers",
+                "openrouter:fixture",
+                "--out-dir",
+                folder,
+                "--output",
+                output,
+            ],
+        )
+        .env("OPENROUTER_API_KEY", "fixture-only")
+        .output()
+        .unwrap()
+    };
+    run("ordinary", "draft.md");
+    assert_eq!(fs::read_to_string(dir.0.join("draft.md")).unwrap(), source);
+    let result = run("collision", "collision/./evaluation.json");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("reserved run record"));
+    assert!(dir.json("collision/evaluation.json").is_object());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("alias/events.jsonl", dir.0.join("event-link")).unwrap();
+        let result = run("alias", "event-link");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("reserved run record"));
+        assert!(
+            fs::read_to_string(dir.0.join("alias/events.jsonl"))
+                .unwrap()
+                .lines()
+                .all(|line| serde_json::from_str::<Value>(line).is_ok())
+        );
+    }
+}
+
+#[test]
+fn observer_counts_writer_work_separately_from_edit_attempts() {
+    let dir = Scratch::new("observer-writer-count");
+    let path = dir.0.join("events.jsonl");
+    let records = [
+        json!({"kind":"run_start", "t":0, "ts":100, "schema_version":1}),
+        json!({"kind":"try", "t":1, "ts":101, "iteration":1, "k":1, "outcome":"no_variant", "model":"fixture"}),
+        json!({"kind":"try", "t":2, "ts":102, "iteration":1, "k":2, "outcome":"duplicate", "model":"fixture", "stages":{"checks":0.1}}),
+        json!({"kind":"try", "t":3, "ts":103, "iteration":1, "k":3, "outcome":"scored", "model":"fixture", "stages":{"writer":0.0}}),
+        json!({"kind":"try", "t":4, "ts":104, "iteration":1, "k":4, "outcome":"writer_other", "model":"fixture", "stages":{"writer":0.1}}),
+        json!({"kind":"try", "t":5, "ts":105, "iteration":1, "k":5, "outcome":"scored", "model":"fixture", "writer_calls":2, "writer_ok":2}),
+    ];
+    fs::write(
+        path,
+        records.map(|record| record.to_string()).join("\n") + "\n",
+    )
+    .unwrap();
+    let report = dir.run(
+        env!("CARGO_BIN_EXE_deslop-observe"),
+        &["report", "events.jsonl", "--json"],
+        0,
+    );
+    let report: Value = serde_json::from_str(&report).unwrap();
+    let run = report.as_object().unwrap().values().next().unwrap();
+    assert_eq!(run["tries"], 5);
+    assert_eq!(run["writer_calls"], 4);
+    assert_eq!(run["writer_ok"], 3);
+    assert_eq!(run["writers"]["fixture"]["calls"], 4);
+}
+
+#[test]
 fn closed_stdout_preserves_command_exit_and_diagnostic() {
     let dir = Scratch::new("commands");
     fs::write(dir.0.join("events.jsonl"), "").unwrap();

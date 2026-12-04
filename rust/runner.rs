@@ -591,6 +591,46 @@ pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run
     })
 }
 
+fn reserved_output_path(path: &Path, run_dir: &Path) -> io::Result<bool> {
+    let run_dir = run_dir.canonicalize()?;
+    let target = match path.canonicalize() {
+        Ok(target) => target,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty());
+            let Some(name) = path.file_name() else {
+                return Err(error);
+            };
+            parent.unwrap_or(Path::new(".")).canonicalize()?.join(name)
+        }
+        Err(error) => return Err(error),
+    };
+    if target
+        .strip_prefix(&run_dir)
+        .ok()
+        .and_then(|relative| relative.components().next())
+        .is_some_and(|part| reserved_run_name(&part.as_os_str().to_string_lossy()))
+    {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(output) = target.metadata()
+            && output.nlink() > 1
+            && RUN_FILES.iter().any(|name| {
+                run_dir.join(name).metadata().is_ok_and(|record| {
+                    (record.dev(), record.ino()) == (output.dev(), output.ino())
+                })
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
     let snap = run.state.snapshot();
     let output = run.output();
@@ -598,13 +638,21 @@ pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
         return Ok(false);
     }
     if let Some(path) = options["output"].as_str() {
-        fs::write(crate::arguments::path(path), output.as_bytes()).map_err(|error| {
+        let target = crate::arguments::path(path);
+        let write_error = |error| {
             format!(
                 "Cannot write output to {}: {}",
                 crate::arguments::backslash_replace(path),
                 crate::os_reason(&error)
             )
-        })?;
+        };
+        if reserved_output_path(&target, &run.out_dir).map_err(write_error)? {
+            return Err(format!(
+                "Cannot write output to {}: this is a reserved run record. Choose a different output path.",
+                crate::arguments::backslash_replace(path)
+            ));
+        }
+        fs::write(target, output.as_bytes()).map_err(write_error)?;
     }
     if options["copy"] == true {
         crate::output::print_stderr(format_args!(

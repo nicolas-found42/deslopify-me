@@ -699,7 +699,7 @@ impl<'a> App<'a> {
             PickerAction::Close => self.layer = Layer::None,
             PickerAction::Pick(models) => {
                 self.setup.pick_models(models, single);
-                runner::save_settings(&self.setup.settings());
+                self.save_writer_settings();
                 self.layer = Layer::None;
                 if single && let Some(member) = self.setup.fallback.as_ref() {
                     if member.reasoning_effort_problem().is_some() {
@@ -710,6 +710,15 @@ impl<'a> App<'a> {
                 }
             }
             PickerAction::None => {}
+        }
+    }
+
+    fn save_writer_settings(&mut self) {
+        if !runner::save_settings(&self.setup.settings()) {
+            self.notify(
+                "Could not save writer settings. Change applies to this session.",
+                Severity::Warning,
+            );
         }
     }
 
@@ -748,7 +757,7 @@ impl<'a> App<'a> {
             Control::Remove => {
                 if self.setup.team_row < self.setup.team.len() {
                     let member = self.setup.team.remove(self.setup.team_row);
-                    runner::save_settings(&self.setup.settings());
+                    self.save_writer_settings();
                     if !self
                         .setup
                         .team
@@ -767,7 +776,7 @@ impl<'a> App<'a> {
             Control::Test => self.test_team(),
             Control::ClearFallback => {
                 self.setup.set_fallback(None);
-                runner::save_settings(&self.setup.settings());
+                self.save_writer_settings();
             }
             Control::Draft => {}
         }
@@ -1050,7 +1059,7 @@ impl<'a> App<'a> {
             PromptKind::Price(spec) => match providers::parse_price(&prompt.value.text) {
                 Ok(price) => {
                     self.setup.price(spec, price);
-                    runner::save_settings(&self.setup.settings());
+                    self.save_writer_settings();
                     self.layer = Layer::None;
                 }
                 Err(_) => prompt.error(
@@ -1069,12 +1078,7 @@ impl<'a> App<'a> {
             MenuAction::Setup(control) => self.activate(control),
             MenuAction::SetEffort(spec, effort) => {
                 self.setup.set_reasoning_effort(&spec, effort);
-                if !runner::save_settings(&self.setup.settings()) {
-                    self.notify(
-                        "Effort changed for this session. Could not save writer settings.",
-                        Severity::Warning,
-                    );
-                }
+                self.save_writer_settings();
             }
             MenuAction::CheckEffort(target, refresh) => self.check_effort(target, refresh),
             MenuAction::Help => self.layer = Layer::Guide(Guide::default()),
