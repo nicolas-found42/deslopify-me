@@ -64,10 +64,6 @@ impl Candidate {
         )
     }
 
-    pub(crate) fn active(&self) -> bool {
-        self.ended.is_none() && self.status != "queued" && self.in_progress()
-    }
-
     pub(crate) fn change_status(&mut self, status: &str) {
         self.status = status.into();
         if self.in_progress() {
@@ -130,6 +126,9 @@ pub struct Snapshot {
     pub baseline: Scores,
     pub best_seen: Scores,
     pub cands: Vec<Candidate>,
+    /// The previous round's candidates as they ended, kept for one round so a viewer
+    /// that polls between rounds still sees how each attempt finished.
+    pub prev_cands: Vec<Candidate>,
     pub rounds: Vec<Value>,
     pub cost_jev: f64,
     pub cost_gen: f64,

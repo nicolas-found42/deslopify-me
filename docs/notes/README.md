@@ -20,6 +20,5 @@ These notes record why deslopify-me works the way it does: the measurements, the
 | [repository-organization.md](repository-organization.md) | the Rust source layout, release entry points and development checks |
 | [research-and-policy.md](research-and-policy.md) | the research behind the policy, with primary sources |
 | [historical-benchmarks.md](historical-benchmarks.md) | benchmark claims from an older snapshot, kept as history |
-| [tui-research.md](tui-research.md) | terminal layout decisions and headless reflow measurements |
 
 `parameters/` also keeps pages about the pre-mandatory scorer (rubric 2.0 and older). They describe behaviour that no longer exists.

@@ -1,6 +1,6 @@
 //! Compose one terminal frame for the watcher, then write only the changed rows.
 
-use crate::ui::terminal::{
+use crate::terminal::{
     AMBER, BACKGROUND, FOCUS, INK, LIGHT, MINT, MUTED, PAPER, PAPER_MUTED, PAPER_RULE, Palette,
     RULE, SURFACE, Screen, ScrollRow, ScrollThumb, cell_prefix, set_tty_output_flags,
     tty_attributes,
@@ -52,8 +52,8 @@ impl Painter {
         let (glyph, foreground) = match grip.row(row) {
             ScrollRow::Track => ('│', RULE),
             ScrollRow::Thumb => ('┃', MUTED),
-            ScrollRow::Leading(_) => ('╷', MUTED),
-            ScrollRow::Trailing(_) => ('╵', MUTED),
+            ScrollRow::Leading => ('╷', MUTED),
+            ScrollRow::Trailing => ('╵', MUTED),
         };
         self.styled(
             glyph.encode_utf8(&mut [0; 4]),

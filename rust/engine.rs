@@ -28,7 +28,7 @@ pub use live::LiveEngineApi;
 pub use state::{Candidate, RunState, Snapshot, WriterStats};
 
 pub use archive::closeness_lex;
-pub(crate) use archive::{Mt19937, changed_ranges, word_changes};
+pub(crate) use archive::{Mt19937, changed_ranges};
 pub use archive::{Objective, RootDiff, objective, root_diff};
 pub use recheck::recheck_merge;
 pub(crate) use recheck::{AuditRechecks, Rechecks, StyleScore, StyleStage};

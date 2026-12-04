@@ -34,7 +34,7 @@ A run always returns the safest text it has. That is the validated document afte
 The CLI's [exit status](../reference/outcomes.md#exit-status) follows the outcome.
 
 ::: aside The mean
-The run screen and the report show a mean score. It describes the text and approves nothing.
+The app and the report show a mean score. It describes the text and approves nothing.
 :::
 
 Next: [profiles](profiles.md), the context the judge and writers get.

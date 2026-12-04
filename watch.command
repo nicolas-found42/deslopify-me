@@ -6,4 +6,4 @@ in="${1:-$(mktemp -t deslop-in)}"
 [ -z "$1" ] && pbpaste > "$in"
 build_dir="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --quiet --locked --bin deslop --target-dir "$build_dir" || exit $?
-exec "$build_dir/debug/deslop" "$in" --tui --copy
+exec "$build_dir/debug/deslop" "$in" --app --copy

@@ -140,17 +140,11 @@ pub fn run(args: &[String]) -> i32 {
         );
     }
     let interactive = input.is_none() && io::stdin().is_terminal();
-    let tui = interactive || options["tui"] == true;
+    let app = interactive || options["app"] == true;
     if input == Some("-") && io::stdin().is_terminal() {
         output::print_stderr(format_args!(
             "Give a file, or pipe text in: pbpaste | {} -   (or run with no input to open the app)",
             crate::command_name()
-        ));
-        return 2;
-    }
-    if tui && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        output::print_stderr(format_args!(
-            "The app needs a terminal for its keyboard and screen, so it cannot read its text from a pipe or write to one. Give a file, or run it in a terminal."
         ));
         return 2;
     }
@@ -201,8 +195,8 @@ pub fn run(args: &[String]) -> i32 {
         return 1;
     }
     let text = input_text.value;
-    if tui {
-        return crate::ui::run(settings, &text, &options);
+    if app {
+        return crate::desktop::run(settings, &text, &options);
     }
     let mut run = match runner::start(&settings, &text, out_dir.as_deref()) {
         Ok(r) => r,

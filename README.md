@@ -6,11 +6,11 @@ A parameter is one question about the text. A floor is the lowest score that a p
 
 **Documentation: [nicolas-found42.github.io/deslopify-me](https://nicolas-found42.github.io/deslopify-me/)**
 
-![The run screen shows the best text, parameter scores, and what the writers are doing](docs/assets/tui-run.svg)
+![The app's Watch it work step shows the attempt pipeline, each part and the check board](docs/assets/app-run.png)
 
 ## Start
 
-Run `deslop`, paste your text, open **Create writer team** to add a writer, then choose **Start run**. The app remembers your team for the next draft. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **s** to stop after the current round.
+Run `deslop` to open the desktop app. Paste your text, choose **Add a helper** to pick a writer model, then choose **Start**. The app remembers your team for the next draft. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **⌘.** (Ctrl+. on Windows and Linux) to stop after the current round.
 
 - [Quick start for the app](docs/quick-start/app.md) shows how to install it, set your OpenRouter key, and run your first text.
 - [Quick start for the command line](docs/quick-start/cli.md) shows how to edit a file with your saved writer team.
@@ -29,11 +29,11 @@ cargo install --locked --path .
 deslop --help
 ```
 
-To start the terminal editor from this checkout, run `cargo run --locked --bin deslop`.
+To start the desktop app from this checkout, run `cargo run --locked --bin deslop`.
 
 | Command | Purpose |
 |---|---|
-| `deslop` | Edit a file or standard input, open the terminal UI, or check an edit offline |
+| `deslop` | Edit a file or standard input, open the desktop app, or check an edit offline |
 | `deslop-observe` | Watch an active run or inspect a saved one |
 | `deslop-bench` | Benchmark writers on a corpus |
 | `deslop-calibrate` | Prepare evidence, plan a calibration study, and report results |
@@ -48,7 +48,7 @@ cargo test --locked --all-features
 cargo build --locked --bins
 ```
 
-The command entry points are in [src/bin](src/bin). The [editing engine](rust/engine.rs), [terminal UI](rust/ui.rs), and [providers](rust/providers.rs) share the [scoring policy](rust/battery.rs) and [preservation checks](rust/preservation.rs).
+The command entry points are in [src/bin](src/bin). The [editing engine](rust/engine.rs), [desktop app](rust/desktop.rs), and [providers](rust/providers.rs) share the [scoring policy](rust/battery.rs) and [preservation checks](rust/preservation.rs).
 
 The [documentation](docs/index.md) includes examples for the six commands. Build and check the documentation site locally with the following commands.
 

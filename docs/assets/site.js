@@ -1,4 +1,4 @@
-// Keyboard and small behaviours, matching the TUI's keys: ← → pages, j k scroll, / filter, g top.
+// Keyboard and small behaviours, in the style of a terminal app: ← → pages, j k scroll, / filter, g top.
 (() => {
   const main = document.getElementById("main");
   const filter = document.getElementById("filter");

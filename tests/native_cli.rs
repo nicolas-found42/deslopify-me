@@ -757,138 +757,40 @@ fn native_local_writer_loopback() {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "support/terminal.rs"]
-mod terminal;
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn saved_team_delivers_the_pasted_edit_after_start_run() {
-    let work = Scratch::new("paste-run");
+fn saved_team_and_reasoning_effort_drive_a_file_run() {
+    let work = Scratch::new("saved-team");
     let config = work.0.join("deslopify-me");
     fs::create_dir_all(&config).unwrap();
-    fs::write(
-        config.join("settings.json"),
-        json!({
-            "team": [{"provider":"openrouter","model":WRITER,"price_in":0.05,"price_out":0.08}],
-            "judge":"obsolete", "k":500, "profile":"academic"
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let saved = json!({
+        "team": [{
+            "provider": "openrouter", "model": WRITER, "price_in": 1.0, "price_out": 2.0,
+            "reasoning_effort": "high",
+            "reasoning_capabilities": {"efforts": ["low", "high"], "temperature": true}
+        }],
+        "judge": "obsolete", "k": 500, "profile": "academic"
+    });
+    fs::write(config.join("settings.json"), saved.to_string()).unwrap();
+    fs::write(work.0.join("draft.txt"), DIRTY).unwrap();
     let mut server = Server::start(Case {
         source: DIRTY.into(),
         edit: true,
-        ..Case::clean("writer-edit")
+        ..Case::clean("saved-team")
     });
     let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
     isolated(&mut command, &work.0, &server.base);
-    command
+    let status = command
         .current_dir(&work.0)
-        .env("TERM", "xterm-256color")
         .env("OPENROUTER_API_KEY", KEY)
         .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
-        .args(["--no-hold", "--out-dir", "run", "-o", "result.txt"]);
-    let (mut terminal, original) = terminal::Terminal::launch(&mut command).unwrap();
-    terminal.read_until("Text to edit", true);
-    terminal.send(format!("\x1b[200~{DIRTY}\x1b[201~").as_bytes());
-    terminal.read_until(DIRTY.trim(), true);
-    assert!(!work.0.join("run").exists());
-    // Cross the desk-to-stack breakpoint with a prepared draft, then start from the keyboard.
-    terminal.resize(72, 18);
-    terminal.send(b"\t\t\r");
-    terminal.read_until("\x1b[?1049l", false);
-    terminal.wait_for_exit();
-    assert_eq!(terminal::terminal_flags(&terminal.slave).unwrap(), original);
-    assert_eq!(server.finish().unwrap().writer.len(), 1);
-    assert_eq!(
-        fs::read_to_string(work.0.join("result.txt")).unwrap(),
-        CLEAN
-    );
-    assert_eq!(
-        read_json(work.0.join("run/evaluation.json"))["returned_text"]["status"],
-        "PASS"
-    );
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn team_and_reasoning_effort_survive_resizing_and_relaunch() {
-    let work = Scratch::new("team-and-effort");
-    let settings = work.0.join("deslopify-me/settings.json");
-    let mut server = Server::start(Case {
-        source: DIRTY.into(),
-        edit: true,
-        ..Case::clean("team-and-effort")
-    });
-    let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
-    isolated(&mut command, &work.0, &server.base);
-    command
-        .current_dir(&work.0)
-        .env("TERM", "xterm-256color")
-        .env("DESLOP_REDUCED_MOTION", "1")
-        .env("OPENROUTER_API_KEY", KEY)
-        .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
-        .args(["--no-hold", "--out-dir", "run", "-o", "result.txt"]);
-
-    let (mut term, _) = terminal::Terminal::launch(&mut command).unwrap();
-    term.read_until("Text to edit", true);
-    assert!(!settings.exists());
-    term.send(b"\x0e"); // Ctrl+N opens the catalog.
-    term.read_until(WRITER, true);
-    term.resize(44, 12);
-    term.read_until("Model ID", true);
-    term.send(b"\r\x13"); // Focus the result, then add it with Ctrl+S.
-    term.read_until("›1  writer", true);
-    let added = read_json(settings.clone());
-    assert_eq!(added["team"].as_array().unwrap().len(), 1);
-    let writer = &added["team"][0];
-    assert_eq!(writer["provider"], "openrouter");
-    assert_eq!(writer["model"], WRITER);
-    assert_eq!(writer["price_in"], 1.0);
-    assert_eq!(writer["price_out"], 2.0);
-    assert!(writer.get("reasoning_effort").is_none());
-
-    term.send(b"e");
-    term.read_until("Reasoning effort", true);
-    term.resize(31, 7);
-    term.send(b"\x1b[F");
-    term.read_until("› High", true);
-    term.send(b"\r");
-    term.read_until_absent("Reasoning effort");
-    let saved = read_json(settings.clone());
-    assert_eq!(saved["team"][0]["reasoning_effort"], "high");
-
-    term.resize(120, 40);
-    term.read_until("openrouter:parity/writer", true);
-    term.send(b"e");
-    term.read_until("› High · current", true);
-    term.send(b"\x1b[H");
-    term.read_until("› Default", true);
-    term.send(b"\x1b");
-    term.read_until_absent("Reasoning effort");
-    assert_eq!(read_json(settings.clone()), saved);
-    term.send(b"\x11");
-    term.wait_for_exit();
-
-    let (mut restarted, _) = terminal::Terminal::launch(&mut command).unwrap();
-    restarted.read_until("Text to edit", true);
-    restarted.send(b"\t\r");
-    restarted.read_until("openrouter:parity/writer", true);
-    restarted.send(b"\t");
-    restarted.read_until("›1  writer", true);
-    restarted.send(b"e");
-    restarted.read_until("› High · current", true);
-    restarted.send(b"\x1b");
-    restarted.read_until_absent("Reasoning effort");
-    restarted.send(format!("\x1b[200~{DIRTY}\x1b[201~").as_bytes());
-    restarted.read_until(DIRTY.trim(), true);
-    restarted.send(b"\x12");
-    restarted.read_until("\x1b[?1049l", false);
-    restarted.wait_for_exit();
-
+        .args(["draft.txt", "--out-dir", "run", "-o", "result.txt"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
     let requests = server.finish().unwrap();
-    assert_eq!(requests.catalog, 1);
     assert_eq!(requests.writer.len(), 1);
     assert_eq!(requests.writer[0]["reasoning"]["effort"], "high");
     assert_eq!(requests.writer[0]["provider"]["require_parameters"], true);
@@ -903,6 +805,8 @@ fn team_and_reasoning_effort_survive_resizing_and_relaunch() {
         fs::read_to_string(work.0.join("result.txt")).unwrap(),
         CLEAN
     );
+    // A file run reads the saved team but never rewrites it.
+    assert_eq!(read_json(config.join("settings.json")), saved);
 }
 
 fn await_benchmark(label: &str, mut ready: impl FnMut() -> bool) {

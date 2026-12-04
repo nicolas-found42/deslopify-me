@@ -1,6 +1,6 @@
 # Quick start: the app
 
-Paste a short text into the terminal app. Follow the changes and copy or save the result.
+Paste a short text into the desktop app, watch the helpers work, and copy or save the result.
 
 ## Install
 
@@ -29,38 +29,42 @@ Use the same terminal for the next command. If you open another terminal later, 
 deslop
 ```
 
-Setup opens in color, even when your shell sets `NO_COLOR`. For grayscale, launch with `TEXTUAL_COLOR_SYSTEM=monochrome deslop`. Press [**F1**](../reference/keys.md#app-help) for help. Press [**F8**](../reference/keys.md#setup-writing-desk) to write with the team controls out of view. Press [**F2**](../reference/keys.md#app-actions) to find an action by name.
+The **deslop studio** window opens. Five steps run across the top: **Your text**, **Your helpers**, **Watch it work**, **Final check** and **Your result**. The **Explain this** panel on the left describes whatever you point at, and the glossary below it explains each term. On the first launch a short tour points at each part of the window. Press [**F1**](../reference/keys.md#app-tour) to take it again, or [**⌘K**](../reference/keys.md#app-cmd+k) to find any action by name. On Windows and Linux, Ctrl takes the place of ⌘.
 
-![The setup screen with the draft editor, Create writer team, and Start run](../assets/tui-setup.svg)
+![Step 1 with the draft, its spotted phrases and how it will be split into parts](../assets/app-text.png)
 
 ## Paste the text and start
 
-Use a short sample that you can share. The app sends text to OpenRouter for the [judge](../learn/writers-and-judge.md#the-judge) and to each provider that your writers use. The [run folder](../reference/run-folder.md) on your computer stores the input, result, and run records.
+Use a short sample that you can share. The app sends text to OpenRouter for the [judge](../learn/writers-and-judge.md#the-judge), which the app calls the checker, and to each provider that your helpers use. The [run folder](../reference/run-folder.md) on your computer stores the input, result, and run records.
 
-Providers can charge for these requests. The run screen shows the cost that the app records. The app keeps looking for a passing result until it passes or you stop it. See [app run limits](../learn/limits.md#app-runs-have-no-limits).
+Providers can charge for these requests. The app shows the cost it records. It keeps looking for a passing result until it passes or you stop it. See [app run limits](../learn/limits.md#app-runs-have-no-limits).
 
-1. Open **Create writer team** and choose **Add writer** (Ctrl+N). Pick one or more models from providers you use.
-2. Paste your sample. For example, try “Our comprehensive plan will help the team deliver the report by Friday.”
-3. Choose **Start run** or press [**Ctrl+R**](../reference/keys.md#setup-ctrl+r). If Setup lists a problem, fix it and press Ctrl+R to run the draft already in the editor.
+1. Paste your sample into **Your text**, or open or drop a file. For example, try “Our comprehensive plan will help the team deliver the report by Friday.” Highlights mark phrases the checks are likely to flag, and **How your text will be split** shows the [units](../learn/units.md) the app edits one at a time.
+2. Choose **Next: choose your helpers**. Helpers are the app's name for [writers](../learn/writer-team.md). Choose **Add a helper** ([**⌘N**](../reference/keys.md#app-cmd+n)) and tick one or more models from providers you use.
+3. Read **Ready to start?**. Fix anything it lists, then choose **Start** or press [**⌘↩**](../reference/keys.md#app-cmd+enter).
 
-The writers suggest edits to your text. The judge checks whether the edits keep the meaning and scores the ones that pass the meaning check. Each [parameter](../learn/parameters.md) has a **floor**, the lowest score it accepts.
+![Step 2 with a helper, the backup helper, the kind of text, the checker and Ready to start?](../assets/app-helpers.png)
 
-Press [**t**](../reference/keys.md#run-read) to read the best text. Press [**v**](../reference/keys.md#run-view) to change the text view. In a comparison, underlines mark added words and a line through a word marks a cut.
+## Watch it work
 
-Press [**g**](../reference/keys.md#run-sections) to see the sections and keys. Open **Parameters** to see which scores need to improve. Open **Writers at work** to see a [try](../learn/tries.md), which is one writer's attempt to edit part of your text. Press [**Esc**](../reference/keys.md#run-overview) to go back to the overview while the run continues.
+The helpers suggest edits to one part at a time. Each [try](../learn/tries.md), which the app calls an attempt, passes safety checks, then a meaning check, then scoring. **The attempt pipeline** shows how many attempts are at each station and how many were dropped. Select an attempt to compare it with the text it started from: underlines mark added words and a line through a word marks a cut.
 
-![The run overview with the draft on the left and parameter checks and writer activity on the right](../assets/tui-run.svg)
+Each [parameter](../learn/parameters.md), which the app calls a check, has a **floor**, the lowest score it accepts. The check board draws it as a dark tick on each bar. The **Live story** on the right tells what each attempt did. Choose **Improvements** or **Problems** to filter it.
+
+![Step 3 with the round, the attempt pipeline, the parts and the check board](../assets/app-run.png)
+
+When every part passes, **Final check** reads the whole text again, because two parts can pass alone and clash together.
 
 ## Take the result
 
-Press [**s**](../reference/keys.md#run-stop) to let the current round finish and then stop. A round is one group of tries. Press [**x**](../reference/keys.md#run-stop-now) to stop at once.
+Press [**⌘.**](../reference/keys.md#app-cmd+period) to let the current round finish and then stop. A round is one group of tries. **Stop now and keep the best version** stops at once.
 
-Read the outcome in **Run result**. If you stay in a section after the run ends, press [**t**](../reference/keys.md#run-read) to open the result. **PASS** means the full text passed the final checks. **INCOMPLETE** means the run ended before the final checks could give a decision. Read [what a run returns](../learn/acceptance.md#what-a-run-returns) for each outcome.
+**Your result** gives the outcome. **PASS** means the full text passed the final checks. **INCOMPLETE** means the run ended before the final checks could give a decision. Read [what a run returns](../learn/acceptance.md#what-a-run-returns) for each outcome. Compare before and after, and see which spotted phrases are gone.
 
-Press [**c**](../reference/keys.md#run-copy) to copy the result or [**w**](../reference/keys.md#run-save) to save it. The run folder keeps the saved result as [`best.txt`](../reference/run-folder.md#best.txt). Press [**b**](../reference/keys.md#run-back) to return to Setup, or [**u**](../reference/keys.md#run-reuse) to return with the result in the text box.
+Choose **Copy result** ([**⌘⇧C**](../reference/keys.md#app-cmd+shift+c)) or **Save as a file…** ([**⌘S**](../reference/keys.md#app-cmd+s)). The run folder keeps the result as [`best.txt`](../reference/run-folder.md#best.txt). **Edit this and run again** returns to step 1 with the result in the text box. **Start fresh** clears it.
 
-## Build the writer team
+## Build the helper team
 
-Open **Writer team** in Setup to choose other writers. Use **Add writer** to choose a model from a [provider](../reference/providers.md) where you have a key. Select the writer and press **e** to choose its reasoning effort, or leave it at **Default**. If the price is missing, press **p** to enter it. **Test team** sends each distinct writer a short request using its current settings. See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
+Step 2 remembers your team for next time. **Thinking** sets a helper's [reasoning effort](../learn/writer-team.md#reasoning-effort), or leave it at **Default**. If the price is missing, choose **Change** next to **Price** to enter it. **Test my helpers** ([**⌘T**](../reference/keys.md#app-cmd+t)) sends each distinct helper a short request using its current settings. The **Backup helper** is the [fallback writer](../learn/search.md#escalation). See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
 
 Read [The stages of a try](../learn/tries.md) to follow what the judge checks.

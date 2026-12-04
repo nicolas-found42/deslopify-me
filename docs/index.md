@@ -2,11 +2,11 @@
 
 deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Writer models propose edits. TypeSafe Jev judges each one with typed questions. Code decides which edit replaces the text.
 
-![The run overview with the best text, parameter checks, and live writer activity](assets/tui-run.svg)
+![The app's Watch it work step with the attempt pipeline, the parts and the check board](assets/app-run.png)
 
 ## Start here
 
-- [Quick start: the app](quick-start/app.md) opens the terminal app, builds a writer team and runs a text.
+- [Quick start: the app](quick-start/app.md) opens the desktop app, builds a writer team and runs a text.
 - [Quick start: the CLI](quick-start/cli.md) edits a file from the command line and writes the result.
 
 ## Read the docs in order
@@ -17,4 +17,4 @@ deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Wri
 
 ## Keys on this site
 
-The site uses the TUI's keys. `←` and `→` turn the page, `j` and `k` scroll, `g` jumps to the top and `/` filters the page list.
+The site has terminal-style keys. `←` and `→` turn the page, `j` and `k` scroll, `g` jumps to the top and `/` filters the page list.

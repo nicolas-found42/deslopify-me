@@ -151,7 +151,7 @@ impl<A: EngineApi> Context<'_, A> {
                     String::new()
                 }
             );
-            snapshot.cands = candidates;
+            snapshot.prev_cands = std::mem::replace(&mut snapshot.cands, candidates);
             snapshot.spotlight = None;
         }
         let before = active

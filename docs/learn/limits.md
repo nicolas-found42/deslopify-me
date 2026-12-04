@@ -14,8 +14,8 @@ The app shows estimated spend as it runs. To bound charges, use the spending con
 
 ## Stopping by hand
 
-- Stop after the round: [`s`](../reference/keys.md#run-stop) in the app, Ctrl-C on the command line. The tries in flight finish and count.
-- Stop now: [`x`](../reference/keys.md#run-stop-now), or a second Ctrl-C on the command line. The tries in flight are dropped.
+- Stop after the round: [`⌘.`](../reference/keys.md#app-cmd+period) in the app, Ctrl-C on the command line. The tries in flight finish and count.
+- Stop now: **Stop now and keep the best version** in the app, or a second Ctrl-C on the command line. The tries in flight are dropped.
 
 Both write the report.
 

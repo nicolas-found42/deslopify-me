@@ -1,0 +1,16 @@
+# PROTOTYPE — throwaway. Three desktop UI concepts for deslop, switchable at runtime.
+# Not part of the deslopify-me workspace; delete this folder once a direction is chosen.
+[package]
+name = "deslop-desktop-prototype"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+eframe = "0.38"
+egui_extras = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.17"

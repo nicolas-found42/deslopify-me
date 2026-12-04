@@ -134,7 +134,7 @@ fn retry_after_date(value: &str) -> Option<f64> {
 }
 
 impl ProviderError {
-    pub(super) fn new(name: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(name: &'static str, message: impl Into<String>) -> Self {
         Self {
             name,
             message: message.into(),
@@ -478,28 +478,6 @@ pub fn short(spec: &str) -> String {
     } else {
         format!("{name}@{provider}")
     }
-}
-
-pub(crate) fn writer_names<K: AsRef<str> + Eq + std::hash::Hash>(
-    models: impl IntoIterator<Item = K>,
-) -> indexmap::IndexMap<K, String> {
-    let mut names: indexmap::IndexMap<_, _> = models
-        .into_iter()
-        .map(|model| {
-            let name = short(model.as_ref());
-            (model, name)
-        })
-        .collect();
-    let mut counts = HashMap::new();
-    for name in names.values() {
-        *counts.entry(name.clone()).or_insert(0usize) += 1;
-    }
-    for (model, name) in &mut names {
-        if counts[name] > 1 {
-            *name = model.as_ref().to_owned();
-        }
-    }
-    names
 }
 
 pub type PriceOverride = (Option<f64>, Option<f64>, bool);

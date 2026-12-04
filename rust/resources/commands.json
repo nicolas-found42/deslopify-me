@@ -1,10 +1,10 @@
 {
   "deslop": {
     "prog": "deslop",
-    "description": "Edit formulaic writing while keeping its meaning. To choose a writer team and paste a draft, open the app from a terminal with: deslop",
-    "epilog": "Edit a UTF-8 plain-text file: deslop draft.txt -o edited.txt\nCheck protected details offline: deslop edited.txt --check-against draft.txt\nOnline editing sends the text to your writers and the Jev checker. The checker requires OPENROUTER_API_KEY. Open F1 help in the app for connection instructions.",
+    "description": "Edit formulaic writing while keeping its meaning. To choose a writer team and paste a draft, open the desktop app with: deslop",
+    "epilog": "Edit a UTF-8 plain-text file: deslop draft.txt -o edited.txt\nCheck protected details offline: deslop edited.txt --check-against draft.txt\nOnline editing sends the text to your writers and the Jev checker. The checker requires OPENROUTER_API_KEY. Press F1 in the app for a tour.",
     "groups": {
-      "Open the app or supply text": ["input", "tui", "no_hold", "here"],
+      "Open the app or supply text": ["input", "app", "no_hold"],
       "Save or copy the result": ["output", "out_dir", "copy"],
       "Writer team": ["writers", "price", "escalate"],
       "Offline checks": ["check_against", "profile"]
@@ -12,7 +12,7 @@
     "actions": [
       {
         "dest": "input",
-        "help": ["text file to deslopify, or - for stdin; with no input on a terminal the app opens"]
+        "help": ["text file to deslopify, or - for stdin; with no input from a terminal the app opens"]
       },
       {
         "options": ["--check-against"],
@@ -52,22 +52,16 @@
         "help": ["where the run files go (default runs/<timestamp>)"]
       },
       {
-        "options": ["--tui"],
+        "options": ["--app"],
         "kind": "StoreTrue",
         "default": false,
-        "help": ["the app instead of a plain log: with a file it runs it at once, with none it opens the setup screen"]
+        "help": ["show the run in the desktop app instead of a plain log; with a file or piped text the run starts at once"]
       },
       {
         "options": ["--no-hold"],
         "kind": "StoreTrue",
         "default": false,
-        "help": ["TUI only: exit when the run ends instead of waiting for a key"]
-      },
-      {
-        "options": ["--here"],
-        "kind": "StoreTrue",
-        "default": false,
-        "help": ["open the app in this terminal (default)"]
+        "help": ["app only: close the app when the run ends"]
       },
       {
         "options": ["--copy"],

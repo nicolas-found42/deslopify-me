@@ -30,14 +30,6 @@ The key for [`opencode-go`](providers.md#opencode-go) writers. See [the writer t
 
 ## The app
 
-### `TEXTUAL_ANIMATIONS`
-
-`none` turns off animated transitions, fading and caret blinking. See [the search](../learn/search.md#the-best-text-and-the-archive).
-
-### `DESLOP_REDUCED_MOTION`
-
-Set to `1`, `true`, or `yes` to use settled frames immediately and keep the caret steady while you follow [the search](../learn/search.md).
-
 ### `XDG_CONFIG_HOME`
 
 Where the [`settings.json`](run-folder.md#settings.json) folder lives. Default: `~/.config`. See [the writer team](../learn/writer-team.md).

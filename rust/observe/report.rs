@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal};
 
-pub(super) use crate::ui::text::wrap_terminal as wrap;
+pub(super) use crate::terminal::text::wrap_terminal as wrap;
 use serde_json::{Map, Value};
 
 use super::summary::{OUTCOMES, STAGES};

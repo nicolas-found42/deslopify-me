@@ -1,6 +1,6 @@
 # Command line
 
-`deslop` edits text from the command line or opens the terminal app. Every option below is checked against its parser.
+`deslop` edits text from the command line or opens the desktop app. Every option below is checked against its parser.
 
 ```sh
 deslop draft.md -o edited.md
@@ -14,7 +14,7 @@ deslop draft.md -o edited.md
 deslop draft.md
 ```
 
-The text file to edit, or `-` to read stdin. With no input on a terminal, the app opens. The result goes to stdout and the log to stderr. See [Quick start: the CLI](../quick-start/cli.md) and [what a run returns](../learn/acceptance.md#what-a-run-returns).
+The text file to edit, or `-` to read stdin. Run from a terminal with no input, it opens the app. The result goes to stdout and the log to stderr. See [Quick start: the CLI](../quick-start/cli.md) and [what a run returns](../learn/acceptance.md#what-a-run-returns).
 
 ### `--output`
 
@@ -56,29 +56,21 @@ Select `general` (the default) or `academic` for the current invocation. Both pr
 
 The app and command line use your saved team. Explicit writer choices apply to the current invocation.
 
-### `--tui`
+### `--app`
 
 ```sh
-deslop draft.md --tui
+deslop draft.md --app
 ```
 
-Opens the app instead of printing a log. With a file, the run starts at once; with none, the setup screen opens. See [Quick start: the app](../quick-start/app.md) and [writers and the judge](../learn/writers-and-judge.md).
-
-### `--here`
-
-```sh
-deslop --here
-```
-
-The editor uses the current terminal by default. Existing commands can still pass this flag. See [Quick start: the app](../quick-start/app.md#open-the-app) and [writers and the judge](../learn/writers-and-judge.md).
+Shows the run in the desktop app instead of printing a log. With a file or piped text, the run starts at once. When you close the window the command prints the outcome, and writes the result as `-o` and `--copy` say. Closing the window during a run stops it and keeps the best version. See [Quick start: the app](../quick-start/app.md) and [writers and the judge](../learn/writers-and-judge.md).
 
 ### `--no-hold`
 
 ```sh
-deslop draft.md --tui --no-hold
+deslop draft.md --app --no-hold
 ```
 
-Closes the app when the run ends, instead of waiting for a key. See [limits](../learn/limits.md#stopping-by-hand).
+Closes the app when the run ends, instead of waiting for you to close it. See [limits](../learn/limits.md#stopping-by-hand).
 
 ## Writers
 
@@ -104,7 +96,7 @@ Sets the dollars per million input and output tokens for a matching writer or fa
 deslop draft.md --escalate openrouter:deepseek/deepseek-v4-pro
 ```
 
-Sets an optional fallback writer using `provider:model`. Pass `--escalate ''` to clear a saved fallback when opening Setup. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, open **Writer team** and use **Choose writer** under **Fallback writer**. See [how the app uses a fallback writer](../learn/search.md#escalation).
+Sets an optional fallback writer using `provider:model`. Pass `--escalate ''` to clear a saved fallback when opening the app. The fallback can make a one-sentence edit after a unit goes two rounds without a better text. The same price rules apply as for [`--writers`](#--writers). In the app, choose **Change** under **Backup helper** in step 2. See [how the app uses a fallback writer](../learn/search.md#escalation).
 
 ## Editing policy
 

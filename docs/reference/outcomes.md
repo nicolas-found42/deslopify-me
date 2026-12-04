@@ -32,4 +32,4 @@ The document held only protected material and is returned unchanged; no paramete
 
 ## Run status
 
-The run screen and [`run_end`](events.md#run_end) also carry a status: `done` after final validation, `stopped` after a user stop or a benchmark limit, and `error` when an exception ended it. The outcome code, not the status, says whether the result passed.
+The app and [`run_end`](events.md#run_end) also carry a status: `done` after final validation, `stopped` after a user stop or a benchmark limit, and `error` when an exception ended it. The outcome code, not the status, says whether the result passed.

@@ -254,9 +254,7 @@ pub fn problems(s: &Value) -> Vec<String> {
         members.insert(m.spec(), m);
     }
     if members.is_empty() {
-        errors.push(
-            "Add a writer in the app with Ctrl+N, or use --writers on the command line.".into(),
-        );
+        errors.push("Add a writer in the app, or use --writers on the command line.".into());
     }
     for (m, extra) in members
         .into_values()

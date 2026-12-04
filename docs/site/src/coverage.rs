@@ -12,13 +12,11 @@ static OUTCOME_ASSIGNMENT: LazyLock<Regex> =
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"\r\n]+)""#).unwrap());
 static CODES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"KeyCode::Char\(([^\n]*?)\)").unwrap());
-static ACTION_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"'([a-z]|\[|\])'").unwrap());
+static APP_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"egui::Key::(\w+)").unwrap());
 
 pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     let read = |relative| fs::read_to_string(site.root.join(relative));
-    let app = read("rust/ui.rs")?;
     let runner = read("rust/runner.rs")?;
-    let dashboard = read("rust/ui/dashboard.rs")?;
     let entry = read("rust/deslop.rs")?;
     let providers = read("rust/providers.rs")?;
     let mut environment = deslopify_me::providers::PROVIDERS
@@ -30,7 +28,6 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     for scope in [
         source_function(&entry, "pub fn run("),
         source_function(&runner, "fn preferences_path("),
-        source_function(&app, "fn reduced_motion("),
         source_function(&providers, "fn base("),
     ] {
         environment.extend(
@@ -79,9 +76,9 @@ pub fn check(site: &Site, problems: &mut Vec<String>) -> Result<()> {
     );
     references(site, "reference/run-folder.md", artifacts, problems);
 
-    let picker = read("rust/ui/picker.rs")?;
+    let studio = read("rust/desktop/studio.rs")?;
     let watch = read("rust/observe/watch.rs")?;
-    check_keys(site, &app, &dashboard, &picker, &watch, problems);
+    check_keys(site, &studio, &watch, problems);
     Ok(())
 }
 
@@ -130,93 +127,28 @@ fn engine_events(directory: &Path, events: &mut BTreeSet<String>) -> Result<()> 
     Ok(())
 }
 
-fn check_keys(
-    site: &Site,
-    app: &str,
-    dashboard: &str,
-    picker: &str,
-    watch: &str,
-    problems: &mut Vec<String>,
-) {
+fn check_keys(site: &Site, studio: &str, watch: &str, problems: &mut Vec<String>) {
     let source = "reference/keys.md";
     let page = site.by_source(Path::new(source)).expect("keys reference");
-    let app = source_function(app, "fn key(");
-    let dashboard = source_function(dashboard, "pub fn key(");
-    let picker = source_function(picker, "pub fn key(");
-    let run_entries = page
-        .markdown
-        .headings
-        .iter()
-        .filter(|heading| heading.id.starts_with("run-"))
-        .flat_map(|heading| heading.names.iter().map(String::as_str))
-        .collect::<BTreeSet<_>>();
-    let action_keys = CODES
-        .captures_iter(dashboard)
-        .flat_map(|m| ACTION_KEY.captures_iter(m.get(1).unwrap().as_str()))
-        .map(|m| match m.get(1).unwrap().as_str() {
-            "[" => "left_square_bracket",
-            "]" => "right_square_bracket",
-            key => key,
-        })
-        .collect::<BTreeSet<_>>();
-    for key in action_keys.difference(&run_entries) {
-        problems.push(format!(
-            "[coverage] {source}: run action `{key}` has no entry"
-        ));
+    let app = source_function(studio, "fn keys(");
+    if app.is_empty() {
+        problems.push("[coverage] could not read the app's shortcut handler".into());
     }
+    let mut documented = BTreeSet::new();
     for heading in &page.markdown.headings {
-        let handler = match heading.id.split_once('-').map(|(section, _)| section) {
-            Some("app" | "setup" | "team") => app,
-            Some("picker") => picker,
-            Some("run") => dashboard,
-            Some("watch") => watch,
-            _ => continue,
-        };
+        let section = heading.id.split_once('-').map(|(section, _)| section);
         for name in &heading.names {
-            let implemented = match name.as_str() {
-                "0–9" => handler.contains("is_ascii_digit()"),
-                key if key
-                    .strip_prefix('f')
-                    .is_some_and(|number| number.parse::<u8>().is_ok()) =>
-                {
-                    handler.contains(&format!("KeyCode::F({})", &key[1..]))
-                }
-                "tab" => handler.contains("KeyCode::Tab"),
-                "shift+tab" => handler.contains("KeyCode::BackTab"),
-                "enter" => handler.contains("KeyCode::Enter"),
-                "escape" => handler.contains("KeyCode::Esc"),
-                "left" => handler.contains("KeyCode::Left"),
-                "right" => handler.contains("KeyCode::Right"),
-                "delete" => handler.contains("KeyCode::Delete"),
-                "backspace" => handler.contains("KeyCode::Backspace"),
-                control if control.starts_with("ctrl+") => {
-                    let key = format!("KeyCode::Char('{}')", &control[5..]);
-                    handler.match_indices(&key).any(|(index, _)| {
-                        handler[index + key.len()..]
-                            .trim_start()
-                            .starts_with("if ctrl")
-                            || handler[..index]
-                                .trim_end()
-                                .strip_suffix("&& key.code ==")
-                                .is_some_and(|condition| {
-                                    condition
-                                        .trim_end()
-                                        .ends_with("contains(KeyModifiers::CONTROL)")
-                                })
-                    })
-                }
-                other => {
-                    let code = match other {
-                        "space" => " ",
-                        "left_square_bracket" => "[",
-                        "right_square_bracket" => "]",
-                        _ => other,
-                    };
-                    let literal = format!("'{code}'");
-                    CODES
-                        .captures_iter(handler)
-                        .any(|m| m[1].contains(&literal))
-                }
+            let implemented = match section {
+                Some("app") => match app_key(name) {
+                    Some((key, shift)) => {
+                        documented.insert(key.clone());
+                        app.contains(&format!("egui::Key::{key}"))
+                            && (!shift || app.contains("Modifiers::SHIFT"))
+                    }
+                    None => false,
+                },
+                Some("watch") => watch_key(watch, name),
+                _ => continue,
             };
             if !implemented {
                 problems.push(format!(
@@ -226,4 +158,43 @@ fn check_keys(
             }
         }
     }
+    let bound = APP_KEY
+        .captures_iter(app)
+        .map(|m| m[1].to_owned())
+        .collect::<BTreeSet<_>>();
+    for key in bound.difference(&documented) {
+        problems.push(format!(
+            "[coverage] {source}: app shortcut `{key}` has no entry"
+        ));
+    }
+}
+
+/// The egui key a documented app shortcut names, and whether it needs Shift.
+fn app_key(name: &str) -> Option<(String, bool)> {
+    let mut parts = name.split('+').collect::<Vec<_>>();
+    let key = parts.pop()?;
+    let shift = parts.contains(&"shift");
+    if !parts.iter().all(|part| matches!(*part, "cmd" | "shift")) {
+        return None;
+    }
+    let key = match key {
+        "enter" => "Enter".to_owned(),
+        "period" => "Period".to_owned(),
+        digit if digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()) => {
+            format!("Num{digit}")
+        }
+        function if function.starts_with('f') && function[1..].parse::<u8>().is_ok() => {
+            function.to_uppercase()
+        }
+        letter if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_lowercase()) => {
+            letter.to_uppercase()
+        }
+        _ => return None,
+    };
+    Some((key, shift))
+}
+
+fn watch_key(watch: &str, name: &str) -> bool {
+    let literal = format!("'{name}'");
+    CODES.captures_iter(watch).any(|m| m[1].contains(&literal))
 }

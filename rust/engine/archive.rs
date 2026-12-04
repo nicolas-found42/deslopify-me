@@ -324,13 +324,6 @@ impl Mt19937 {
     }
 }
 
-pub(crate) fn word_changes(base: &str, draft: &str) -> (usize, usize, usize) {
-    let source: Vec<_> = base.split_whitespace().collect();
-    let target: Vec<_> = draft.split_whitespace().collect();
-    let kept = matched_len(&source, &target);
-    (target.len() - kept, source.len() - kept, source.len())
-}
-
 fn matched_len<T: Eq + Hash>(a: &[T], b: &[T]) -> usize {
     if a == b {
         return a.len();

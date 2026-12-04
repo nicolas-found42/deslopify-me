@@ -1,5 +1,4 @@
 //! Terminal text measurement, word breaks and clipping.
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub fn width(text: &str) -> usize {
@@ -17,97 +16,42 @@ pub(crate) fn cell_prefix(s: &str, cells: usize) -> &str {
     s
 }
 
-/// Break paragraphs on words and split a single long word by its display cells.
-pub fn wrap(text: &str, columns: usize) -> Vec<String> {
-    if columns == 0 {
-        return Vec::new();
+/// Word breaks by Rich's display-cell rules, keeping the spaces between words.
+fn cuts(line: &str, columns: usize) -> Vec<usize> {
+    crate::regexes! {
+        WORD = r"\s*\S+\s*";
     }
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let mut line = String::new();
-        for word in paragraph.split_whitespace() {
-            if !line.is_empty() && width(&line) + 1 + width(word) > columns {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            for grapheme in word.graphemes(true) {
-                let cells = width(grapheme);
-                if width(&line) + cells > columns && !line.is_empty() {
-                    lines.push(std::mem::take(&mut line));
-                }
-                line.push_str(grapheme);
-            }
-        }
-        lines.push(line);
-    }
-    lines
-}
-
-/// Styled spans measure graphemes. Reports use Rich's display-cell rules.
-/// Both preserve the spaces between words.
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum LineBreaks {
-    Graphemes,
-    Report,
-}
-
-impl LineBreaks {
-    pub(super) fn cuts(self, line: &str, columns: usize) -> Vec<usize> {
-        crate::regexes! {
-            WORD = r"\s*\S+\s*";
-        }
-        let columns = columns.max(1);
-        let measure = if self == Self::Report {
-            cell_width
+    let columns = columns.max(1);
+    let mut cuts = vec![0];
+    let mut used = 0;
+    for word in WORD.find_iter(line) {
+        let body = word.as_str();
+        let cells = cell_width(body.trim_end());
+        if used + cells <= columns {
+            used += cell_width(body);
+        } else if cells <= columns {
+            cuts.push(word.start());
+            used = cell_width(body);
         } else {
-            width
-        };
-        let mut cuts = vec![0];
-        let mut used = 0;
-        for word in WORD.find_iter(line) {
-            let body = word.as_str();
-            let cells = measure(body.trim_end());
-            if used + cells <= columns {
-                used += measure(body);
-            } else if cells <= columns {
-                cuts.push(word.start());
-                used = measure(body);
-            } else {
-                let mut start = word.start();
-                used = 0;
-                let mut fold = |offset: usize, cells: usize| {
-                    let at = word.start() + offset;
-                    let can_split = match self {
-                        Self::Graphemes => used > 0,
-                        Self::Report => true,
-                    };
-                    if used + cells > columns && can_split {
-                        if start > 0 {
-                            cuts.push(start);
-                        }
-                        start = at;
-                        used = 0;
+            let mut start = word.start();
+            used = 0;
+            for (offset, cells) in cell_spans(body) {
+                if used + cells > columns {
+                    if start > 0 {
+                        cuts.push(start);
                     }
-                    used += cells;
-                };
-                match self {
-                    Self::Graphemes => body
-                        .grapheme_indices(true)
-                        .for_each(|(at, g)| fold(at, width(g))),
-                    Self::Report => cell_spans(body)
-                        .into_iter()
-                        .for_each(|(at, cells)| fold(at, cells)),
+                    start = word.start() + offset;
+                    used = 0;
                 }
-                if start > 0 && (self != Self::Report || used > 0) {
-                    cuts.push(start);
-                }
+                used += cells;
+            }
+            if start > 0 && used > 0 {
+                cuts.push(start);
             }
         }
-        cuts.push(line.len());
-        cuts
     }
+    cuts.push(line.len());
+    cuts
 }
 fn expand_tabs(line: &str) -> String {
     let mut expanded = String::new();
@@ -204,7 +148,7 @@ pub(crate) fn wrap_terminal(row: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for line in row.split('\n') {
         let line = expand_tabs(line);
-        for bounds in LineBreaks::Report.cuts(&line, width).windows(2) {
+        for bounds in cuts(&line, width).windows(2) {
             rows.push(clip_to_width(&line[bounds[0]..bounds[1]], width));
         }
     }

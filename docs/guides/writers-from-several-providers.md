@@ -21,7 +21,7 @@ export OLLAMA_CLOUD_API_KEY=...
 deslop draft.md --writers groq:openai/gpt-oss-20b,ollama:deepseek-v4.1-flash,deepseek/deepseek-v4-flash
 ```
 
-[`--writers`](../reference/cli.md#--writers) takes `provider:model` specs, as [the writer team](../learn/writer-team.md#writers-and-providers) describes. In the app, press [`a`](../reference/keys.md#team-add) to pick models from each provider's live list.
+[`--writers`](../reference/cli.md#--writers) takes `provider:model` specs, as [the writer team](../learn/writer-team.md#writers-and-providers) describes. In the app, press [`⌘N`](../reference/keys.md#app-cmd+n) to pick models from each provider's live list.
 
 ## Give more tries to one writer
 
@@ -37,11 +37,11 @@ Here the Groq model is listed twice, so it writes two of every three tries.
 deslop draft.md --writers groq:some-model --price groq:some-model=0.10,0.50
 ```
 
-[`--price`](../reference/cli.md#--price) gives its dollars per million input and output tokens, or `=free` or `=skip`; see [prices](../learn/writer-team.md#prices). In the app, select the model and press [`p`](../reference/keys.md#team-price).
+[`--price`](../reference/cli.md#--price) gives its dollars per million input and output tokens, or `=free` or `=skip`; see [prices](../learn/writer-team.md#prices). In the app, choose **Change** next to the helper's price.
 
 ## Test the team before a run
 
-In the app, press [`ctrl+t`](../reference/keys.md#setup-ctrl+t). Each writer gets one tiny request, and the table shows which work and the provider's reason for any that do not.
+In the app, press [`⌘T`](../reference/keys.md#app-cmd+t). Each writer gets one tiny request, and each helper card shows whether it works and the provider's reason when it does not.
 
 ## The complete command
 

@@ -10,7 +10,6 @@ use serde_json::{Map, Value};
 
 use crate::json::{display, truthy as truth};
 
-pub(crate) use crate::ui::text::wrap_terminal;
 pub use report::{render, render_built};
 pub use summary::summarize;
 

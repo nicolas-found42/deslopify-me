@@ -1,4 +1,4 @@
-/* The documentation uses the terminal editor's grid and color palette. */
+/* The documentation uses a terminal grid and color palette. */
 :root {
   --bg: #121212;          /* screen */
   --bar: #242f38;         /* Textual header and footer */
@@ -8,7 +8,7 @@
   --faint: #585858;       /* separators, the log panel */
   --sub: #a0a3a6;         /* header subtitle */
   --key: #ffa62b;         /* footer keys */
-  --title: #fea62b;       /* setup screen section titles */
+  --title: #fea62b;       /* section titles */
   --pink: #e551ba;        /* TypeSafe pink: the parameters panel, the DESLOPIFY tag */
   --green: #87d787;       /* the best-text panel, passing */
   --crimson: #f4005f;     /* the writers panel, errors */
@@ -143,7 +143,7 @@ b, strong { font-weight: 700; color: var(--fg); }
 article { max-width: calc(var(--cell) * 100); padding: 0 var(--cell); }
 article > :first-child, article > h1 + * { margin-top: 0; }
 h1, h2, h3, h4 { font-size: 1em; line-height: var(--row); margin: var(--row) 0 0; font-weight: 700; }
-h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }  /* the panel title shows it, as in the TUI */
+h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }  /* the panel title shows it */
 h2 { color: var(--title); }
 h3 { color: var(--pink); }
 h4 { color: var(--fg); }
@@ -222,7 +222,7 @@ details.aside > :not(summary):first-of-type { margin-top: var(--row); }
 .btn.blank { background: none; border: 0; }
 .edit { margin: var(--row) 0 var(--row); padding: 0 var(--cell); }
 
-/* TUI-only flourishes */
+/* terminal-style flourishes */
 .tag { background: var(--pink); color: var(--dim); font-weight: 700; padding: 0 var(--cell); }
 .ok { color: var(--green); } .bad { color: var(--crimson); } .warn { color: var(--yellow); }
 del, s { color: var(--del); }
