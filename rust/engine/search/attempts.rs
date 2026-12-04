@@ -512,7 +512,10 @@ impl<A: EngineApi> Context<'_, A> {
             new = chains::splice(&parent.text, start, end, &local);
             sentence = Some(local);
         }
-        new = spec::restore_edges(&new, &island.source.text);
+        new = spec::restore_sentence_case(
+            &spec::restore_edges(&new, &island.source.text),
+            &island.source.text,
+        );
         set_fields(
             &mut task.record,
             json!({
@@ -535,7 +538,10 @@ impl<A: EngineApi> Context<'_, A> {
                     if let Some(writer) = self.state.lock().model_stats.get_mut(&slot.model) {
                         writer.repaired += 1;
                     }
-                    new = spec::restore_edges(&reply.text, &island.source.text);
+                    new = spec::restore_sentence_case(
+                        &spec::restore_edges(&reply.text, &island.source.text),
+                        &island.source.text,
+                    );
                     if !reply.change.is_empty() {
                         change = reply.change;
                     }

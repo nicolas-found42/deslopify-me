@@ -738,6 +738,77 @@ pub fn restore_edges(text: &str, original: &str) -> String {
     format!("{prefix}{trimmed}{suffix}")
 }
 
+/// Capitalizes a sentence a writer left starting in lowercase, as after deleting its opener
+/// ("In summary, please confirm" to "please confirm"). Applies only when the original capitalizes
+/// every sentence that starts with a letter, and only to an all-lowercase word that directly
+/// follows the start of the text or a sentence terminator, outside protected text.
+pub fn restore_sentence_case(text: &str, original: &str) -> String {
+    let source_starts = sentence_starts(original);
+    if source_starts.is_empty() || source_starts.iter().any(|start| start.lowercase) {
+        return text.to_owned();
+    }
+    let fixes: BTreeSet<_> = sentence_starts(text)
+        .into_iter()
+        .filter(|start| start.lowercase && start.plain_word)
+        .map(|start| start.offset)
+        .collect();
+    text.chars()
+        .enumerate()
+        .flat_map(|(offset, character)| {
+            let upper = fixes.contains(&offset);
+            upper
+                .then(|| character.to_uppercase().collect::<Vec<_>>())
+                .unwrap_or_else(|| vec![character])
+        })
+        .collect()
+}
+
+struct SentenceStart {
+    offset: usize,
+    lowercase: bool,
+    plain_word: bool,
+}
+
+fn sentence_starts(text: &str) -> Vec<SentenceStart> {
+    let chars: Vec<char> = text.chars().collect();
+    let view: Vec<char> = mask(text).chars().collect();
+    if view.len() != chars.len() {
+        return Vec::new();
+    }
+    sentence_spans(text, false)
+        .iter()
+        .filter_map(|sentence| {
+            let offset = sentence.start;
+            let first = *chars.get(offset)?;
+            if !first.is_alphabetic() || view[offset] != first {
+                return None;
+            }
+            let before = chars[..offset]
+                .iter()
+                .rev()
+                .find(|c| !is_space(**c) && !"\"'’”)]".contains(**c));
+            if before.is_some_and(|c| !".!?".contains(*c)) {
+                return None;
+            }
+            let length = chars[offset..]
+                .iter()
+                .take_while(|c| c.is_alphabetic() || matches!(c, '\'' | '’'))
+                .count();
+            let plain_word = chars[offset..offset + length]
+                .iter()
+                .all(|c| !c.is_uppercase())
+                && chars
+                    .get(offset + length)
+                    .is_none_or(|c| is_space(*c) || ",;:.!?)\"'’”-".contains(*c));
+            Some(SentenceStart {
+                offset,
+                lowercase: first.is_lowercase(),
+                plain_word,
+            })
+        })
+        .collect()
+}
+
 pub fn edit_key(text: &str) -> String {
     text.chars()
         .map(|c| match c {
@@ -1502,6 +1573,47 @@ fn suffix(key: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentence_case_is_restored_only_where_the_source_uses_it() {
+        let source =
+            "It should be noted that the tank is full. In summary, please confirm receipt.";
+        for (candidate, wanted) in [
+            (
+                "the tank is full. please confirm receipt.",
+                "The tank is full. Please confirm receipt.",
+            ),
+            (
+                "the tank is full. Please confirm receipt.",
+                "The tank is full. Please confirm receipt.",
+            ),
+            (
+                "the tank, e.g. the main one, is full.",
+                "The tank, e.g. the main one, is full.",
+            ),
+            (
+                "iPhone sales are full. please confirm.",
+                "iPhone sales are full. Please confirm.",
+            ),
+            (
+                "`npm` is full. please confirm.",
+                "`npm` is full. Please confirm.",
+            ),
+            ("npm_cache is full.", "npm_cache is full."),
+        ] {
+            assert_eq!(
+                restore_sentence_case(candidate, source),
+                wanted,
+                "{candidate:?}"
+            );
+        }
+        for lowercase_source in ["it is full. please confirm.", "`npm` is fast.", "42 tanks."] {
+            assert_eq!(
+                restore_sentence_case("npm is full. please confirm.", lowercase_source),
+                "npm is full. please confirm."
+            );
+        }
+    }
 
     #[test]
     fn citation_and_numeric_failures_keep_reference_order() {

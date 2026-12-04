@@ -25,6 +25,7 @@ enum Scenario {
     WrongScoreBinding,
     Unpriced,
     UnavailableWriter,
+    LowercaseStart,
 }
 
 struct Fixture {
@@ -177,6 +178,7 @@ impl EngineApi for Fixture {
             Scenario::BrokenProtectedLink => CODE_REWRITE,
             Scenario::NewCodeAcrossUnits => CROSS_UNIT_REWRITE,
             Scenario::Repair if !repair => "The valve keeps 6 tanks cool.",
+            Scenario::LowercaseStart => "the valve keeps the tank cool.",
             _ => REWRITE,
         };
         sink(rewritten);
@@ -323,6 +325,17 @@ async fn accepted_edit_records_each_gate_and_persists_result() -> io::Result<()>
     assert!(fs::read_to_string(path.join("report.md"))?.contains("The valve keeps the tank cool."));
     assert!(path.join("history.json").is_file() && path.join("evaluation.json").is_file());
     Ok(())
+}
+
+#[tokio::test]
+async fn deleting_an_opener_keeps_the_next_word_capitalized() {
+    let (config, state) = setup(SOURCE);
+    let fixture = Fixture::new(Scenario::LowercaseStart);
+    assert_eq!(
+        run(&config, &state, &fixture, SOURCE).await.unwrap(),
+        REWRITE
+    );
+    assert!(fixture.called().contains(&format!("audit:full:{REWRITE}")));
 }
 
 #[tokio::test]

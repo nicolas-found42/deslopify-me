@@ -13,7 +13,7 @@ use prose::{AllowedPhrases, Prose, permitted};
 
 pub use crate::preservation::{
     Sentence, Source, check, edit_key, kind_of, mask, names, numbers, restore_edges,
-    sentence_spans, spans, structure, word_count, words,
+    restore_sentence_case, sentence_spans, spans, structure, word_count, words,
 };
 
 pub const NORMALIZER_VERSION: &str = "2.0";
