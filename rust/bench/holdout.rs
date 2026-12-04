@@ -340,7 +340,7 @@ mod tests {
         // Fingerprint of the ordered benchmark requests, including the Score levels.
         assert_eq!(
             crate::battery::canonical_digest(&json!(payloads)),
-            "32764cfbdf7cebe71753b28c32cfb04d4ddd926d4082812b90f72208f3cbf9fd"
+            "8c4c2a8d15b22ee055695ba27554c804be8e7fd48d66efe2bb5e82d5a8889600"
         );
     }
 }

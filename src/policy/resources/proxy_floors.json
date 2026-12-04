@@ -267,14 +267,14 @@
    "expert_edit_mean_delta": -0.096
   },
   "section_summary": {
-   "floor": 0.44,
-   "definition_hash": "29d631bc99dfc56e590acfb4c8f99d20ca2ae16a4161966bbb4cd0b8220e2b1b",
-   "human_p2_A": 0.44,
+   "floor": 0.55,
+   "definition_hash": "fd8d90709ae2afe0b1750f1a4b5e3c8e66e6c13572536bcad0d3a1d4552e07b1",
+   "human_p2_A": 0.55,
    "clamped_low": false,
-   "human_false_reject_B": 0.0199,
-   "ai_flagged_B": 0.0542,
-   "auc_human_vs_ai": 0.589,
-   "expert_edit_mean_delta": 0.012
+   "human_false_reject_B": 0.021,
+   "ai_flagged_B": 0.0949,
+   "auc_human_vs_ai": 0.635,
+   "expert_edit_mean_delta": 0.058
   },
   "stock": {
    "floor": 0.3,

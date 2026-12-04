@@ -520,37 +520,37 @@ fn installed_judge_questions_match_wire_bytes_and_shuffle() {
             "defect",
             None,
             "search",
-            "cadfd242db15263ede7f70790f44b635e619c8580b9b47f101d8492dfc13ac19",
+            "6250b803286ece348a8cd0b10844c5d74cbab04499bc598956d7bffd0daaa8ad",
         ),
         (
             "defect",
             Some(3),
             "final_verification",
-            "0e295c18a3e270141273f2c1b0e206cbc98a2a74c352d405a6482d505ca84a35",
+            "0a8037836a95dc4ebe2c3e73b770678a9081b41af5b5ffc54fc2a10655fa98a1",
         ),
         (
             "defect",
             Some(745596483925),
             "search",
-            "18d2fde880a00a0012412408d20b6b3d0cb77fbda7f95fe91910fdadddb908ac",
+            "897e92e45e6544dd26b070ccc71f3485aa2c417029cb9937e05149e9c223015a",
         ),
         (
             "clean",
             None,
             "search",
-            "fd929923445ce3162246785de25af7d0c58aeb5ea8a87ab9daee3493ec3af3b5",
+            "f1b44856d2ea2f01466a37801ae4a25d2bb9e0ee5973e4015fb21a1c9f61a66d",
         ),
         (
             "clean",
             Some(3),
             "final_verification",
-            "20be37d413b5493a5f2402f6f719b91fa9157fef48c1b21aa2d1e8e34c77c318",
+            "e530486fe738226bcbf9939e8b30b378b492fe98d370d208df597521cffce35a",
         ),
         (
             "clean",
             Some(745596483925),
             "search",
-            "e643a845d315d4d0d103c73e620a5385cac5b1212aa695d253b14dd1308d5608",
+            "9c4fb1777e4deaca194569aaa5ad380b93d5d0077a1d256a0bf0aa365c776f17",
         ),
     ] {
         let scorer = JevScorer::with_framing("synthetic", DEFAULT_JUDGE, None, framing).unwrap();
@@ -747,7 +747,7 @@ fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
             "We use methods.",
             json!({}),
             [
-                "fba021c9cd8feb3558572295650690e659bb8ac8f02ff63809459cc6d9af82f5",
+                "37040fd855889b526e8352d590899ae0eb1c550078b07cce71851d647c44ba03",
                 "8672255ee190a22824207c42404b5a932825b081b23c3d5f730a6985d4d663e9",
                 "18f2acbdc48d22fbe01c92073bfe3f0568715bba0f7549b2b35579978a62ef63",
                 "905da413cdd556bfa7689eae79a3030fa4dcb7ab4a4034a16a7faa5d4a97aa27",
@@ -759,7 +759,7 @@ fn scorer_matches_ordered_wire_bodies_and_normalized_records() {
             "# Details\n\nThis is observed.",
             json!({"document":"# Details\n\nThis is measured.\n\nA fuller example and a clear conclusion.","unit_index":0}),
             [
-                "8d78da524cb759e5990e8da586ac518815b82bcd2b4e3684e5d2a96c0348916a",
+                "ea5649d7cb65ff67230b3cec3329821aeacaa47820db97a9e66d41c9f88b5188",
                 "93dc8b7e9bb1b13c84d6bd530bfd475a89563f4f0e011366e41e541931a74816",
                 "d2cfaa934f949b04a68c96275931d36614db7f890747e51fdcea527a90c2acb3",
                 "e40328e34774d8fbe1f9113b9ecc878d881ec0ed995f263fd93bb72c4c47c16f",

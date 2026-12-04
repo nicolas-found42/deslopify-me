@@ -100,13 +100,13 @@ The bundled `proxy_floors.json` records the historical rubric-3.1 study of 7,152
 | `throat` | 0.42 | 0.65 | 1.5% | 18.6% |
 | `pep` | 0.55 | 0.64 | 1.5% | 2.7% |
 | `generic_content` | 0.61 | 0.64 | 2.2% | 13.9% |
+| `section_summary` | 0.55 | 0.64 | 2.1% | 9.5% |
 | `format_mismatch` | 0.70 | 0.63 | 0.2% | 1.0% |
 | `paragraph_wrapup` | 0.36 | 0.62 | 2.4% | 9.5% |
 | `stock` | 0.30 (lower limit) | 0.61 | 1.6% | 9.2% |
 | `opener_repetition` | 0.30 (lower limit) | 0.60 | 9.3% | 8.1% |
 | `participle` | 0.70 | 0.59 | 1.4% | 7.1% |
 | `bold_leadin` | 0.70 | 0.59 | 0.0% | 0.3% |
-| `section_summary` | 0.44 | 0.59 | 2.0% | 5.4% |
 | `challenges_formula` | 0.70 | 0.58 | 1.4% | 9.8% |
 | `meta` | 0.30 | 0.57 | 2.0% | 4.1% |
 | `puffery` | 0.30 (lower limit) | 0.57 | 2.3% | 12.2% |
@@ -120,6 +120,8 @@ The bundled `proxy_floors.json` records the historical rubric-3.1 study of 7,152
 | `copula_avoid` | 0.70 | 0.45 | 1.6% | 2.7% |
 | `bold_emphasis` | 0.70 | 0.44 | 0.1% | 0.7% |
 | `both_sides` | 0.70 | 0.37 | 0.3% | 0.7% |
+
+`section_summary` was re-measured on 2026-12-03 after its question was reworded to cover a summary label with nothing before it to summarize. The same 8,370-passage pool was used, and only that row was adopted. The previous wording measured 0.44, 0.59, 2.0% and 5.4%.
 
 "(lower limit)" marks parameters whose human 2nd percentile is below 0.30: they still separate AI from human text, but are noisy on human text, so they fail only when Jev is at least 70% sure.
 

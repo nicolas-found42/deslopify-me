@@ -274,13 +274,13 @@ Useful document ending. Floor **0.30** (proxy corpus floor). Kind: [judged](../l
 
 ### `section_summary`
 
-No mid-text recaps. Floor **0.44** (proxy corpus floor). Kind: [located, every occurrence](../learn/parameters.md#how-a-parameter-is-judged).
+No needless recaps. Floor **0.55** (proxy corpus floor). Kind: [located, every occurrence](../learn/parameters.md#how-a-parameter-is-judged).
 
-> Does the text insert 'In summary' / 'In conclusion' / 'Overall' recaps that restate what was just said?
+> Does the text use 'In summary' / 'In conclusion' / 'Overall' recaps or labels that add nothing for the reader?
 
-- **A defect:** A recap restates the preceding passage without adding information.
-- **Not a defect:** A conclusion section of a long document, an abstract, and summaries the reader needs.
-- **Fix:** Delete the recap sentence; keep any new information it carried.
+- **A defect:** A recap restates the preceding passage without adding information, or a summary label introduces text that has nothing before it to summarize.
+- **Not a defect:** A conclusion section of a long document, an abstract, and summaries the reader needs. The phrase is an ordinary word in its sentence rather than a summary label, as in 'overall cost'.
+- **Fix:** Delete a recap sentence, or drop an empty summary label; keep any new information either one carried.
 
 ### `paragraph_wrapup`
 
