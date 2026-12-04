@@ -155,7 +155,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else {
         match read(input.filter(|s| !s.is_empty()).unwrap_or("-"), false) {
-            Ok(text) if crate::preservation::is_blank(&text.value) => {
+            Ok(text) if !app && crate::preservation::is_blank(&text.value) => {
                 output::print_stdio_stderr("The input is empty.");
                 return 2;
             }
