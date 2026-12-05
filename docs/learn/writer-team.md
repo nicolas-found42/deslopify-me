@@ -6,7 +6,7 @@ Writers fail in ordinary ways: a key is wrong, a balance runs out, a provider ra
 
 ## Writers and providers
 
-A writer is written `provider:model`, for example `groq:openai/gpt-oss-20b`. A bare model id is an OpenRouter model. Each [provider](../reference/providers.md) reads its key from the environment. In the app, step 2 **Your helpers** shows and changes the team; the app calls writers helpers. At the command line, use [`--writers`](../reference/cli.md#--writers).
+A writer is written `provider:model`, for example `groq:openai/gpt-oss-20b`. A bare model id is an OpenRouter model. Each [provider](../reference/providers.md) reads its key from the environment. In the app, step 2 **Your helpers** shows and changes the team; the app calls writers helpers. API callers can supply a [team](../reference/api.md#start-a-run) in the run request.
 
 The **writer team** is the list of writers. A model listed twice is two writers, so it writes two shares of every round's tries.
 
@@ -20,7 +20,7 @@ In step 2 of the app, choose a level under **Thinking** on the helper's card: th
 
 Every writer needs a known price, because the run must count what it spends. A provider reports the cost of each call, bills tokens at a listed price, or charges a flat plan, shown as "plan". [Reference: providers](../reference/providers.md) says which.
 
-A run refuses a model with no known price until you give one with [`--price`](../reference/cli.md#--price). **Test my helpers** in the app still tries it, because a test is not part of a run's spend. `=free` counts it as free. `=skip` leaves its spend out of the cost estimate on purpose, and the report marks it "not counted".
+A run refuses a model with no known price until you set its price in Studio or in the [run request](../reference/api.md#start-a-run). **Test my helpers** in the app still tries it, because a test is not part of a run's spend. **Free** counts it as free. **Skip price** leaves its spend out of the cost estimate on purpose, and the report marks it "not counted".
 
 ## When a writer fails
 

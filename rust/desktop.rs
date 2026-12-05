@@ -2,6 +2,7 @@
 
 mod live;
 mod picker;
+mod run;
 mod setup;
 mod stages;
 mod studio;
@@ -11,125 +12,102 @@ mod words;
 #[cfg(test)]
 mod accessibility_tests;
 
-use crate::{output, runner};
-use serde_json::Value;
-
-const MIN_LAYOUT_SIZE: [f32; 2] = [320.0, 230.0];
-use std::{cell::RefCell, rc::Rc};
+use crate::{api, runner};
+use eframe::egui;
 pub use studio::Studio;
 
-/// Open the studio window. With text, the run starts at once. Returns the exit code.
-pub fn run(settings: Value, text: &str, options: &Value) -> i32 {
-    let studio = Rc::new(RefCell::new(Some(Studio::new(
-        &settings,
-        text,
-        options.clone(),
-    ))));
-    let window = Window(studio.clone());
+const MIN_LAYOUT_SIZE: [f32; 2] = [320.0, 230.0];
+const MIN_WORKSPACE: egui::Vec2 = egui::vec2(MIN_LAYOUT_SIZE[0] * 2.0, MIN_LAYOUT_SIZE[1] * 2.0);
+
+/// Open Studio against the configured API or start its local service.
+pub fn run() -> Result<(), String> {
+    let server;
+    let client = if let Some(address) = std::env::var_os("DESLOP_API_URL") {
+        let token = std::env::var("DESLOP_API_TOKEN")
+            .map_err(|_| "Set DESLOP_API_TOKEN for the Studio API connection.")?;
+        api::Client::new(&address.to_string_lossy(), &token)?
+    } else {
+        server = api::LocalServer::start()?;
+        server.client()
+    };
+    let window = Window {
+        studio: Studio::with_client(&runner::load_settings(), client),
+        window_scale: None,
+    };
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("deslop studio")
             .with_app_id("deslop")
-            .with_inner_size([1480.0, 940.0])
-            .with_min_inner_size(MIN_LAYOUT_SIZE.map(|points| points * 2.0)),
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size(MIN_WORKSPACE),
         ..Default::default()
     };
-    let opened = eframe::run_native(
+    eframe::run_native(
         "deslop studio",
         native,
         Box::new(move |creation| {
             prepare(&creation.egui_ctx);
             Ok(Box::new(window))
         }),
-    );
-    if let Err(error) = opened {
-        output::print_stderr(format_args!(
-            "The app could not open a window. {error}. Give a file to run without the app: deslop draft.txt -o edited.txt"
-        ));
-        return 2;
-    }
-    let Some(studio) = studio.borrow_mut().take() else {
-        return 0;
-    };
-    let (run, delivery) = studio.into_run();
-    let Some(run) = run else {
-        return 0;
-    };
-    report(run, delivery, options)
+    )
+    .map_err(|error| format!("Studio could not open: {error}"))
 }
 
 /// Load the studio's fonts and style into a context.
 pub fn prepare(ctx: &eframe::egui::Context) {
     ctx.set_fonts(theme::fonts());
     theme::style(ctx);
+    theme::set_reduced_motion(
+        ctx,
+        std::env::var_os("DESLOP_REDUCED_MOTION")
+            .map_or_else(native_theme::prefers_reduced_motion, |value| value == "1"),
+    );
 }
 
-struct Window(Rc<RefCell<Option<Studio>>>);
+struct Window {
+    studio: Studio,
+    window_scale: Option<f32>,
+}
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
-        if let Some(studio) = self.0.borrow_mut().as_mut() {
-            studio.ui(ui);
-        }
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        sync_window_scale(ui.ctx(), &mut self.window_scale);
+        self.studio.ui(ui);
     }
 }
 
-/// After the window closes: finish the run, deliver the result and print where it is.
-fn report(mut run: runner::Run, delivery: Option<Result<bool, String>>, options: &Value) -> i32 {
-    if run.alive() {
-        run.state.request_abort();
-    }
-    let result = run.finish();
-    let snapshot = run.state.snapshot();
-    if let Err(error) = result {
-        output::print_stderr(format_args!("{error}"));
-        return 1;
-    }
-    if snapshot.status == "error" {
-        output::print_stderr(format_args!(
-            "{}",
-            if snapshot.outcome.is_empty() {
-                "Editing failed; no output was written."
-            } else {
-                &snapshot.outcome
+fn sync_window_scale(ctx: &egui::Context, previous_scale: &mut Option<f32>) {
+    let display = ctx.input(|input| {
+        let viewport = input.viewport();
+        viewport.monitor_size.map(|size| {
+            let frame = viewport
+                .outer_rect
+                .zip(viewport.inner_rect)
+                .map_or(egui::Vec2::ZERO, |(outer, inner)| {
+                    (outer.size() - inner.size()).max(egui::Vec2::ZERO)
+                });
+            size - frame
+        })
+    });
+    if let Some(display) = display {
+        let fit = (display.x / MIN_WORKSPACE.x).min(display.y / MIN_WORKSPACE.y);
+        if (0.0..0.999).contains(&fit) {
+            let current = ctx.zoom_factor();
+            let bounded = (current * fit).max(0.2);
+            if bounded < current {
+                ctx.set_zoom_factor(bounded);
+                return;
             }
+        }
+    }
+
+    let scale = ctx.pixels_per_point();
+    if previous_scale.replace(scale) != Some(scale) {
+        // Keep the native minimum steady when egui enlarges the content.
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
+            MIN_WORKSPACE / ctx.zoom_factor(),
         ));
-        return 1;
     }
-    match delivery.unwrap_or_else(|| runner::deliver(&run, options)) {
-        Ok(true) => {}
-        Ok(false) => {
-            output::print_stderr(format_args!(
-                "no result: {}",
-                if snapshot.outcome.is_empty() {
-                    &snapshot.status
-                } else {
-                    &snapshot.outcome
-                }
-            ));
-            return 1;
-        }
-        Err(error) => {
-            output::print_stderr(format_args!("{error}"));
-            return 1;
-        }
-    }
-    if options["output"].is_null()
-        && options["copy"] != true
-        && let Err(error) = output::write_edit(&run.output())
-    {
-        output::print_stdio_stderr(&error.to_string());
-        return 1;
-    }
-    output::print_stderr(format_args!(
-        "{}\nreport: {}  cost: ${:.4}",
-        snapshot.outcome,
-        crate::arguments::backslash_replace(&crate::arguments::display(
-            &run.out_dir.join("report.md")
-        )),
-        snapshot.cost_jev + snapshot.cost_gen
-    ));
-    i32::from(!snapshot.success)
 }
 
 #[cfg(test)]
@@ -141,7 +119,7 @@ mod tests {
 
     fn frame(studio: &mut Studio, stage: usize) -> egui::FullOutput {
         let ctx = egui::Context::default();
-        theme::style(&ctx);
+        prepare(&ctx);
         studio.stage = stage;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -168,6 +146,27 @@ mod tests {
         all
     }
 
+    fn text_rect(output: &egui::FullOutput, label: &str) -> egui::Rect {
+        fn find(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()))
+                }
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().rev().find_map(|shape| find(shape, label))
+                }
+                _ => None,
+            }
+        }
+
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|shape| find(&shape.shape, label))
+            .unwrap_or_else(|| panic!("missing rendered label {label:?}"))
+    }
+
     fn collect(shape: &egui::Shape, all: &mut String) {
         match shape {
             egui::Shape::Text(text) => {
@@ -186,10 +185,217 @@ mod tests {
             false,
         );
         let settings = runner::editing_settings(&[writer], None);
-        let mut studio = Studio::new(&settings, "", json!({}));
+        let mut studio = Studio::new(&settings);
         studio.setup.draft = text.into();
         studio.tour = None;
         studio
+    }
+
+    fn review_frame(
+        ctx: &egui::Context,
+        studio: &mut Studio,
+        width: f32,
+        density: f32,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 720.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(density);
+        let mut output = ctx.run_ui(input, |ui| studio.ui(ui));
+        output.textures_delta.clear();
+        assert_eq!(output.pixels_per_point, density);
+        output
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn zoom_and_density_changes_keep_the_native_window_minimum() {
+        let ctx = egui::Context::default();
+        let mut last_scale = None;
+        let mut frame = |native_scale, size, monitor| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+            viewport.native_pixels_per_point = Some(native_scale);
+            viewport.monitor_size = monitor;
+            let mut output = ctx.run_ui(input, |ui| sync_window_scale(ui.ctx(), &mut last_scale));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .clone()
+        };
+        let is_minimum = |command: &egui::ViewportCommand| matches!(command, egui::ViewportCommand::MinInnerSize(size) if *size == MIN_WORKSPACE);
+        let initial = frame(1.0, MIN_WORKSPACE, None);
+        assert!(initial.iter().any(is_minimum));
+        assert!(!frame(1.0, MIN_WORKSPACE, None).iter().any(is_minimum));
+
+        ctx.set_zoom_factor(1.25);
+        let scaled = frame(1.0, egui::vec2(608.0, 448.0), None);
+        let is_scaled_minimum = |command: &egui::ViewportCommand| {
+            matches!(command, egui::ViewportCommand::MinInnerSize(size)
+                if *size == MIN_WORKSPACE / 1.25)
+        };
+        assert!(scaled.iter().any(is_scaled_minimum));
+        assert!(
+            frame(2.0, MIN_WORKSPACE, None)
+                .iter()
+                .any(is_scaled_minimum)
+        );
+
+        frame(2.0, MIN_WORKSPACE, Some(egui::vec2(600.0, 440.0)));
+        frame(2.0, MIN_WORKSPACE, None);
+        assert!(ctx.zoom_factor() < 1.25);
+    }
+
+    #[test]
+    fn workspace_controls_fit_across_resizes_at_native_and_retina_density() {
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        let mut studio = studio("Keep quoted speech and the number 42.");
+        studio.editing = false;
+        for (width, density) in [
+            (1480.0, 1.0),
+            (760.0, 1.0),
+            (760.0, 2.0),
+            (1259.0, 1.25),
+            (1260.0, 2.0),
+            (960.0, 2.0),
+        ] {
+            review_frame(&ctx, &mut studio, width, density, vec![]);
+            let output = review_frame(&ctx, &mut studio, width, density, vec![]);
+            let journey = if width < 940.0 {
+                &["1. Your text"][..]
+            } else {
+                &["Watch it work", "Final check", "Your result"]
+            };
+            for label in [
+                "DRAFT",
+                "Next: choose your helpers →",
+                "No phrases spotted yet",
+            ]
+            .into_iter()
+            .chain(journey.iter().copied())
+            {
+                let rect = text_rect(&output, label);
+                assert!(
+                    rect.left() > 0.0 && rect.right() <= width,
+                    "{label} at {width} points and {density}x: {rect:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn palette_navigates_filtered_commands_and_isolates_global_shortcuts() {
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        let mut studio = studio("One paragraph.");
+        let mut frame = |event: Option<egui::Event>| {
+            review_frame(&ctx, &mut studio, 760.0, 2.0, event.into_iter().collect())
+        };
+        frame(None);
+        frame(Some(key(egui::Key::K, egui::Modifiers::COMMAND)));
+        let idle = texts(&frame(None));
+        assert!(!idle.contains("Stop now and keep the best version"));
+        assert!(!idle.contains("Copy the result"));
+        frame(Some(egui::Event::Text("go to step".into())));
+        let blocked = frame(Some(key(egui::Key::Num2, egui::Modifiers::COMMAND)));
+        assert!(texts(&blocked).contains("Find an action"));
+        assert!(texts(&blocked).contains("DRAFT"));
+        frame(Some(key(egui::Key::ArrowDown, egui::Modifiers::NONE)));
+        let output = frame(Some(key(egui::Key::Enter, egui::Modifiers::NONE)));
+        assert!(texts(&output).contains("Find an action"));
+        let next = texts(&frame(None));
+        assert!(
+            next.contains("what is a helper?") && !next.contains("Find an action"),
+            "enter: {} next: {next}",
+            texts(&output)
+        );
+        assert_eq!(studio.stage, 1);
+    }
+
+    #[test]
+    fn dismissing_palette_restores_typing_to_the_draft() {
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        let mut studio = studio("Draft.");
+        let draft_id = egui::Id::unique("studio-draft");
+        let mut frame = |events| review_frame(&ctx, &mut studio, 760.0, 1.25, events);
+        frame(vec![]);
+        ctx.memory_mut(|memory| memory.request_focus(draft_id));
+        assert!(ctx.memory(|memory| memory.has_focus(draft_id)));
+        frame(vec![key(egui::Key::K, egui::Modifiers::COMMAND)]);
+        frame(vec![]);
+        assert!(!ctx.memory(|memory| memory.has_focus(draft_id)));
+        frame(vec![key(egui::Key::Escape, egui::Modifiers::NONE)]);
+        let output = frame(vec![egui::Event::Text("Continued".into())]);
+        assert!(texts(&output).contains("Continued"));
+        assert!(!texts(&output).contains("Find an action"));
+        assert!(studio.setup.draft.contains("Continued"));
+    }
+
+    #[test]
+    fn tour_paints_the_instruction_card_above_the_spotlight_scrim() {
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        let settings = runner::editing_settings(&[], None);
+        let mut studio = Studio::new(&settings);
+        for width in [760.0, 1480.0] {
+            for _ in 0..24 {
+                review_frame(&ctx, &mut studio, width, 1.25, vec![]);
+            }
+            let output = review_frame(&ctx, &mut studio, width, 1.25, vec![]);
+            let title = text_rect(&output, "Your journey");
+            fn fill_at(shape: &egui::Shape, point: egui::Pos2) -> Option<egui::Color32> {
+                match shape {
+                    egui::Shape::Rect(rect)
+                        if rect.rect.contains(point) && rect.fill != egui::Color32::TRANSPARENT =>
+                    {
+                        Some(rect.fill)
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().rev().find_map(|shape| fill_at(shape, point))
+                    }
+                    _ => None,
+                }
+            }
+            let top_fill = output
+                .shapes
+                .iter()
+                .rev()
+                .filter(|shape| shape.clip_rect.contains(title.center()))
+                .find_map(|shape| fill_at(&shape.shape, title.center()));
+            assert_eq!(top_fill, Some(theme::CARD));
+        }
+        review_frame(
+            &ctx,
+            &mut studio,
+            760.0,
+            1.25,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(studio.tour.is_none());
     }
 
     #[test]
@@ -205,15 +411,65 @@ mod tests {
         assert!(helpers.contains("writer@groq"));
         assert!(helpers.contains("Ready to start?"));
         assert!(helpers.contains("Backup helper"));
+        assert!(helpers.contains("Checker"));
+        assert!(!helpers.contains("Kind of text"));
+        assert!(!helpers.contains("Everyday writing"));
+        assert!(!helpers.contains("Academic paper"));
     }
 
     #[test]
     fn a_first_launch_shows_the_tour() {
         let settings = runner::editing_settings(&[], None);
-        let mut studio = Studio::new(&settings, "", json!({}));
+        let mut studio = Studio::new(&settings);
         assert_eq!(studio.tour, Some(0));
         let output = texts(&frame(&mut studio, 0));
         assert!(output.contains("Tour · 1 of"));
+    }
+
+    #[test]
+    fn glossary_rows_stay_under_the_pointer_when_the_explanation_changes() {
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        let mut studio = studio("");
+        let mut frame = |event: Option<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1480.0, 1190.0),
+                    )),
+                    events: event.into_iter().collect(),
+                    ..Default::default()
+                },
+                |ui| studio.ui(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        frame(None);
+        let initial = frame(None);
+        let heading = text_rect(&initial, "GLOSSARY");
+        for entry in &words::EXPLAIN[words::STAGE_KEYS.len()..] {
+            let label = entry.title;
+            let row = text_rect(&initial, label);
+            let moved = frame(Some(egui::Event::PointerMoved(row.center())));
+            assert_eq!(text_rect(&moved, "GLOSSARY"), heading);
+            assert_eq!(text_rect(&moved, label), row);
+            for _ in 0..4 {
+                let output = frame(None);
+                assert_eq!(text_rect(&output, "GLOSSARY"), heading, "hovering {label}");
+                assert_eq!(text_rect(&output, label), row);
+                assert!(
+                    texts(&output).contains(entry.what),
+                    "hovering {label} should show its explanation"
+                );
+            }
+        }
+        frame(Some(egui::Event::PointerGone));
+        frame(None);
+        let output = frame(None);
+        assert_eq!(text_rect(&output, "GLOSSARY"), heading);
+        assert!(texts(&output).contains("Step 1 · Your text"));
     }
 
     #[test]

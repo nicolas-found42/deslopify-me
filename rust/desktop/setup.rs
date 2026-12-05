@@ -14,6 +14,8 @@ use std::{
     time::Instant,
 };
 
+pub(super) use crate::api::EDITING_PROFILE as STUDIO_PROFILE;
+
 const TEST_PROMPT: &str = "CURRENT TEXT:\nIt is, truly, a robust and seamless tool.\n\nFOCUS FOR THIS ATTEMPT: Cut filler and stock words. Change nothing else.";
 
 /// A helper's connection test.
@@ -29,7 +31,6 @@ type Lookup = Receiver<Result<Option<ModelInfo>, ProviderError>>;
 
 pub struct Setup {
     pub draft: String,
-    pub profile: String,
     pub team: Vec<Member>,
     pub fallback: Option<Member>,
     pub status: HashMap<String, TestStatus>,
@@ -54,11 +55,6 @@ impl Setup {
         }
         Self {
             draft: crate::normalize_newlines(text),
-            profile: settings["profile"]
-                .as_str()
-                .filter(|profile| *profile == "academic")
-                .unwrap_or("general")
-                .to_owned(),
             team,
             fallback,
             status: HashMap::new(),
@@ -70,7 +66,7 @@ impl Setup {
 
     pub fn settings(&self) -> Value {
         let mut settings = runner::editing_settings(&self.team, self.fallback.as_ref());
-        settings["profile"] = Value::from(self.profile.as_str());
+        settings["profile"] = Value::from(STUDIO_PROFILE);
         settings
     }
 
@@ -278,7 +274,7 @@ impl Setup {
             let send = send.clone();
             thread::spawn(move || {
                 let started = Instant::now();
-                let answer = ChatGenerator::for_member(&member, &key, None, "general")
+                let answer = ChatGenerator::for_member(&member, &key, None, STUDIO_PROFILE)
                     .and_then(|writer| writer.rewrite(TEST_PROMPT, 0.2, |_| {}));
                 let status = match answer {
                     Ok(reply) => TestStatus::Passed(format!(
@@ -459,15 +455,17 @@ mod tests {
     }
 
     #[test]
-    fn settings_keep_the_academic_profile_and_the_team() {
+    fn settings_use_the_academic_profile_for_every_incoming_profile() {
         let writer = priced("groq:writer");
-        let mut settings = runner::editing_settings(std::slice::from_ref(&writer), None);
-        settings["profile"] = json!("academic");
-        let mut setup = Setup::new(&settings, "Draft.");
-        assert_eq!(setup.settings()["profile"], "academic");
-        setup.profile = "general".into();
-        assert_eq!(setup.settings()["profile"], "general");
-        assert_eq!(setup.settings()["team"][0]["model"], "writer");
+        let defaults = runner::editing_settings(std::slice::from_ref(&writer), None);
+        for incoming in [json!("general"), json!("academic"), Value::Null] {
+            let mut settings = defaults.clone();
+            settings["profile"] = incoming;
+            let setup = Setup::new(&settings, "Draft.");
+            let settings = setup.settings();
+            assert_eq!(settings["profile"], "academic");
+            assert_eq!(settings["team"][0]["model"], "writer");
+        }
     }
 
     #[test]

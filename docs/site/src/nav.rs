@@ -2,7 +2,7 @@ pub const NAV: &[(&str, &[&str])] = &[
     ("Start", &["index.md"]),
     (
         "Quick starts",
-        &["quick-start/app.md", "quick-start/cli.md"],
+        &["quick-start/app.md", "quick-start/api.md"],
     ),
     (
         "Learn",
@@ -39,7 +39,7 @@ pub const NAV: &[(&str, &[&str])] = &[
     (
         "Reference",
         &[
-            "reference/cli.md",
+            "reference/api.md",
             "reference/keys.md",
             "reference/parameters.md",
             "reference/outcomes.md",

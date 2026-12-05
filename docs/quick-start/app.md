@@ -4,13 +4,12 @@ Paste a short text into the desktop app, watch the helpers work, and copy or sav
 
 ## Install
 
-Install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install). From a terminal, build and install the six native commands.
+Install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install). From a terminal, build and install Studio and its API.
 
 ```sh
 git clone https://github.com/nicolas-found42/deslopify-me
 cd deslopify-me
-cargo install --locked --path .
-deslop --help
+cargo install --locked --path . --bin deslop --bin deslop-api
 ```
 
 Cargo normally installs the executables in `~/.cargo/bin`. Run `deslop` from your working directory to keep the new run folders there.
@@ -25,11 +24,9 @@ Use the same terminal for the next command. If you open another terminal later, 
 
 ## Open the app
 
-```sh
-deslop
-```
+Open the `deslop` executable.
 
-The **deslop studio** window opens. The journey at the top shows five steps: **Your text**, **Your helpers**, **Watch it work**, **Final check** and **Your result**. In a narrow window, open the journey menu to see all five. Choose an information button (ⓘ) or a glossary term to read its definition. A short tour introduces the workspace on first launch. Press [**F1**](../reference/keys.md#app-tour) to take it again, or [**⌘K**](../reference/keys.md#app-cmd+k) to find any action by name. On Windows and Linux, Ctrl takes the place of ⌘.
+The **deslop studio** window opens and starts its local [editing API](../reference/api.md). The journey at the top shows five steps: **Your text**, **Your helpers**, **Watch it work**, **Final check** and **Your result**. In a narrow window, open the journey menu to see all five. Choose an information button (ⓘ) or a glossary term to read its definition. A short tour introduces the workspace on first launch. Press [**F1**](../reference/keys.md#app-tour) to take it again, or [**⌘K**](../reference/keys.md#app-cmd+k) to find any action by name. On Windows and Linux, Ctrl takes the place of ⌘.
 
 ![Step 1 with the draft, its spotted phrases and how it will be split into parts](../assets/app-text.png)
 
@@ -43,13 +40,15 @@ Providers can charge for these requests. The app shows the cost it records. It k
 2. Choose **Next: choose your helpers**. Helpers are the app's name for [writers](../learn/writer-team.md). Choose **Add a helper** ([**⌘N**](../reference/keys.md#app-cmd+n)) and tick one or more models from providers you use.
 3. Read **Ready to start?**. Fix anything it lists, then choose **Start** or press [**⌘↩**](../reference/keys.md#app-cmd+enter).
 
-![Step 2 with a helper, the backup helper, the kind of text, the checker and Ready to start?](../assets/app-helpers.png)
+Studio uses the academic profile for every draft. It asks helpers to preserve qualifications, attribution, and technical terms.
+
+![Step 2 with a helper, the backup helper, the checker and Ready to start?](../assets/app-helpers.png)
 
 ## Watch it work
 
 The helpers suggest edits to one part at a time. Each [try](../learn/tries.md), which the app calls an attempt, passes safety checks, then a meaning check, then scoring. **The attempt pipeline** shows how many attempts are at each station and how many were dropped. Select an attempt to compare it with the text it started from: underlines mark added words and a line through a word marks a cut.
 
-Each [parameter](../learn/parameters.md), which the app calls a check, has a **floor**, the lowest score it accepts. The check board lists the score, pass line, and original score when available. Open a check to read what it measures. **Live story** tells what each attempt did. It appears beside the workspace or below it in a narrow window. Choose **Improvements** or **Problems** to filter it.
+Each [parameter](../learn/parameters.md), which the app calls a check, has a **floor**, the lowest score it accepts. The check board lists the score, pass line, and original score when available. Open a check to read what it measures. **Live story** tells what each attempt did. It appears beside the workspace or opens as a dialog in a narrow window. Choose **Improvements** or **Problems** to filter it.
 
 ![Step 3 with the round, the attempt pipeline, the parts and the check board](../assets/app-run.png)
 

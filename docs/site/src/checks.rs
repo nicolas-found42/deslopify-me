@@ -284,9 +284,6 @@ fn flags(parser: &Value, prefix: &str, root: bool, out: &mut BTreeSet<String>) {
 }
 
 fn check_coverage(site: &Site, commands: &Value, problems: &mut Vec<String>) -> Result<()> {
-    let mut cli = BTreeSet::new();
-    flags(&commands["deslop"], "", true, &mut cli);
-    references(site, "reference/cli.md", cli, problems);
     let mut tools = BTreeSet::new();
     for &(binary, parsers) in TOOLS {
         for parser in parsers {

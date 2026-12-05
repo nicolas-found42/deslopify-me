@@ -1,6 +1,12 @@
 //! Public command contracts exercised from a working directory outside the checkout.
 use serde_json::{Value, json};
-use std::{fs, io, process::Command};
+use std::{
+    fs,
+    net::Shutdown,
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    process::Command,
+    sync::OnceLock,
+};
 
 mod support;
 use support::Scratch;
@@ -29,6 +35,18 @@ impl Scratch {
         String::from_utf8(output.stdout).unwrap()
     }
 
+    fn check(&self, candidate: &str, original: &str, passed: bool) -> Value {
+        static API: OnceLock<deslopify_me::api::LocalServer> = OnceLock::new();
+        let service = API.get_or_init(|| deslopify_me::api::LocalServer::start().unwrap());
+        let read = |name| fs::read_to_string(self.0.join(name)).unwrap();
+        let report = service
+            .client()
+            .check(&read(original), &read(candidate))
+            .unwrap();
+        assert_eq!(report["deterministic_checks_passed"], passed, "{report}");
+        report
+    }
+
     fn json(&self, name: &str) -> Value {
         serde_json::from_slice(&fs::read(self.0.join(name)).unwrap()).unwrap()
     }
@@ -38,7 +56,6 @@ impl Scratch {
 fn help_advertises_each_installed_command() {
     let dir = Scratch::new("commands");
     for (name, binary) in [
-        ("deslop", env!("CARGO_BIN_EXE_deslop")),
         ("deslop-observe", env!("CARGO_BIN_EXE_deslop-observe")),
         ("deslop-bench", env!("CARGO_BIN_EXE_deslop-bench")),
         ("deslop-calibrate", env!("CARGO_BIN_EXE_deslop-calibrate")),
@@ -61,13 +78,8 @@ fn offline_preservation_identifies_changed_numbers() {
     let dir = Scratch::new("commands");
     fs::write(dir.0.join("source.txt"), "The study enrolled 42 students.").unwrap();
     fs::write(dir.0.join("edited.txt"), "The study enrolled 43 students.").unwrap();
-    for (candidate, code, passed) in [("source.txt", 0, true), ("edited.txt", 1, false)] {
-        let output = dir.run(
-            env!("CARGO_BIN_EXE_deslop"),
-            &[candidate, "--check-against", "source.txt"],
-            code,
-        );
-        let result: Value = serde_json::from_str(&output).unwrap();
+    for (candidate, passed) in [("source.txt", true), ("edited.txt", false)] {
+        let result = dir.check(candidate, "source.txt", passed);
         assert_eq!(result["deterministic_checks_passed"], passed);
         assert_eq!(result["problems"].as_array().unwrap().is_empty(), passed);
     }
@@ -76,7 +88,6 @@ fn offline_preservation_identifies_changed_numbers() {
 #[test]
 fn offline_preservation_checks_indented_code_and_underlined_headings() {
     let dir = Scratch::new("markdown-blocks");
-    let deslop = env!("CARGO_BIN_EXE_deslop");
     for (source, changed, kind) in [
         (
             "notes\n=====\n\nA paragraph.\n",
@@ -93,16 +104,18 @@ fn offline_preservation_checks_indented_code_and_underlined_headings() {
     ] {
         fs::write(dir.0.join("source.md"), source).unwrap();
         fs::write(dir.0.join("edited.md"), changed).unwrap();
-        let args = ["edited.md", "--check-against", "source.md"];
-        assert!(dir.run(deslop, &args, 1).contains(&format!("({kind})")));
-        dir.run(deslop, &["source.md", "--check-against", "source.md"], 0);
+        assert!(
+            dir.check("edited.md", "source.md", false)
+                .to_string()
+                .contains(&format!("({kind})"))
+        );
+        dir.check("source.md", "source.md", true);
     }
 }
 
 #[test]
 fn offline_markdown_protection_follows_source_boundaries() {
     let dir = Scratch::new("markdown-boundaries");
-    let deslop = env!("CARGO_BIN_EXE_deslop");
     for (source, before, after, kind) in [
         (r"é \\`fixed` here. More prose.", "fixed", "changed", "code"),
         (
@@ -187,13 +200,14 @@ fn offline_markdown_protection_follows_source_boundaries() {
     ] {
         fs::write(dir.0.join("source.md"), source).unwrap();
         fs::write(dir.0.join("edited.md"), source.replace(before, after)).unwrap();
-        let args = ["edited.md", "--check-against", "source.md"];
         assert!(
-            dir.run(deslop, &args, 1).contains(&format!("({kind})")),
+            dir.check("edited.md", "source.md", false)
+                .to_string()
+                .contains(&format!("({kind})")),
             "{source:?}"
         );
         fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
-        dir.run(deslop, &args, 0);
+        dir.check("edited.md", "source.md", true);
         let units = deslopify_me::units::split_units(source, 3).unwrap();
         let parts: Vec<_> = units.iter().map(|unit| unit.text.clone()).collect();
         assert_eq!(
@@ -207,14 +221,13 @@ fn offline_markdown_protection_follows_source_boundaries() {
     ] {
         fs::write(dir.0.join("source.md"), source).unwrap();
         fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
-        dir.run(deslop, &["edited.md", "--check-against", "source.md"], 0);
+        dir.check("edited.md", "source.md", true);
     }
 }
 
 #[test]
 fn offline_explicit_markup_and_quantities_are_exact() {
     let dir = Scratch::new("exact-markup");
-    let deslop = env!("CARGO_BIN_EXE_deslop");
     let scenarios = [
         (
             "---\r\ntitle: draft\r\n\r\n---\r\n\r\nMore prose.\r\n",
@@ -299,111 +312,45 @@ fn offline_explicit_markup_and_quantities_are_exact() {
             "1–3 kg",
         ),
     ];
-    for profile in ["general", "academic"] {
-        for (source, before, after, diagnostic) in scenarios {
-            fs::write(dir.0.join("source.md"), source).unwrap();
-            fs::write(dir.0.join("edited.md"), source.replacen(before, after, 1)).unwrap();
-            let args = [
-                "edited.md",
-                "--check-against",
-                "source.md",
-                "--profile",
-                profile,
-            ];
-            let output = dir.run(deslop, &args, 1);
-            let result: Value = serde_json::from_str(&output).unwrap();
-            assert!(
-                result["problems"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|problem| { problem.as_str().unwrap().contains(diagnostic) }),
-                "{source:?}: {output}"
-            );
-            fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
-            dir.run(deslop, &args, 0);
-        }
-        for (source, before, after) in [
-            ("---\r\n\r\nMore prose.\r\n", "prose", "writing"),
-            ("A title\r\n---\r\n\r\nMore prose.\r\n", "prose", "writing"),
-            (
-                "The fee is $5 for a form and $10 for both.\n",
-                "form",
-                "copy",
-            ),
-            (r"Use \$x+y\$ in the example.", "x+y", "x-y"),
-            ("See [ordinary brackets] in this note.", "ordinary", "plain"),
-            (r"See \[REDACTED] in this note.", "in this note", "below"),
-            (
-                "The dose is 8 across examples.\n\nmg denotes a unit.",
-                "mg denotes",
-                "g denotes",
-            ),
-            ("The log records 8 `fixed` mg here.", "mg here", "g here"),
-            ("Use a digital&#32;landscape reference.", "&#32;", " "),
-            ("Use 8 grams of powder.", "powder", "material"),
-        ] {
-            fs::write(dir.0.join("source.md"), source).unwrap();
-            fs::write(dir.0.join("edited.md"), source.replace(before, after)).unwrap();
-            dir.run(
-                deslop,
-                &[
-                    "edited.md",
-                    "--check-against",
-                    "source.md",
-                    "--profile",
-                    profile,
-                ],
-                0,
-            );
-        }
-    }
-}
-
-#[test]
-fn output_cannot_overwrite_run_records() {
-    let dir = Scratch::new("output-collision");
-    let deslop = env!("CARGO_BIN_EXE_deslop");
-    let source = "```text\r\nprotected only\r\n```\r\n";
-    fs::write(dir.0.join("source.md"), source).unwrap();
-    let run = |folder: &str, output: &str| {
-        dir.command(
-            deslop,
-            &[
-                "source.md",
-                "--writers",
-                "openrouter:fixture",
-                "--profile",
-                "academic",
-                "--out-dir",
-                folder,
-                "--output",
-                output,
-            ],
-        )
-        .env("OPENROUTER_API_KEY", "fixture-only")
-        .output()
-        .unwrap()
-    };
-    run("ordinary", "draft.md");
-    assert_eq!(fs::read_to_string(dir.0.join("draft.md")).unwrap(), source);
-    let events = fs::read_to_string(dir.0.join("ordinary/events.jsonl")).unwrap();
-    let first: Value = serde_json::from_str(events.lines().next().unwrap()).unwrap();
-    assert_eq!(first["profile"], "academic");
-    let result = run("collision", "collision/./evaluation.json");
-    assert!(String::from_utf8_lossy(&result.stderr).contains("reserved run record"));
-    assert!(dir.json("collision/evaluation.json").is_object());
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink("alias/events.jsonl", dir.0.join("event-link")).unwrap();
-        let result = run("alias", "event-link");
-        assert!(String::from_utf8_lossy(&result.stderr).contains("reserved run record"));
+    for (source, before, after, diagnostic) in scenarios {
+        fs::write(dir.0.join("source.md"), source).unwrap();
+        fs::write(dir.0.join("edited.md"), source.replacen(before, after, 1)).unwrap();
+        let output = dir.check("edited.md", "source.md", false).to_string();
+        let result: Value = serde_json::from_str(&output).unwrap();
         assert!(
-            fs::read_to_string(dir.0.join("alias/events.jsonl"))
+            result["problems"]
+                .as_array()
                 .unwrap()
-                .lines()
-                .all(|line| serde_json::from_str::<Value>(line).is_ok())
+                .iter()
+                .any(|problem| { problem.as_str().unwrap().contains(diagnostic) }),
+            "{source:?}: {output}"
         );
+        fs::write(dir.0.join("edited.md"), source.replace("prose", "writing")).unwrap();
+        dir.check("edited.md", "source.md", true);
+    }
+    for (source, before, after) in [
+        ("---\r\n\r\nMore prose.\r\n", "prose", "writing"),
+        ("A title\r\n---\r\n\r\nMore prose.\r\n", "prose", "writing"),
+        (
+            "The fee is $5 for a form and $10 for both.\n",
+            "form",
+            "copy",
+        ),
+        (r"Use \$x+y\$ in the example.", "x+y", "x-y"),
+        ("See [ordinary brackets] in this note.", "ordinary", "plain"),
+        (r"See \[REDACTED] in this note.", "in this note", "below"),
+        (
+            "The dose is 8 across examples.\n\nmg denotes a unit.",
+            "mg denotes",
+            "g denotes",
+        ),
+        ("The log records 8 `fixed` mg here.", "mg here", "g here"),
+        ("Use a digital&#32;landscape reference.", "&#32;", " "),
+        ("Use 8 grams of powder.", "powder", "material"),
+    ] {
+        fs::write(dir.0.join("source.md"), source).unwrap();
+        fs::write(dir.0.join("edited.md"), source.replace(before, after)).unwrap();
+        dir.check("edited.md", "source.md", true);
     }
 }
 
@@ -441,23 +388,23 @@ fn observer_counts_writer_work_separately_from_edit_attempts() {
 fn closed_stdout_preserves_command_exit_and_diagnostic() {
     let dir = Scratch::new("commands");
     fs::write(dir.0.join("events.jsonl"), "").unwrap();
-    fs::write(dir.0.join("source.txt"), "The study enrolled 42 students.").unwrap();
     let observe = env!("CARGO_BIN_EXE_deslop-observe");
     let diagnostic = "Cannot flush standard output: Broken pipe\n";
     for (binary, args, status, stderr) in [
         (observe, &["--help"][..], 120, diagnostic),
         (observe, &["report", "."][..], 1, ""),
         (observe, &["report", "--json", "."][..], 120, diagnostic),
-        (
-            env!("CARGO_BIN_EXE_deslop"),
-            &["source.txt", "--check-against", "source.txt"][..],
-            120,
-            diagnostic,
-        ),
     ] {
-        let (reader, writer) = io::pipe().unwrap();
+        let (reader, writer) = UnixStream::pair().unwrap();
+        // Shutting down the peer also closes any copy inherited by a
+        // concurrent child on platforms without atomic close-on-exec.
+        reader.shutdown(Shutdown::Both).unwrap();
         drop(reader);
-        let output = dir.command(binary, args).stdout(writer).output().unwrap();
+        let output = dir
+            .command(binary, args)
+            .stdout(OwnedFd::from(writer))
+            .output()
+            .unwrap();
         assert_eq!(output.status.code(), Some(status), "{binary} {args:?}");
         assert_eq!(output.stderr, stderr.as_bytes(), "{binary} {args:?}");
     }

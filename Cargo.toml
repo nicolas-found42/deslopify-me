@@ -52,6 +52,9 @@ futures-util = "0.3"
 signal-hook = "0.3"
 rand = "0.9"
 parquet = { version = "58", default-features = false, features = ["snap", "brotli", "flate2-zlib-rs", "lz4", "zstd", "simdutf8"] }
+springs = "0.1.2"
+native-theme = { version = "=0.5.0", default-features = false, features = ["macos", "windows"] }
+axum = "0.8.9"
 
 [profile.dev]
 debug = 1

@@ -1,6 +1,6 @@
 //! Choose helpers from each provider's model list.
 
-use super::theme::{self, INDIGO, ROSE, SOFT};
+use super::theme::{self, INDIGO, INDIGO_WASH, INK, ROSE, SOFT, TEAL};
 use crate::providers::{self, ModelInfo, PROVIDERS, ProviderError};
 use eframe::egui;
 use std::{
@@ -280,6 +280,12 @@ impl Picker {
         for model in &models[start..end] {
             let spec = model.spec();
             ui.push_id(&spec, |ui| {
+                if ui.available_width() >= 390.0 {
+                    if self.model_row(ui, model, 45.0).clicked() {
+                        self.choose_model(model.clone(), choice);
+                    }
+                    return;
+                }
                 let marked = self.marked.iter().any(|m| m.spec() == spec);
                 let name = if model.name.is_empty() || model.name == model.id {
                     model.id.clone()
@@ -316,6 +322,115 @@ impl Picker {
             self.toggle(&model);
         }
     }
+    fn model_row(&self, ui: &mut egui::Ui, model: &ModelInfo, height: f32) -> egui::Response {
+        use egui::{Align2, FontId, Sense, Stroke, pos2, vec2};
+        let spec = model.spec();
+        let marked = self.marked.iter().any(|candidate| candidate.spec() == spec);
+        let on_team = self.on_team.contains(&spec);
+        let label = if model.name.is_empty() {
+            model.id.as_str()
+        } else {
+            model.name.as_str()
+        };
+        let price = price_text(model);
+        let context = model
+            .context
+            .map(|tokens| format!("{} context", context_text(tokens)))
+            .unwrap_or_default();
+        let detail = if on_team {
+            "On your team"
+        } else if label != model.id {
+            &model.id
+        } else {
+            ""
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let response = ui.interact(rect, ui.scope_id().with(&spec), Sense::click());
+        let description = [
+            label,
+            &model.id,
+            &price,
+            &context,
+            if on_team { "On your team" } else { "" },
+        ]
+        .into_iter()
+        .filter(|field| !field.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+        if self.backup {
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &description));
+        } else {
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, marked, &description)
+            });
+        }
+
+        let painter = ui.painter_at(rect);
+        let hover = theme::feedback(ui.ctx(), response.id, response.hovered(), 0.12);
+        let fill = if marked {
+            INDIGO_WASH
+        } else {
+            theme::CARD.lerp_to_gamma(theme::DOCK, hover)
+        };
+        painter.rect_filled(rect, 7, fill);
+        if response.has_focus() {
+            painter.rect_stroke(
+                rect,
+                7,
+                Stroke::new(1.5, theme::FOCUS),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let right = rect.right() - 9.0;
+        let fit = |text: &str, font, color, width| {
+            let mut job = theme::plain_job(text, font, color);
+            job.wrap.max_width = width;
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            painter.layout_job(job)
+        };
+        let metadata_limit = rect.width() * 0.48;
+        let price_galley = fit(&price, FontId::monospace(11.0), INK, metadata_limit);
+        let context_galley = fit(&context, FontId::proportional(12.0), SOFT, metadata_limit);
+        let name_x = rect.left() + if self.backup { 9.0 } else { 32.0 };
+        let meta_width = price_galley.size().x.max(context_galley.size().x);
+        let name_width = (right - meta_width - 12.0 - name_x).max(0.0);
+        let name_ink = if on_team { TEAL } else { INK };
+        painter.galley(
+            pos2(name_x, rect.top() + 5.0),
+            fit(label, FontId::proportional(14.0), name_ink, name_width),
+            name_ink,
+        );
+        painter.galley(
+            pos2(name_x, rect.top() + 24.0),
+            fit(detail, FontId::proportional(11.5), SOFT, name_width),
+            SOFT,
+        );
+        painter.galley(
+            pos2(right - price_galley.size().x, rect.top() + 6.0),
+            price_galley,
+            INK,
+        );
+        painter.galley(
+            pos2(right - context_galley.size().x, rect.top() + 24.0),
+            context_galley,
+            SOFT,
+        );
+        if !self.backup {
+            painter.text(
+                pos2(rect.left() + 16.0, rect.center().y),
+                Align2::CENTER_CENTER,
+                if marked { "✓" } else { "○" },
+                FontId::proportional(14.0),
+                if marked { INDIGO } else { SOFT },
+            );
+        }
+        response
+            .on_hover_text(description)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
 }
 
 pub fn context_text(tokens: i64) -> String {
@@ -346,6 +461,56 @@ fn price_text(model: &ModelInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_model_row_keeps_the_output_price_and_context() {
+        let picker = Picker {
+            backup: false,
+            provider: 0,
+            filter: String::new(),
+            page: 0,
+            cache: HashMap::new(),
+            pending: None,
+            marked: vec![],
+            on_team: HashSet::new(),
+        };
+        let mut model = ModelInfo::new(
+            "openrouter",
+            "vendor/a-very-long-model-identifier-for-the-compact-picker".into(),
+        );
+        model.name =
+            "An unusually long display name that must yield to price and context information"
+                .into();
+        model.price_in = Some(0.083333);
+        model.price_out = Some(1.2555);
+        model.context = Some(256_000);
+
+        let ctx = egui::Context::default();
+        crate::desktop::prepare(&ctx);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(430.0, 320.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                picker.model_row(ui, &model, 45.0);
+            },
+        );
+        output.textures_delta.clear();
+        for expected in ["$0.083333 / $1.2555", "256k context"] {
+            let visible = output.shapes.iter().any(|shape| {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    return text.galley.text() == expected && shape.clip_rect.contains_rect(rect);
+                }
+                false
+            });
+            assert!(visible, "missing visible model metadata: {expected}");
+        }
+    }
 
     #[test]
     fn context_and_prices_read_plainly() {

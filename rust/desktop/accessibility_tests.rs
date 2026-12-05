@@ -1,7 +1,8 @@
 //! Exercise the real Studio frame and its native AccessKit output without a window.
 
-use super::{Studio, picker::Picker, prepare, studio::Severity, theme};
+use super::{Studio, picker::Picker, prepare, run::Run, studio::Severity, theme};
 use crate::{
+    api::{RunResult, RunStatus},
     engine::{Candidate, RunState},
     providers::{Member, ModelInfo, PROVIDERS},
     runner,
@@ -32,7 +33,7 @@ impl Headless {
         };
         Self {
             ctx,
-            studio: Studio::new(&settings, "", json!({})),
+            studio: Studio::new(&settings),
             size,
         }
     }
@@ -116,12 +117,22 @@ impl Headless {
             snapshot.cands = vec![candidate];
         }
         let snapshot = state.snapshot();
-        self.studio.tracker.observe(&snapshot);
-        self.studio.snapshot = Some(snapshot);
         if finished {
-            self.studio.run = Some(runner::Run::completed_fixture(state, std::env::temp_dir()));
-            self.studio.delivery = Some(Ok(true));
+            self.studio.run = Some(Run::completed_fixture(
+                RunStatus {
+                    snapshot,
+                    running: false,
+                    run_folder: std::env::temp_dir(),
+                },
+                RunResult {
+                    text: text.into(),
+                    error: None,
+                },
+            ));
             self.settled();
+        } else {
+            self.studio.tracker.observe(&snapshot);
+            self.studio.snapshot = Some(snapshot);
         }
     }
 }
@@ -218,7 +229,7 @@ fn command_dialog_keeps_tabbing_and_rejects_background_actions() {
     let mut h = Headless::new([1480.0, 940.0], false);
     let tree = h.settled();
     let (draft, _) = find(&tree, Role::MultilineTextInput, "Draft text");
-    let (helpers, _) = find(&tree, Role::Button, "2. Your helpers");
+    let (helpers, _) = find(&tree, Role::Tab, "Your helpers");
     assert_eq!(h.act(draft, accesskit::Action::Focus).focus, draft);
     let tree = h.key(Key::K, Modifiers::COMMAND);
     assert!(find(&tree, Role::Dialog, "Find an action").1.is_modal());

@@ -6,7 +6,7 @@ A run that did not pass gives no reason on its own. A run whose writers were all
 
 ## The run folder
 
-Every run writes a **run folder**, `runs/<timestamp>/` by default ([`--out-dir`](../reference/cli.md#--out-dir)). It holds the input, the result, the report, the scores and every try. [Reference: the run folder](../reference/run-folder.md) lists each file.
+Every run writes a **run folder**, a new folder under `runs/`. It holds the input, the result, the report, the scores and every try. [Reference: the run folder](../reference/run-folder.md) lists each file.
 
 The run folder contains the text you submitted, and so do the requests sent to the judge and writers.
 

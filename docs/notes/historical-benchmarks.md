@@ -19,7 +19,7 @@ A typical paragraph takes one to three minutes and about one cent.
 
 ## Running the current app
 
-See the [CLI quick start](../quick-start/cli.md) and [benchmark guide](../guides/run-the-benchmark.md) for current commands. The historical run descriptions below retain their original settings and assumptions.
+See the [API quick start](../quick-start/api.md) and [benchmark guide](../guides/run-the-benchmark.md) for current commands. The historical run descriptions below retain their original settings and assumptions.
 
 ## What a run does
 

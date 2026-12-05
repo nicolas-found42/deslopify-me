@@ -1,6 +1,6 @@
 # Tools
 
-Use [`deslop`](cli.md) to edit text. The other five commands inspect runs, benchmark writers, or maintain the scoring policy.
+Use [Studio](../quick-start/app.md) or the [editing API](api.md) to edit text. These developer tools inspect runs, benchmark writers, or maintain the scoring policy.
 
 ## deslop-observe
 
@@ -72,7 +72,7 @@ Comma-separated case IDs from the chosen set. Each selected case runs once. See 
 deslop-bench --writers opencode-go:deepseek-v4.1-flash,opencode-go:deepseek-v4.1-flash
 ```
 
-The writer team, as for [`--writers`](cli.md#--writers). See [the writer team](../learn/writer-team.md).
+The benchmark writer team, specified as a comma-separated list. See [the writer team](../learn/writer-team.md).
 
 ### `deslop-bench --budget`
 

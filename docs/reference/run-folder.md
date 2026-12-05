@@ -1,6 +1,6 @@
 # The run folder
 
-Every run writes its files to a new folder under `runs/`, or to the folder you choose with [`--out-dir`](cli.md#--out-dir). If the folder already contains run files, choose a different one. [Run records](../learn/run-records.md#the-run-folder) explains what the files are for.
+Every editing run writes its files to a new folder under `runs/`. The [API status response](api.md#read-progress-and-the-result) includes that folder. [Run records](../learn/run-records.md#the-run-folder) explains what the files are for.
 
 The files contain the submitted text. They never contain a key.
 
