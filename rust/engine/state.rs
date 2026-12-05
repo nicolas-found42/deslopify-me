@@ -1,11 +1,11 @@
 use super::{EngineError, Scores, report::file_failure, round};
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::{
     collections::VecDeque,
-    fs::OpenOptions,
-    io::Write,
+    fs::{File, OpenOptions},
+    io::{self, Write},
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Candidate {
     pub k: usize,
     pub focus: String,
@@ -58,8 +58,12 @@ impl Candidate {
     }
 
     pub(crate) fn in_progress(&self) -> bool {
+        Self::status_in_progress(&self.status)
+    }
+
+    pub(crate) fn status_in_progress(status: &str) -> bool {
         matches!(
-            self.status.as_str(),
+            status,
             "queued" | "generating" | "checking" | "repairing" | "faithful?" | "scoring"
         )
     }
@@ -72,7 +76,7 @@ impl Candidate {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct WriterStats {
     pub tries: usize,
     pub valid: usize,
@@ -104,7 +108,7 @@ impl WriterStats {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub cfg: Value,
     pub started: f64,
@@ -161,10 +165,6 @@ impl Snapshot {
         *cursor = self.log_start + self.logq.len();
         self.logq.iter().skip(skip)
     }
-
-    pub(crate) fn is_finished(&self) -> bool {
-        matches!(self.status.as_str(), "done" | "stopped" | "error")
-    }
 }
 
 enum EventLog {
@@ -172,6 +172,8 @@ enum EventLog {
     Active,
     Failed(EngineError),
 }
+
+const EVENT_LOG_FILE: &str = "events.jsonl";
 
 struct Shared {
     snapshot: Mutex<Snapshot>,
@@ -353,7 +355,7 @@ impl RunState {
             EventLog::Active => Vec::new(),
             EventLog::Failed(_) => return,
         };
-        let path = folder.join("events.jsonl");
+        let path = folder.join(EVENT_LOG_FILE);
         let result = OpenOptions::new()
             .create(true)
             .append(true)
@@ -369,6 +371,24 @@ impl RunState {
             Ok(()) => EventLog::Active,
             Err(error) => EventLog::Failed(file_failure(&path, error)),
         };
+    }
+
+    /// Open the ledger at a complete record boundary, even while the run appends to it.
+    pub(crate) fn open_event_log(&self) -> io::Result<(File, u64)> {
+        let events = self
+            .shared
+            .events
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match &*events {
+            EventLog::Starting(_) => return Err(io::ErrorKind::NotFound.into()),
+            EventLog::Failed(error) => return Err(io::Error::other(error.to_string())),
+            EventLog::Active => {}
+        }
+        let folder = self.out_dir.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let file = File::open(folder.join(EVENT_LOG_FILE))?;
+        let length = file.metadata()?.len();
+        Ok((file, length))
     }
 
     pub(crate) fn check_events(&self) -> Result<(), EngineError> {

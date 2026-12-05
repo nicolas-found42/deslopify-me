@@ -2,7 +2,7 @@
 
 Deslop Studio starts a local HTTP service and uses it for every editing run. The standalone `deslop-api` executable exposes the same service for local programs. It listens only on IPv4 loopback. See [start the API](../quick-start/api.md).
 
-Every request requires `Authorization: Bearer <token>`. Requests and responses with bodies use JSON. Use `Content-Type: application/json` on POST requests. The maximum request body is 16 MiB.
+Every request requires `Authorization: Bearer <token>`. Use `Content-Type: application/json` on POST requests. The maximum request body is 16 MiB. Responses use JSON except for the streamed event ledger.
 
 ## Start a run
 
@@ -18,14 +18,22 @@ A successful request returns HTTP 201 with a run ID in `id`. An invalid draft or
 
 ## Read progress and the result
 
-- `GET /v1/runs/{id}` returns `running`, a `snapshot` with the stage, attempts, checks and costs, and `run_folder`. The folder includes the [run records](run-folder.md).
+- `GET /v1/runs/{id}` returns `running`, `run_folder`, and a typed progress `snapshot`. The snapshot includes the current stage and outcome, text, unit and check scores, costs, and attempts from the current and immediately preceding rounds. Its size does not grow with completed rounds. The policy checks are in `snapshot.checks`.
 - `GET /v1/runs/{id}/result` returns `text` and `error` after the work ends. Read the snapshot's `outcome_code` and `success` to see whether the text passed. The result contains the best text available when work stops. The endpoint returns HTTP 409 while the run is active.
+- `GET /v1/runs/{id}/events` streams the [event ledger](run-folder.md#events.jsonl) through the last record present when the request starts. The response uses `application/x-ndjson`. It includes earlier rounds and their recorded diagnostics. It returns HTTP 404 if the run ID is unknown or the ledger has yet to be created. The run folder keeps the ledger and other [run records](run-folder.md) after the service releases the run.
 
 ## Stop or release a run
 
 `POST /v1/runs/{id}/stop` accepts `{"mode":"after_round"}` to finish the current round or `{"mode":"now"}` to stop immediately. HTTP 202 acknowledges the request. Poll the run until `running` is false to confirm completion.
 
 `DELETE /v1/runs/{id}` releases a finished run from the service after you have read its result. HTTP 204 confirms release. The run folder remains available on disk. Active runs return HTTP 409. Requests for unknown run IDs return HTTP 404.
+
+## Configure and test helpers
+
+- `GET /v1/providers` lists each provider's `id`, a `connection` label, and any configuration `problem` detected by the service. It checks for configuration such as a key or executable.
+- `GET /v1/providers/{provider}/models` lists models using the service's provider configuration. Set `refresh=true` to refresh the provider's catalog.
+- `GET /v1/providers/{provider}/reasoning?model={model}` returns the model metadata, including known reasoning options, or JSON `null` if the service finds no match.
+- `POST /v1/helpers/test` accepts a writer object and asks that helper to edit one short sample. It returns `status` of `passed`, `failed`, or `skipped`. The provider can charge for a test. The test creates no run folder.
 
 ## Check an edit
 

@@ -52,6 +52,7 @@ fn standalone_api_authenticates_and_runs_a_protected_draft() {
             .client
             .start(&invalid)
             .unwrap_err()
+            .to_string()
             .contains("Add a writer")
     );
     assert!(!directory.0.join("runs").exists());
@@ -80,6 +81,7 @@ fn standalone_api_authenticates_and_runs_a_protected_draft() {
             .client
             .stop(&missing, StopMode::Now)
             .unwrap_err()
+            .to_string()
             .contains("Run not found")
     );
     assert!(
@@ -87,6 +89,45 @@ fn standalone_api_authenticates_and_runs_a_protected_draft() {
             .client
             .result(&missing)
             .unwrap_err()
+            .to_string()
             .contains("Run not found")
     );
+}
+
+#[test]
+fn standalone_restart_returns_typed_not_found_for_the_old_run() {
+    let work = Scratch::new("service-restart");
+    let editor = EditingApi::start(&work.0, |_| {});
+    let original = editor
+        .client
+        .start(&StartRun {
+            text: "```text\nprotected only\n```\n".into(),
+            team: Some(vec![Member::from_spec("openrouter:fixture").with_price(
+                Some(0.),
+                Some(0.),
+                false,
+            )]),
+            backup: None,
+        })
+        .unwrap();
+    let port = editor
+        .client
+        .address()
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    assert!(editor.client.status(&original.id).is_ok());
+    drop(editor);
+    let restarted = EditingApi::start(&work.0, |command| {
+        command.env("DESLOP_API_PORT", &port);
+    });
+    let client = &restarted.client;
+    for error in [
+        client.status(&original.id).unwrap_err(),
+        client.stop(&original.id, StopMode::Now).unwrap_err(),
+        client.result(&original.id).unwrap_err(),
+    ] {
+        assert_eq!(error.status(), Some(reqwest::StatusCode::NOT_FOUND));
+    }
 }

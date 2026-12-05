@@ -9,8 +9,7 @@ use super::{
     words,
 };
 use crate::{
-    api::{Client, StartRun, StopMode},
-    engine::Snapshot,
+    api::{Client, RunProgress, StartRun, StopMode},
     runner,
 };
 use eframe::egui::{self, Rect, Response, RichText, Stroke, vec2};
@@ -18,6 +17,7 @@ use serde_json::Value;
 use std::{
     io::{self, Write},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -111,7 +111,7 @@ pub struct Studio {
     pub(super) setup: Setup,
     client: Option<Client>,
     pub(super) run: Option<Run>,
-    pub(super) snapshot: Option<Snapshot>,
+    pub(super) snapshot: Option<Arc<RunProgress>>,
     pub(super) tracker: Tracker,
     pub(super) stage: usize,
     followed: Option<usize>,
@@ -187,10 +187,10 @@ impl Studio {
     }
 
     pub(super) fn with_client(settings: &Value, client: Client) -> Self {
-        Self {
-            client: Some(client),
-            ..Self::new(settings)
-        }
+        let mut studio = Self::new(settings);
+        studio.setup.refresh_readiness(client.clone());
+        studio.client = Some(client);
+        studio
     }
 
     pub(super) fn running(&self) -> bool {
@@ -214,6 +214,14 @@ impl Studio {
             text: text.into(),
             severity,
         });
+    }
+
+    pub(super) fn check_effort(&mut self, member: &crate::providers::Member) {
+        if let Some(client) = self.client.clone() {
+            self.setup.check_effort(client, member);
+        } else {
+            self.notify("The editing API is unavailable.", Severity::Error);
+        }
     }
 
     pub(super) fn tip(&mut self, response: &Response, key: &'static str) {
@@ -407,7 +415,7 @@ impl Studio {
                             self.stage = stage;
                         }
                     }
-                    self.snapshot = Some(snapshot);
+                    self.snapshot = Some(snapshot.into());
                 }
                 RunEvent::Finished(result) => {
                     if let Some(error) = &result.error {
@@ -421,12 +429,10 @@ impl Studio {
                     }
                 }
                 RunEvent::StartFailed(error) => {
-                    self.run = None;
-                    self.start_problem = Some(error);
-                    self.stage = 1;
-                    if self.quitting {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                    self.leave_run(ctx, error);
+                }
+                RunEvent::Lost => {
+                    self.leave_run(ctx, "The editing service no longer has this run. Your draft is ready to run again.".into());
                 }
                 RunEvent::RequestFailed(error) => {
                     if self.quitting {
@@ -436,6 +442,21 @@ impl Studio {
                     self.notify(error, Severity::Error);
                 }
             }
+        }
+    }
+
+    fn leave_run(&mut self, ctx: &egui::Context, problem: String) {
+        self.run = None;
+        self.snapshot = None;
+        self.tracker.reset();
+        self.followed = None;
+        self.selected = None;
+        self.focus_part = None;
+        self.start_problem = Some(problem);
+        self.stage = 1;
+        self.confirm_quit = false;
+        if std::mem::take(&mut self.quitting) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 
@@ -530,21 +551,43 @@ impl Studio {
                 if self.running() {
                     return;
                 }
+                let Some(client) = self.client.clone() else {
+                    self.notify("The editing API is unavailable.", Severity::Error);
+                    return;
+                };
+                self.setup.refresh_readiness(client.clone());
+                let first = crate::providers::PROVIDERS
+                    .iter()
+                    .position(|p| {
+                        self.setup
+                            .provider(p.id)
+                            .is_some_and(|status| status.problem.is_none())
+                    })
+                    .unwrap_or(0);
                 let on_team = self
                     .setup
                     .unique_members()
                     .iter()
                     .map(|m| m.spec())
                     .collect();
-                self.picker = Some(Picker::new(action == Action::ChooseBackup, on_team));
+                self.picker = Some(Picker::new(
+                    action == Action::ChooseBackup,
+                    on_team,
+                    client,
+                    first,
+                ));
                 self.stage = 1;
             }
             Action::TestHelpers => {
                 if self.setup.unique_members().is_empty() {
                     self.notify("Add a helper first.", Severity::Warning);
-                } else {
-                    self.setup.test_team();
+                } else if let Some(client) = &self.client {
+                    if !self.setup.testing() {
+                        self.setup.test_team(client);
+                    }
                     self.stage = 1;
+                } else {
+                    self.notify("The editing API is unavailable.", Severity::Error);
                 }
             }
             Action::Start => self.start(),
@@ -1204,7 +1247,9 @@ impl Studio {
         } else {
             "Add helpers"
         };
-        let modal = theme::dialog(ctx, "picker", title, 860.0, |ui| picker.ui(ui, opening));
+        let modal = theme::dialog(ctx, "picker", title, 860.0, |ui| {
+            picker.ui(ui, opening, |id| self.setup.provider(id))
+        });
         match if modal.should_close() {
             Choice::Cancel
         } else {

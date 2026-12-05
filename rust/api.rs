@@ -1,27 +1,38 @@
 //! The local HTTP service that owns editing runs.
 
-use crate::{engine::Snapshot, providers::Member, runner};
+mod client;
+mod helpers;
+mod progress;
+
+pub use client::{Client, ClientError};
+pub use helpers::{HelperTest, ProviderReadiness};
+pub use progress::{AttemptProgress, CheckProgress, PartProgress, RunProgress};
+
+use crate::{providers::Member, runner};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
+    body::Body,
     extract::{DefaultBodyLimit, Path, Request, State},
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use reqwest::blocking::{Client as HttpClient, RequestBuilder};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     future::Future,
+    io,
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
-    time::Duration,
 };
+use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot;
+use tokio_util::{io::ReaderStream, sync::CancellationToken};
 use uuid::Uuid;
 
 pub(crate) const EDITING_PROFILE: &str = "academic";
@@ -43,7 +54,7 @@ pub struct RunCreated {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunStatus {
-    pub snapshot: Snapshot,
+    pub snapshot: RunProgress,
     pub running: bool,
     #[serde(with = "path_wire")]
     pub run_folder: PathBuf,
@@ -137,6 +148,14 @@ fn router(service: Arc<Service>) -> Router {
         .route("/v1/runs/{id}", get(run_status).delete(forget_run))
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/result", get(run_result))
+        .route("/v1/runs/{id}/events", get(run_events))
+        .route("/v1/providers", get(helpers::readiness))
+        .route("/v1/providers/{provider}/models", get(helpers::models))
+        .route(
+            "/v1/providers/{provider}/reasoning",
+            get(helpers::reasoning),
+        )
+        .route("/v1/helpers/test", post(helpers::test))
         .route("/v1/checks", post(check_edit))
         .route(
             "/v1/health",
@@ -163,7 +182,7 @@ async fn create_run(
     State(service): State<Arc<Service>>,
     Json(input): Json<StartRun>,
 ) -> ApiResult<(StatusCode, Json<RunCreated>)> {
-    tokio::task::spawn_blocking(move || {
+    blocking("Could not start the run.", move || {
         if input.team.is_none() && input.backup.is_some() {
             return Err(error(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -193,26 +212,68 @@ async fn create_run(
         Ok((StatusCode::CREATED, Json(RunCreated { id })))
     })
     .await
-    .map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not start the run.",
-        )
-    })?
 }
 
 async fn run_status(
     State(service): State<Arc<Service>>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<RunStatus>> {
-    let mut runs = service.runs.lock().expect("run store");
-    let entry = runs.get_mut(&id).ok_or_else(run_missing)?;
-    entry.settle();
+    let (state, running, run_folder) = {
+        let mut runs = service.runs.lock().expect("run store");
+        let entry = runs.get_mut(&id).ok_or_else(run_missing)?;
+        entry.settle();
+        (
+            entry.run.state.clone(),
+            entry.result.is_none(),
+            entry.run.out_dir.clone(),
+        )
+    };
     Ok(Json(RunStatus {
-        snapshot: entry.run.state.snapshot(),
-        running: entry.result.is_none(),
-        run_folder: entry.run.out_dir.clone(),
+        snapshot: RunProgress::read(&state),
+        running,
+        run_folder,
     }))
+}
+
+async fn run_events(
+    Extension(shutdown): Extension<CancellationToken>,
+    State(service): State<Arc<Service>>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let state = service
+        .runs
+        .lock()
+        .expect("run store")
+        .get(&id)
+        .ok_or_else(run_missing)?
+        .run
+        .state
+        .clone();
+    let (file, length) = blocking("Could not open the run ledger.", move || {
+        state.open_event_log().map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => {
+                error(StatusCode::NOT_FOUND, "The run ledger is not available.")
+            }
+            _ => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not open the run ledger.",
+            ),
+        })
+    })
+    .await?;
+    let stream = ReaderStream::new(tokio::fs::File::from_std(file).take(length))
+        .take_until(shutdown.cancelled_owned());
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/x-ndjson"),
+            ),
+            (header::CONTENT_LENGTH, HeaderValue::from(length)),
+        ],
+        Body::from_stream(stream),
+    )
+        .into_response())
 }
 
 async fn stop_run(
@@ -271,20 +332,23 @@ struct CheckEdit {
 }
 
 async fn check_edit(Json(input): Json<CheckEdit>) -> ApiResult<Json<Value>> {
-    tokio::task::spawn_blocking(move || {
-        Json(crate::preservation::report(
+    blocking("Could not check the text.", move || {
+        Ok(Json(crate::preservation::report(
             &input.original,
             &input.candidate,
             EDITING_PROFILE,
-        ))
+        )))
     })
     .await
-    .map_err(|_| {
-        error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not check the text.",
-        )
-    })
+}
+
+async fn blocking<T: Send + 'static>(
+    message: &'static str,
+    task: impl FnOnce() -> ApiResult<T> + Send + 'static,
+) -> ApiResult<T> {
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, message))?
 }
 
 fn listen(port: u16) -> std::io::Result<TcpListener> {
@@ -307,7 +371,9 @@ fn serve(
         defaults,
         runs: Mutex::new(HashMap::new()),
     });
-    runtime.block_on(serve_router(listener, router(service), shutdown))
+    let result = runtime.block_on(serve_router(listener, router(service), shutdown));
+    runtime.shutdown_background();
+    result
 }
 
 async fn serve_router(
@@ -316,8 +382,12 @@ async fn serve_router(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
+    let requests = CancellationToken::new();
+    axum::serve(listener, app.layer(Extension(requests.clone())))
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            requests.cancel();
+        })
         .await
 }
 
@@ -414,121 +484,18 @@ pub fn serve_standalone() -> Result<(), String> {
     result.map_err(|error| error.to_string())
 }
 
-#[derive(Clone)]
-pub struct Client {
-    http: HttpClient,
-    base: String,
-    token: String,
-}
-
-impl Client {
-    pub fn new(base: &str, token: &str) -> Result<Self, String> {
-        let addr = reqwest::Url::parse(base).map_err(|_| "Invalid editing API address.")?;
-        if addr.scheme() != "http"
-            || addr.host_str() != Some("127.0.0.1")
-            || !addr.username().is_empty()
-            || addr.password().is_some()
-            || addr.path() != "/"
-            || addr.query().is_some()
-            || addr.fragment().is_some()
-        {
-            return Err("Use a loopback HTTP API address such as http://127.0.0.1:17341.".into());
-        }
-        let http = HttpClient::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(4))
-            .build()
-            .map_err(|error| error.to_string())?;
-        Ok(Self {
-            http,
-            base: base.trim_end_matches('/').to_owned(),
-            token: token.into(),
-        })
-    }
-
-    pub fn address(&self) -> &str {
-        &self.base
-    }
-
-    pub fn start(&self, request: &StartRun) -> Result<RunCreated, String> {
-        self.json(
-            self.http
-                .post(format!("{}/v1/runs", self.base))
-                .json(request),
-        )
-    }
-
-    pub fn status(&self, id: &str) -> Result<RunStatus, String> {
-        self.json(self.http.get(self.run_url(id)?))
-    }
-
-    pub fn result(&self, id: &str) -> Result<RunResult, String> {
-        self.json(self.http.get(format!("{}/result", self.run_url(id)?)))
-    }
-
-    pub fn stop(&self, id: &str, mode: StopMode) -> Result<(), String> {
-        let request = self
-            .http
-            .post(format!("{}/stop", self.run_url(id)?))
-            .json(&StopRequest { mode });
-        self.send(request).map(|_| ())
-    }
-
-    pub fn forget(&self, id: &str) -> Result<(), String> {
-        self.send(self.http.delete(self.run_url(id)?)).map(|_| ())
-    }
-
-    pub fn check(&self, original: &str, candidate: &str) -> Result<Value, String> {
-        self.json(
-            self.http
-                .post(format!("{}/v1/checks", self.base))
-                .json(&json!({"original": original, "candidate": candidate})),
-        )
-    }
-
-    fn run_url(&self, id: &str) -> Result<String, String> {
-        let id = Uuid::parse_str(id).map_err(|_| "Invalid run ID.")?;
-        Ok(format!("{}/v1/runs/{id}", self.base))
-    }
-
-    fn json<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, String> {
-        self.send(request)?
-            .json()
-            .map_err(|error| format!("Invalid editing API response: {error}"))
-    }
-
-    fn send(&self, request: RequestBuilder) -> Result<reqwest::blocking::Response, String> {
-        let response = request
-            .bearer_auth(&self.token)
-            .send()
-            .map_err(|error| format!("Could not reach the editing API: {error}"))?;
-        if response.status().is_success() {
-            return Ok(response);
-        }
-        let status = response.status();
-        let message = response.text().unwrap_or_default();
-        let parsed = serde_json::from_str::<Value>(&message).ok();
-        Err(parsed
-            .as_ref()
-            .and_then(|value| value["error"].as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("Editing API returned {status}: {message}")))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::RunState;
-    use std::time::Instant;
+    use crate::engine::{Candidate, RunState};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn status_round_trips_non_utf8_run_folder_bytes() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
         let folder = PathBuf::from(OsString::from_vec(b"/tmp/run-\xff".to_vec()));
         let status = RunStatus {
-            snapshot: Snapshot::default(),
+            snapshot: RunProgress::default(),
             running: true,
             run_folder: folder.clone(),
         };
@@ -547,7 +514,24 @@ mod tests {
         let record = work.path().join("input.txt");
         std::fs::write(&record, "Original.").unwrap();
         let state = RunState::new(json!({}), Some(work.path().to_owned()), "Original.");
-        state.lock().status = "running".into();
+        state.event("run_start", json!({"profile": "academic"}));
+        state.event("round", json!({"iteration": 1}));
+        {
+            let mut draft = state.lock();
+            draft.status = "running".into();
+            draft.rounds = vec![json!({"iteration": 1, "diagnostic": "full round"})];
+            draft.archive = vec![json!("full document archive")];
+            draft.units = vec![json!({
+                "name": "part 1", "text": "Original.", "archive": ["full unit archive"],
+                "history": ["old unit history"],
+            })];
+            draft.cands = vec![Candidate {
+                model: "fixture".into(),
+                text: "Candidate.".into(),
+                raw: "raw provider stream".into(),
+                ..Candidate::default()
+            }];
+        }
         let run = runner::Run::control_fixture(state, work.path().to_owned());
         let id = Uuid::new_v4().to_string();
         let token = Uuid::new_v4().to_string();
@@ -574,18 +558,40 @@ mod tests {
                 }))
                 .unwrap();
         });
-        assert!(client.status(&id).unwrap().running);
-        assert!(
-            client
-                .result(&id)
-                .unwrap_err()
-                .contains("still in progress")
+        let running = client.status(&id).unwrap();
+        assert!(running.running);
+        assert_eq!(running.snapshot.units[0].name, "part 1");
+        assert_eq!(running.snapshot.cands[0].text, "Candidate.");
+        let http = reqwest::blocking::Client::new();
+        let get = |path: &str| http.get(path).bearer_auth(&token).send().unwrap();
+        let url = format!("{}/v1/runs/{id}", client.address());
+        let wire: Value = get(&url).error_for_status().unwrap().json().unwrap();
+        let progress = wire["snapshot"].to_string();
+        for detail in [
+            "full round",
+            "full document archive",
+            "full unit archive",
+            "old unit history",
+            "raw provider stream",
+        ] {
+            assert!(!progress.contains(detail), "{detail} leaked into progress");
+        }
+        let events = get(&format!("{url}/events")).error_for_status().unwrap();
+        assert_eq!(
+            events.headers()[header::CONTENT_TYPE],
+            "application/x-ndjson"
         );
-        assert!(
-            client
-                .forget(&id)
-                .unwrap_err()
-                .contains("still in progress")
+        assert_eq!(
+            events.text().unwrap(),
+            std::fs::read_to_string(work.path().join("events.jsonl")).unwrap(),
+        );
+        assert_eq!(
+            client.result(&id).unwrap_err().status(),
+            Some(StatusCode::CONFLICT)
+        );
+        assert_eq!(
+            client.forget(&id).unwrap_err().status(),
+            Some(StatusCode::CONFLICT)
         );
 
         client.stop(&id, StopMode::AfterRound).unwrap();
@@ -606,7 +612,10 @@ mod tests {
         }
         assert_eq!(client.result(&id).unwrap().text, "Best text.");
         client.forget(&id).unwrap();
-        assert!(client.status(&id).unwrap_err().contains("Run not found"));
+        assert_eq!(
+            client.status(&id).unwrap_err().status(),
+            Some(StatusCode::NOT_FOUND)
+        );
         assert_eq!(std::fs::read_to_string(record).unwrap(), "Original.");
         shutdown.send(()).unwrap();
         worker.join().unwrap();

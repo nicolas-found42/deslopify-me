@@ -2,14 +2,16 @@
 
 use super::words;
 use crate::{
+    api::{AttemptProgress, CheckProgress, PartProgress, RunProgress},
     battery,
-    engine::{Candidate, Scores, Snapshot},
+    engine::Scores,
     spec,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// Which of the five stages a run is in.
-pub fn run_stage(snapshot: &Snapshot) -> usize {
+pub fn run_stage(snapshot: &RunProgress) -> usize {
     if snapshot.is_finished() {
         4
     } else if snapshot.phase.starts_with("verifying") {
@@ -19,17 +21,7 @@ pub fn run_stage(snapshot: &Snapshot) -> usize {
     }
 }
 
-/// One check of the acceptance policy the run uses.
-#[derive(Clone, Debug)]
-pub struct Check {
-    pub id: String,
-    pub label: String,
-    pub group: String,
-    pub floor: f64,
-    pub fix: String,
-}
-
-impl Check {
+impl CheckProgress {
     pub fn name(&self) -> String {
         words::check_name(&self.id, &self.label)
     }
@@ -40,40 +32,29 @@ impl Check {
 }
 
 /// The run's recorded policy, or the installed one before a run.
-pub fn checks(snapshot: Option<&Snapshot>) -> Vec<Check> {
-    let recorded = snapshot
-        .and_then(|snapshot| snapshot.evaluation_metadata["parameters"].as_array())
-        .filter(|rows| !rows.is_empty())
-        .and_then(|rows| rows.iter().map(recorded_check).collect::<Option<Vec<_>>>());
-    recorded.unwrap_or_else(|| {
+pub fn checks(snapshot: Option<&RunProgress>) -> Cow<'_, [CheckProgress]> {
+    if let Some(snapshot) = snapshot.filter(|s| !s.checks.is_empty()) {
+        return Cow::Borrowed(&snapshot.checks);
+    }
+    Cow::Owned(
         battery::installed()
             .iter()
-            .map(|param| Check {
+            .map(|param| CheckProgress {
                 id: param.id.clone(),
                 label: param.label.clone(),
                 group: param.group.clone(),
                 floor: param.floor(),
                 fix: param.fix.clone(),
             })
-            .collect()
-    })
-}
-
-fn recorded_check(row: &Value) -> Option<Check> {
-    Some(Check {
-        id: row["id"].as_str()?.into(),
-        label: row["label"].as_str()?.into(),
-        group: row["group"].as_str().unwrap_or_default().into(),
-        floor: row["threshold"].as_f64()?,
-        fix: row["fix"].as_str().unwrap_or_default().into(),
-    })
+            .collect(),
+    )
 }
 
 pub fn valid_score(score: f64) -> bool {
     (0.0..=1.0).contains(&score)
 }
 
-pub fn failing(scores: &Scores, checks: &[Check]) -> Vec<(String, f64, f64)> {
+pub fn failing(scores: &Scores, checks: &[CheckProgress]) -> Vec<(String, f64, f64)> {
     checks
         .iter()
         .filter_map(|check| {
@@ -83,47 +64,21 @@ pub fn failing(scores: &Scores, checks: &[Check]) -> Vec<(String, f64, f64)> {
         .collect()
 }
 
-/// One part of the text as the run currently has it.
-#[derive(Clone, Debug, Default)]
-pub struct Part {
-    pub name: String,
-    pub source: String,
-    pub text: String,
-    pub scores: Scores,
-    pub n_fail: Option<usize>,
-    pub passed: bool,
-    pub done: bool,
-    pub why: String,
-}
-
-pub fn parts(snapshot: &Snapshot) -> Vec<Part> {
-    if snapshot.units.is_empty() {
-        let text = if snapshot.text.is_empty() {
-            &snapshot.source_text
-        } else {
-            &snapshot.text
-        };
-        return vec![Part {
-            source: snapshot.source_text.clone(),
-            text: text.clone(),
-            scores: snapshot.scores.clone(),
-            ..Part::default()
-        }];
+pub fn parts(snapshot: &RunProgress) -> Cow<'_, [PartProgress]> {
+    if !snapshot.units.is_empty() {
+        return Cow::Borrowed(&snapshot.units);
     }
-    snapshot
-        .units
-        .iter()
-        .map(|unit| Part {
-            name: unit["name"].as_str().unwrap_or_default().into(),
-            source: unit["source"].as_str().unwrap_or_default().into(),
-            text: unit["text"].as_str().unwrap_or_default().into(),
-            scores: serde_json::from_value(unit["scores"].clone()).unwrap_or_default(),
-            n_fail: unit["n_fail"].as_u64().map(|n| n as usize),
-            passed: unit["passed"] == true,
-            done: unit["done"] == true,
-            why: unit["why"].as_str().unwrap_or_default().into(),
-        })
-        .collect()
+    let text = if snapshot.text.is_empty() {
+        &snapshot.source_text
+    } else {
+        &snapshot.text
+    };
+    Cow::Owned(vec![PartProgress {
+        source: snapshot.source_text.clone(),
+        text: text.clone(),
+        scores: snapshot.scores.clone(),
+        ..PartProgress::default()
+    }])
 }
 
 /// Where an attempt stopped.
@@ -136,7 +91,7 @@ pub enum Ending {
     Interrupted,
 }
 
-pub fn ending(candidate: &Candidate) -> Option<Ending> {
+pub fn ending(candidate: &AttemptProgress) -> Option<Ending> {
     if candidate.status == "scored" {
         return Some(Ending::Scored);
     }
@@ -154,7 +109,7 @@ pub fn ending(candidate: &Candidate) -> Option<Ending> {
 }
 
 /// The pipeline station an attempt is at or stopped in: write, safety, meaning, scoring, scored.
-pub fn station(candidate: &Candidate) -> usize {
+pub fn station(candidate: &AttemptProgress) -> usize {
     if candidate.status == "scored" {
         return 4;
     }
@@ -172,7 +127,7 @@ pub struct Attempt {
     /// Counted from zero across the whole run.
     pub id: usize,
     pub round: usize,
-    pub candidate: Candidate,
+    pub candidate: AttemptProgress,
     pub became_best: bool,
 }
 
@@ -187,11 +142,11 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    pub fn observe(&mut self, snapshot: &Snapshot) {
+    pub fn observe(&mut self, snapshot: &RunProgress) {
         self.verifying_seen |= snapshot.phase.starts_with("verifying");
         let round = snapshot.iteration.max(1);
         let parts = parts(snapshot);
-        let became_best = |candidate: &Candidate| {
+        let became_best = |candidate: &AttemptProgress| {
             candidate.status == "scored"
                 && !candidate.text.is_empty()
                 && parts
@@ -257,10 +212,8 @@ impl Tracker {
         self.attempts().find(|attempt| attempt.id == id)
     }
 
-    pub fn candidates(&self) -> Vec<Candidate> {
-        self.attempts()
-            .map(|attempt| attempt.candidate.clone())
-            .collect()
+    pub fn candidates(&self) -> impl Iterator<Item = &AttemptProgress> {
+        self.attempts().map(|attempt| &attempt.candidate)
     }
 
     pub fn improvements(&self) -> usize {
@@ -271,7 +224,7 @@ impl Tracker {
 
     /// Whether the final check read the whole text. A stopped run records a lighter
     /// evaluation of its best version, so the verifying phase is what tells them apart.
-    pub fn final_check_ran(&self, snapshot: &Snapshot) -> bool {
+    pub fn final_check_ran(&self, snapshot: &RunProgress) -> bool {
         self.verifying_seen || matches!(snapshot.outcome_code.as_str(), "PASS" | "FAIL")
     }
 
@@ -290,7 +243,7 @@ pub fn part_label(name: &str) -> String {
 }
 
 /// One attempt, told in plain words.
-pub fn story(candidate: &Candidate, became_best: bool, fails_after: Option<usize>) -> String {
+pub fn story(candidate: &AttemptProgress, became_best: bool, fails_after: Option<usize>) -> String {
     let who = crate::providers::short(&candidate.model);
     let part = part_label(&candidate.unit);
     let goal = words::plain_focus(&candidate.label);
@@ -376,7 +329,7 @@ pub struct Pipeline {
     pub interrupted: usize,
 }
 
-pub fn pipeline(candidates: &[Candidate]) -> Pipeline {
+pub fn pipeline<'a>(candidates: impl IntoIterator<Item = &'a AttemptProgress>) -> Pipeline {
     let mut counts = Pipeline::default();
     for candidate in candidates {
         match ending(candidate) {
@@ -443,14 +396,16 @@ pub fn removed_phrases(before: &str, after: &str, profile: &str) -> Vec<Spotted>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::RunState;
-    use serde_json::json;
-
-    fn candidate(k: usize, status: &str, reached: &str) -> Candidate {
-        let mut candidate = Candidate::new(k, "", "groq:writer", "cut filler", 0, "part 1");
-        candidate.status = status.into();
-        candidate.reached = reached.into();
-        candidate
+    fn candidate(k: usize, status: &str, reached: &str) -> AttemptProgress {
+        AttemptProgress {
+            k,
+            status: status.into(),
+            reached: reached.into(),
+            model: "groq:writer".into(),
+            label: "cut filler".into(),
+            unit: "part 1".into(),
+            ..AttemptProgress::default()
+        }
     }
 
     #[test]
@@ -508,26 +463,27 @@ mod tests {
 
     #[test]
     fn tracker_remembers_rounds_and_best_versions() {
-        let state = RunState::new(json!({}), None, "One. Two.");
-        {
-            let mut snapshot = state.lock();
-            snapshot.iteration = 2;
-            snapshot.units = vec![json!({"name": "part 1", "text": "Better.", "source": "One."})];
-            let mut won = candidate(0, "scored", "scoring");
-            won.text = "Better.".into();
-            let mut lost = candidate(1, "scored", "scoring");
-            lost.text = "Worse.".into();
-            snapshot.cands = vec![won, lost];
-        }
+        let mut won = candidate(0, "scored", "scoring");
+        won.text = "Better.".into();
+        let mut lost = candidate(1, "scored", "scoring");
+        lost.text = "Worse.".into();
+        let mut snapshot = RunProgress {
+            iteration: 2,
+            units: vec![PartProgress {
+                name: "part 1".into(),
+                text: "Better.".into(),
+                source: "One.".into(),
+                ..PartProgress::default()
+            }],
+            cands: vec![won, lost],
+            ..RunProgress::default()
+        };
         let mut tracker = Tracker::default();
-        tracker.observe(&state.snapshot());
-        {
-            // The next round reuses the same candidate numbers.
-            let mut snapshot = state.lock();
-            snapshot.iteration = 3;
-            snapshot.cands = vec![candidate(0, "generating", "generating")];
-        }
-        tracker.observe(&state.snapshot());
+        tracker.observe(&snapshot);
+        // The next round reuses the same candidate numbers.
+        snapshot.iteration = 3;
+        snapshot.cands = vec![candidate(0, "generating", "generating")];
+        tracker.observe(&snapshot);
         let attempts: Vec<_> = tracker.attempts().collect();
         assert_eq!(attempts.len(), 3);
         assert_eq!(
@@ -537,35 +493,32 @@ mod tests {
         assert!(attempts[0].became_best);
         assert!(!attempts[1].became_best);
         assert_eq!(tracker.improvements(), 1);
-        {
-            // Round 3's attempt finished between two looks: the engine's record wins.
-            let mut snapshot = state.lock();
-            snapshot.iteration = 4;
-            snapshot.prev_cands = vec![candidate(0, "rejected", "faithful?")];
-            snapshot.cands = vec![candidate(0, "generating", "generating")];
-        }
-        tracker.observe(&state.snapshot());
+        // Round 3's attempt finished between two looks: the engine's record wins.
+        snapshot.iteration = 4;
+        snapshot.prev_cands = vec![candidate(0, "rejected", "faithful?")];
+        snapshot.cands = vec![candidate(0, "generating", "generating")];
+        tracker.observe(&snapshot);
         let finished = tracker.attempt(2).expect("archived attempt");
         assert_eq!(ending(&finished.candidate), Some(Ending::MeaningChanged));
-        {
-            // Without a record, an attempt last seen working counts as interrupted.
-            let mut snapshot = state.lock();
-            snapshot.iteration = 5;
-            snapshot.prev_cands.clear();
-            snapshot.cands.clear();
-        }
-        tracker.observe(&state.snapshot());
+        // Without a record, an attempt last seen working counts as interrupted.
+        snapshot.iteration = 5;
+        snapshot.prev_cands.clear();
+        snapshot.cands.clear();
+        tracker.observe(&snapshot);
         let stale = tracker.attempt(3).expect("archived attempt");
         assert_eq!(ending(&stale.candidate), Some(Ending::Interrupted));
     }
 
     #[test]
     fn a_single_unit_run_reads_as_one_part() {
-        let state = RunState::new(json!({}), None, "Source text.");
-        let only = parts(&state.snapshot());
+        let snapshot = RunProgress {
+            source_text: "Source text.".into(),
+            ..RunProgress::default()
+        };
+        let only = parts(&snapshot);
         assert_eq!(only.len(), 1);
         assert_eq!(only[0].text, "Source text.");
-        assert_eq!(run_stage(&state.snapshot()), 2);
+        assert_eq!(run_stage(&snapshot), 2);
     }
 
     #[test]
@@ -603,19 +556,21 @@ mod tests {
 
     #[test]
     fn a_stopped_run_skips_the_final_check_unless_it_was_seen() {
-        let state = RunState::new(json!({}), None, "One.");
+        let mut snapshot = RunProgress {
+            outcome_code: "INCOMPLETE".into(),
+            ..RunProgress::default()
+        };
         let mut tracker = Tracker::default();
-        state.lock().outcome_code = "INCOMPLETE".into();
-        tracker.observe(&state.snapshot());
-        assert!(!tracker.final_check_ran(&state.snapshot()));
-        state.lock().phase = "verifying the assembled document".into();
-        tracker.observe(&state.snapshot());
-        state.lock().phase = "stopped".into();
-        tracker.observe(&state.snapshot());
-        assert!(tracker.final_check_ran(&state.snapshot()));
+        tracker.observe(&snapshot);
+        assert!(!tracker.final_check_ran(&snapshot));
+        snapshot.phase = "verifying the assembled document".into();
+        tracker.observe(&snapshot);
+        snapshot.phase = "stopped".into();
+        tracker.observe(&snapshot);
+        assert!(tracker.final_check_ran(&snapshot));
         let mut fresh = Tracker::default();
-        state.lock().outcome_code = "PASS".into();
-        fresh.observe(&state.snapshot());
-        assert!(fresh.final_check_ran(&state.snapshot()));
+        snapshot.outcome_code = "PASS".into();
+        fresh.observe(&snapshot);
+        assert!(fresh.final_check_ran(&snapshot));
     }
 }

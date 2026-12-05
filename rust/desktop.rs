@@ -6,6 +6,7 @@ mod run;
 mod setup;
 mod stages;
 mod studio;
+mod text;
 mod theme;
 mod words;
 
@@ -113,9 +114,43 @@ fn sync_window_scale(ctx: &egui::Context, previous_scale: &mut Option<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Candidate, RunState};
+    use crate::{
+        api::RunProgress,
+        engine::{Candidate, RunState},
+    };
     use eframe::egui;
     use serde_json::json;
+
+    #[test]
+    fn losing_a_run_keeps_the_draft_and_releases_the_window_close_guard() {
+        let mut studio = studio("An unsaved draft.");
+        studio.run = Some(run::Run::fixture([run::Event::Lost]));
+        studio.snapshot = Some(RunProgress::default().into());
+        assert!(studio.running());
+
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let mut output = ctx.run_ui(input, |ui| studio.ui(ui));
+        output.textures_delta.clear();
+        assert!(!studio.running());
+        assert!(studio.snapshot.is_none());
+        assert_eq!(studio.stage, 1);
+        assert_eq!(studio.setup.draft, "An unsaved draft.");
+        assert!(studio.setup.problems().is_empty());
+        assert!(texts(&output).contains("Your draft is ready to run again."));
+        assert!(
+            !output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&egui::ViewportCommand::CancelClose)
+        );
+    }
 
     fn frame(studio: &mut Studio, stage: usize) -> egui::FullOutput {
         let ctx = egui::Context::default();
@@ -496,8 +531,8 @@ mod tests {
             working.reached = "faithful?".into();
             snapshot.cands = vec![scored, working];
         }
-        studio.snapshot = Some(state.snapshot());
-        studio.tracker.observe(&state.snapshot());
+        studio.snapshot = Some(RunProgress::read(&state).into());
+        studio.tracker.observe(&RunProgress::read(&state));
         studio.selected = Some(0);
         let work = texts(&frame_without_poll(&mut studio, 2));
         assert!(work.contains("The attempt pipeline"));

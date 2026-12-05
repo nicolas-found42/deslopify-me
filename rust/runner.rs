@@ -164,7 +164,7 @@ pub fn problems(s: &Value) -> Vec<String> {
         members.insert(m.spec(), m);
     }
     if members.is_empty() {
-        errors.push("Add a writer in the app, or use --writers on the command line.".into());
+        errors.push("Add a writer in Studio or supply a team to the editing API.".into());
     }
     for (m, extra) in members
         .into_values()
@@ -408,7 +408,7 @@ impl Run {
         }
         self.result
             .clone()
-            .unwrap_or_else(|| Ok(self.state.snapshot().text))
+            .unwrap_or_else(|| Ok(self.state.lock().text.clone()))
     }
     pub fn output(&self) -> String {
         self.result
@@ -416,7 +416,7 @@ impl Run {
             .and_then(|r| r.as_ref().ok())
             .filter(|s| !s.is_empty())
             .cloned()
-            .unwrap_or_else(|| self.state.snapshot().text)
+            .unwrap_or_else(|| self.state.lock().text.clone())
     }
 }
 

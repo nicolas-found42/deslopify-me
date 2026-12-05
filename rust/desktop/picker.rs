@@ -1,7 +1,13 @@
 //! Choose helpers from each provider's model list.
 
-use super::theme::{self, INDIGO, INDIGO_WASH, INK, ROSE, SOFT, TEAL};
-use crate::providers::{self, ModelInfo, PROVIDERS, ProviderError};
+use super::{
+    text,
+    theme::{self, INDIGO, INDIGO_WASH, INK, ROSE, SOFT, TEAL},
+};
+use crate::{
+    api::{Client, ClientError, ProviderReadiness},
+    providers::{self, ModelInfo, PROVIDERS},
+};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
@@ -9,10 +15,11 @@ use std::{
     thread,
 };
 
-type Listing = Receiver<Result<Vec<ModelInfo>, ProviderError>>;
+type Listing = Receiver<Result<Vec<ModelInfo>, ClientError>>;
 
 pub struct Picker {
     pub backup: bool,
+    client: Option<Client>,
     provider: usize,
     filter: String,
     page: usize,
@@ -33,6 +40,7 @@ impl Picker {
     pub(super) fn fixture(backup: bool, models: Vec<ModelInfo>) -> Self {
         Self {
             backup,
+            client: None,
             provider: 0,
             filter: String::new(),
             page: 0,
@@ -43,10 +51,10 @@ impl Picker {
         }
     }
 
-    pub fn new(backup: bool, on_team: HashSet<String>) -> Self {
-        let first = PROVIDERS.iter().position(|p| p.ready()).unwrap_or(0);
+    pub fn new(backup: bool, on_team: HashSet<String>, client: Client, first: usize) -> Self {
         let mut picker = Self {
             backup,
+            client: Some(client),
             provider: first,
             filter: String::new(),
             page: 0,
@@ -65,15 +73,14 @@ impl Picker {
         if !refresh && self.cache.contains_key(&index) {
             return;
         }
-        let provider = &PROVIDERS[index];
-        if let Some(problem) = provider.setup_problem() {
-            self.cache.insert(index, Err(problem));
+        let Some(client) = self.client.clone() else {
             return;
-        }
+        };
+        let provider = PROVIDERS[index].id;
         self.cache.remove(&index);
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
-            let _ = send.send(providers::list_models(provider.id, refresh));
+            let _ = send.send(client.models(provider, refresh));
         });
         self.pending = Some((index, receive));
     }
@@ -132,7 +139,12 @@ impl Picker {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, opening: bool) -> Choice {
+    pub fn ui<'a>(
+        &mut self,
+        ui: &mut egui::Ui,
+        opening: bool,
+        readiness: impl Fn(&str) -> Option<&'a ProviderReadiness>,
+    ) -> Choice {
         let mut choice = Choice::Keep;
         theme::caption(
             ui,
@@ -155,7 +167,10 @@ impl Picker {
                         ui.selectable_value(
                             &mut provider,
                             index,
-                            format!("{} · {}", option.label, option.connection_label()),
+                            readiness(option.id).map_or_else(
+                                || option.label.to_owned(),
+                                |status| format!("{} · {}", option.label, status.connection),
+                            ),
                         );
                     }
                 })
@@ -181,8 +196,9 @@ impl Picker {
         if !provider.note.is_empty() {
             theme::caption(ui, provider.note);
         }
-        if provider.show_connection_help() {
-            theme::caption(ui, provider.connection_help());
+        if let Some(help) = readiness(provider.id).and_then(|status| status.sign_in_help.as_deref())
+        {
+            theme::caption(ui, help);
         }
         let filter = ui
             .add(
@@ -385,7 +401,7 @@ impl Picker {
 
         let right = rect.right() - 9.0;
         let fit = |text: &str, font, color, width| {
-            let mut job = theme::plain_job(text, font, color);
+            let mut job = text::plain_job(text, font, color);
             job.wrap.max_width = width;
             job.wrap.max_rows = 1;
             job.wrap.break_anywhere = true;
@@ -466,6 +482,7 @@ mod tests {
     fn compact_model_row_keeps_the_output_price_and_context() {
         let picker = Picker {
             backup: false,
+            client: None,
             provider: 0,
             filter: String::new(),
             page: 0,
@@ -528,6 +545,7 @@ mod tests {
     fn a_typed_id_is_offered_only_when_the_list_lacks_it() {
         let mut picker = Picker {
             backup: false,
+            client: None,
             provider: 0,
             filter: "vendor/new-model".into(),
             page: 0,

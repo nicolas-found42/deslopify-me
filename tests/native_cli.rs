@@ -19,7 +19,10 @@ use serde_json::{Map, Value, json};
 
 #[path = "support/editing_api.rs"]
 mod editing_api;
-use deslopify_me::{api::StartRun, providers::Member};
+use deslopify_me::{
+    api::{HelperTest, StartRun},
+    providers::Member,
+};
 use editing_api::EditingApi;
 
 const KEY: &str = "synthetic-loopback-token";
@@ -763,6 +766,54 @@ fn native_local_writer_loopback() {
             ..Case::clean("writer-local")
         },
     );
+}
+
+#[test]
+fn provider_setup_and_helper_tests_use_the_standalone_services_configuration() {
+    let work = Scratch::new("api-helper");
+    let mut provider = Server::start(Case {
+        edit: true,
+        ..Case::clean("service-helper")
+    });
+    let editor = EditingApi::start(&work.0, |command| {
+        isolated(command, &work.0, &provider.base);
+        command
+            .env("DESLOP_API_TOKEN", editing_api::TOKEN)
+            .env("DESLOP_API_PORT", "0")
+            .env("OPENROUTER_API_KEY", KEY)
+            .env("DESLOP_TEST_OPENROUTER_BASE", &provider.base);
+    });
+    let readiness = editor.client.providers().unwrap();
+    let checker = readiness.iter().find(|p| p.id == "openrouter").unwrap();
+    assert!(checker.problem.is_none());
+    let groq = readiness.iter().find(|p| p.id == "groq").unwrap();
+    assert!(groq.problem.as_deref().unwrap().contains("GROQ_API_KEY"));
+
+    let catalog = editor.client.models("openrouter", false).unwrap();
+    assert_eq!(catalog[0].id, WRITER);
+    let reasoning = editor
+        .client
+        .reasoning("openrouter", WRITER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reasoning, catalog[0]);
+    let member = Member::from_spec(&format!("openrouter:{WRITER}"));
+    assert!(matches!(
+        editor.client.test_helper(&member).unwrap(),
+        HelperTest::Passed { words: 5, .. }
+    ));
+
+    let requests = provider.finish().unwrap();
+    assert_eq!(requests.catalog, 1);
+    assert_eq!(requests.writer.len(), 1);
+    assert!(
+        requests.writer[0]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Cut filler")
+    );
+    assert!(requests.judge.is_empty());
+    assert!(!work.0.join("runs").exists());
 }
 
 #[test]

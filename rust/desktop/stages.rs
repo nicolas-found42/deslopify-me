@@ -1,9 +1,10 @@
 //! The five stage views and the checks board.
 
 use super::{
-    live::{self, Check, Spotted},
+    live::{self, Spotted},
     setup::{STUDIO_PROFILE, Setup, TestStatus},
     studio::{Action, Studio},
+    text::{self, Comparison},
     theme::{
         self, AMBER, AMBER_WASH, CARD, INDIGO, INDIGO_WASH, INK, LINE, ROSE, ROSE_WASH, SOFT, TEAL,
         TEAL_WASH,
@@ -11,10 +12,11 @@ use super::{
     words,
 };
 use crate::{
-    engine::{Scores, Snapshot},
+    api::{CheckProgress, HelperTest, RunProgress},
+    engine::Scores,
     providers::{self, Member, ReasoningEffort},
 };
-use eframe::egui::{self, FontId, Rect, RichText, Stroke, pos2, text::LayoutJob, vec2};
+use eframe::egui::{self, FontId, Rect, RichText, Stroke, pos2, vec2};
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
@@ -36,7 +38,7 @@ pub struct Cache {
     pub spotted: Vec<Spotted>,
     pub parts: Vec<DraftPart>,
     removed: Option<(u64, Vec<Spotted>)>,
-    diffs: HashMap<u64, LayoutJob>,
+    diffs: HashMap<(u64, u32), Comparison>,
 }
 
 /// Tracks on-screen travel in station units, so resizing does not retarget an attempt.
@@ -48,7 +50,7 @@ pub(super) struct PipelineMotion {
 }
 
 impl PipelineMotion {
-    fn draw(&mut self, ui: &mut egui::Ui, track: Rect, snapshot: &Snapshot) {
+    fn draw(&mut self, ui: &mut egui::Ui, track: Rect, snapshot: &RunProgress) {
         if self.round != snapshot.iteration {
             self.dots.clear();
             self.round = snapshot.iteration;
@@ -133,15 +135,14 @@ impl Cache {
         &self.removed.as_ref().expect("just filled").1
     }
 
-    fn diff(&mut self, old: &str, new: &str, size: f32) -> LayoutJob {
-        let key = hash_of(&[old, new, &size.to_string()]);
+    fn comparison(&mut self, old: &str, new: &str, size: f32) -> &Comparison {
+        let key = (hash_of(&[old, new]), size.to_bits());
         if self.diffs.len() > 400 {
             self.diffs.clear();
         }
         self.diffs
             .entry(key)
-            .or_insert_with(|| theme::diff_job(old, new, theme::manuscript(size)))
-            .clone()
+            .or_insert_with(|| Comparison::new(old, new, theme::manuscript(size)))
     }
 }
 
@@ -337,7 +338,7 @@ impl Studio {
                     .iter()
                     .map(|phrase| (phrase.start, phrase.end))
                     .collect();
-                let job = theme::marked_job(&self.setup.draft, &spans, font);
+                let job = text::marked_job(&self.setup.draft, &spans, font);
                 let response = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
                 if response.double_clicked() && !running {
                     self.editing = true;
@@ -457,14 +458,25 @@ impl Studio {
                 _ => {
                     self.term(ui, "Checker", "checker");
                     ui.label(RichText::new("TypeSafe Jev via OpenRouter").color(INDIGO));
-                    if Setup::checker_ready() {
-                        ui.label(RichText::new("OpenRouter key found").color(TEAL));
-                    } else {
-                        ui.label(RichText::new("OpenRouter key needed").color(AMBER));
-                        theme::caption(
+                    match self.setup.provider(providers::OPENROUTER) {
+                        Some(status) => {
+                            if let Some(problem) = &status.problem {
+                                theme::status(ui, problem, AMBER, false);
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "OpenRouter key configured in the editing service",
+                                    )
+                                    .color(TEAL),
+                                );
+                            }
+                        }
+                        None => theme::caption(
                             ui,
-                            "Set OPENROUTER_API_KEY in your terminal, then reopen the app from that terminal.",
-                        );
+                            self.setup.readiness_error.as_deref().unwrap_or(
+                                "The editing service checks credentials when you start.",
+                            ),
+                        ),
                     }
                     self.term(ui, "Checker cost", "cost");
                 }
@@ -487,14 +499,13 @@ impl Studio {
                 && members.iter().all(|member| {
                     matches!(
                         self.setup.status.get(&member.spec()),
-                        Some(TestStatus::Passed(_))
+                        Some(TestStatus::Finished(HelperTest::Passed { .. }))
                     )
                 });
             for (ok, text, optional) in [
                 (has_text, "Text to improve", false),
                 (has_team, "At least one helper", false),
                 (priced, "Every helper has a price", false),
-                (Setup::checker_ready(), "Checker connected", false),
                 (tested, "Helpers tested (optional)", true),
             ] {
                 let (mark, ink) = if ok {
@@ -571,14 +582,12 @@ impl Studio {
                     )
                     .wrap(),
                 );
-                ui.add(
-                    egui::Label::new(theme::small(format!(
-                        "{} · {}",
-                        provider.map_or(member.provider.as_str(), |p| p.label),
-                        provider.map_or("unknown provider", |p| p.connection_label())
-                    )))
-                    .wrap(),
+                let label = provider.map_or(member.provider.as_str(), |p| p.label);
+                let caption = self.setup.provider(&member.provider).map_or_else(
+                    || label.to_owned(),
+                    |p| format!("{label} · {}", p.connection),
                 );
+                ui.add(egui::Label::new(theme::small(caption)).wrap());
             });
         });
         // Buttons get their own row, so a long model name never covers them.
@@ -613,12 +622,24 @@ impl Studio {
         theme::eyebrow(ui, "Connection");
         let (text, ink) = match self.setup.status.get(&spec) {
             Some(TestStatus::Testing) => ("Testing…".to_owned(), INDIGO),
-            Some(TestStatus::Passed(detail)) => (format!("Test passed. {detail}"), TEAL),
-            Some(TestStatus::Failed { headline, detail }) => {
+            Some(TestStatus::Finished(HelperTest::Passed { seconds, words })) => (
+                format!(
+                    "Test passed. Answered in {seconds:.1} seconds with {}.",
+                    words::count(*words, "word")
+                ),
+                TEAL,
+            ),
+            Some(TestStatus::Finished(HelperTest::Failed { headline, detail })) => {
                 (format!("Test failed. {headline} {detail}"), ROSE)
             }
-            Some(TestStatus::Skipped(reason)) => (format!("Not tested: {reason}"), AMBER),
-            None => match provider.and_then(|p| p.setup_problem()) {
+            Some(TestStatus::Finished(HelperTest::Skipped { reason })) => {
+                (format!("Not tested: {reason}"), AMBER)
+            }
+            None => match self
+                .setup
+                .provider(&member.provider)
+                .and_then(|p| p.problem.clone())
+            {
                 Some(problem) => (problem, AMBER),
                 None => ("Not tested yet".into(), SOFT),
             },
@@ -655,7 +676,7 @@ impl Studio {
                         ))
                         .clicked()
                     {
-                        self.setup.check_effort(member, false);
+                        self.check_effort(member);
                     }
                 } else {
                     ui.label(RichText::new("Default (no levels to choose)").color(INK));
@@ -881,7 +902,7 @@ impl Studio {
         });
     }
 
-    fn tiles(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn tiles(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
         let checks = live::checks(Some(snapshot));
         let scored = checks
             .iter()
@@ -957,8 +978,8 @@ impl Studio {
         });
     }
 
-    fn pipeline_card(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
-        let counts = live::pipeline(&self.tracker.candidates());
+    fn pipeline_card(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
+        let counts = live::pipeline(self.tracker.candidates());
         let response = theme::card(ui, |ui| {
             theme::heading(ui, "The attempt pipeline");
             theme::caption(
@@ -1071,7 +1092,12 @@ impl Studio {
         }
     }
 
-    fn attempt_content(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, attempt: &live::Attempt) {
+    fn attempt_content(
+        &mut self,
+        ui: &mut egui::Ui,
+        snapshot: &RunProgress,
+        attempt: &live::Attempt,
+    ) {
         let candidate = &attempt.candidate;
         let checks = live::checks(Some(snapshot));
         let parts = live::parts(snapshot);
@@ -1142,20 +1168,18 @@ impl Studio {
             }
         }
         if !candidate.text.is_empty() {
-            let (added, removed) = theme::change_counts(&base, &candidate.text);
+            let comparison = self.cache.comparison(&base, &candidate.text, 14.5);
+            let (added, removed) = comparison.counts();
             ui.label(theme::small(format!(
                 "{} added · {} removed",
                 words::count(added, "word"),
                 words::count(removed, "word")
             )));
-            let job = self.cache.diff(&base, &candidate.text, 14.5);
-            theme::card(ui, |ui| {
-                theme::diff_label(ui, job, &base, &candidate.text);
-            });
+            theme::card(ui, |ui| comparison.show(ui));
         }
     }
 
-    fn parts_list(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
+    fn parts_list(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
         let checks = live::checks(Some(snapshot));
         let parts = live::parts(snapshot);
         ui.horizontal_wrapped(|ui| {
@@ -1174,7 +1198,7 @@ impl Studio {
                 )));
             }
         });
-        for part in &parts {
+        for part in parts.iter() {
             let focused = self.focus_part.as_deref() == Some(part.name.as_str());
             let failing = live::failing(&part.scores, &checks);
             let attempts = self
@@ -1189,11 +1213,6 @@ impl Studio {
                     c.unit == part.name && live::ending(c).is_none() && c.status != "queued"
                 })
                 .count();
-            let job = if self.show_changes {
-                self.cache.diff(&part.source, &part.text, 15.0)
-            } else {
-                theme::plain_job(&part.text, FontId::proportional(15.0), INK)
-            };
             egui::Frame::new()
                 .fill(CARD)
                 .corner_radius(12)
@@ -1249,8 +1268,11 @@ impl Studio {
                         });
                     }
                     if self.show_changes {
-                        theme::diff_label(ui, job, &part.source, &part.text);
+                        self.cache
+                            .comparison(&part.source, &part.text, 15.0)
+                            .show(ui);
                     } else {
+                        let job = text::plain_job(&part.text, FontId::proportional(15.0), INK);
                         ui.add(egui::Label::new(job).wrap());
                     }
                 });
@@ -1259,7 +1281,7 @@ impl Studio {
     }
 
     /// Every check with its score on the whole text, its pass line and the starting score.
-    pub(super) fn board(&mut self, ui: &mut egui::Ui, snapshot: Option<&Snapshot>) {
+    pub(super) fn board(&mut self, ui: &mut egui::Ui, snapshot: Option<&RunProgress>) {
         let checks = live::checks(snapshot);
         let empty = Scores::new();
         let scores = snapshot.map_or(&empty, |s| &s.scores);
@@ -1270,7 +1292,7 @@ impl Studio {
             self.term(ui, "pass line", "passline");
         });
         let mut groups: Vec<&str> = Vec::new();
-        for check in &checks {
+        for check in checks.iter() {
             if !groups.contains(&check.group.as_str()) {
                 groups.push(&check.group);
             }
@@ -1417,13 +1439,12 @@ impl Studio {
             ui.add(egui::Label::new(RichText::new(error).color(ROSE)).wrap());
         }
         ui.add_space(8.0);
-        let source = snapshot.source_text.clone();
-        let before = crate::preservation::word_count(&source);
+        let source = &snapshot.source_text;
+        let before = crate::preservation::word_count(source);
         let after = crate::preservation::word_count(&result);
         let rejected = self
             .tracker
             .candidates()
-            .iter()
             .filter(|c| {
                 matches!(
                     live::ending(c),
@@ -1521,40 +1542,31 @@ impl Studio {
             theme::heading(ui, "Before and after");
             ui.checkbox(&mut self.show_changes, "mark changes in the result");
         });
-        let spans: Vec<_> = live::spotted(&source, STUDIO_PROFILE)
+        let spans: Vec<_> = live::spotted(source, STUDIO_PROFILE)
             .into_iter()
             .map(|phrase| (phrase.start, phrase.end))
             .collect();
-        let after_job = if self.show_changes {
-            self.cache.diff(&source, &result, 19.0)
-        } else {
-            theme::plain_job(&result, theme::manuscript(19.0), INK)
-        };
-        let mut after_job = Some(after_job);
         theme::columns(ui, "before-after", 2, 2, 330.0, |ui, index| {
             theme::sheet(ui, |ui| {
                 if index == 0 {
                     theme::eyebrow(ui, "BEFORE · spotted phrases highlighted");
                     ui.add(
-                        egui::Label::new(theme::marked_job(
-                            &source,
-                            &spans,
-                            theme::manuscript(19.0),
-                        ))
-                        .wrap(),
+                        egui::Label::new(text::marked_job(source, &spans, theme::manuscript(19.0)))
+                            .wrap(),
                     );
-                } else if let Some(job) = after_job.take() {
+                } else {
                     theme::eyebrow(ui, "AFTER");
                     if self.show_changes {
-                        theme::diff_label(ui, job, &source, &result);
+                        self.cache.comparison(source, &result, 19.0).show(ui);
                     } else {
+                        let job = text::plain_job(&result, theme::manuscript(19.0), INK);
                         ui.add(egui::Label::new(job).wrap());
                     }
                 }
             });
         });
         ui.add_space(8.0);
-        let removed = self.cache.removed(&source, &result).to_vec();
+        let removed = self.cache.removed(source, &result).to_vec();
         theme::card(ui, |ui| {
             theme::heading(ui, "Spotted phrases that are gone");
             if removed.is_empty() {
@@ -1582,7 +1594,7 @@ enum Mark {
     Waiting,
 }
 
-fn board_row(ui: &mut egui::Ui, check: &Check, score: Option<f64>, baseline: Option<f64>) {
+fn board_row(ui: &mut egui::Ui, check: &CheckProgress, score: Option<f64>, baseline: Option<f64>) {
     let score = score.filter(|s| live::valid_score(*s));
     let (label, ink) = match score {
         Some(score) if score >= check.floor => (format!("Pass · score {score:.2}"), TEAL),
@@ -1628,7 +1640,7 @@ fn clock(seconds: f64) -> String {
 }
 
 /// What the engine is doing, in plain words.
-pub(super) fn phase_words(snapshot: &Snapshot) -> String {
+pub(super) fn phase_words(snapshot: &RunProgress) -> String {
     let phase = snapshot.phase.as_str();
     if snapshot.is_finished() {
         words::outcome_words(&snapshot.outcome_code, &snapshot.status)
@@ -1657,17 +1669,21 @@ mod tests {
 
     #[test]
     fn pipeline_retargets_between_frames_and_reduced_motion_snaps() {
-        use crate::engine::{Candidate, RunState};
-        use serde_json::json;
+        use crate::api::AttemptProgress;
 
         let ctx = egui::Context::default();
-        let run = RunState::new(json!({}), None, "Text.");
-        let mut attempt = Candidate::new(7, "", "fixture:writer", "draft", 0, "part 1");
-        attempt.status = "generating".into();
+        let mut attempt = AttemptProgress {
+            k: 7,
+            status: "generating".into(),
+            model: "fixture:writer".into(),
+            ..AttemptProgress::default()
+        };
         let mut motion = PipelineMotion::default();
-        let mut frame = |time, candidate: &Candidate, reduced| {
-            let mut snapshot = run.snapshot();
-            snapshot.cands = vec![candidate.clone()];
+        let mut frame = |time, candidate: &AttemptProgress, reduced| {
+            let snapshot = RunProgress {
+                cands: vec![candidate.clone()],
+                ..RunProgress::default()
+            };
             theme::set_reduced_motion(&ctx, reduced);
             let mut output = ctx.run_ui(
                 egui::RawInput {

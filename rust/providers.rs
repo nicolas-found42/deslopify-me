@@ -238,7 +238,7 @@ impl Provider {
         }
         (!self.env.is_empty() && self.key().is_none()).then(|| {
             format!(
-                "{} is not set. Set it and reopen the app from that terminal.",
+                "{} is not set in the process that makes provider calls.",
                 self.env_hint()
             )
         })
@@ -249,11 +249,15 @@ impl Provider {
     }
 
     pub fn connection_label(&self) -> &'static str {
-        match (self.cli.is_some(), self.id, self.ready()) {
-            (true, _, true) => "CLI installed",
-            (true, _, false) => "CLI missing",
-            (_, _, _) if self.env.is_empty() => "Local server",
-            (_, _, true) => "API key found",
+        self.connection_label_for(self.ready())
+    }
+
+    pub(crate) fn connection_label_for(&self, configured: bool) -> &'static str {
+        match (self.cli.is_some(), configured) {
+            (true, true) => "CLI installed",
+            (true, false) => "CLI missing",
+            _ if self.env.is_empty() => "Local server",
+            (_, true) => "API key found",
             _ => "API key missing",
         }
     }
@@ -263,13 +267,14 @@ impl Provider {
     }
 
     pub fn connection_help(&self) -> String {
-        if let Some(problem) = self.setup_problem() {
-            return problem;
-        }
-        self.cli.map_or_else(
-            || self.connection_label().into(),
-            |cli| format!("CLI installed. If asked to sign in, {}", cli.signin),
-        )
+        self.setup_problem()
+            .or_else(|| self.sign_in_help())
+            .unwrap_or_else(|| self.connection_label().into())
+    }
+
+    pub(crate) fn sign_in_help(&self) -> Option<String> {
+        self.cli
+            .map(|cli| format!("CLI installed. If asked to sign in, {}", cli.signin))
     }
 
     const fn api(

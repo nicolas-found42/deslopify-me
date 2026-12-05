@@ -123,6 +123,7 @@ reference/api/
 reference/api/#start-a-run
 reference/api/#read-progress-and-the-result
 reference/api/#stop-or-release-a-run
+reference/api/#configure-and-test-helpers
 reference/api/#check-an-edit
 reference/api/#service-health
 reference/keys/

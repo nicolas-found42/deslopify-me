@@ -2,7 +2,7 @@
 
 use super::{Studio, picker::Picker, prepare, run::Run, studio::Severity, theme};
 use crate::{
-    api::{RunResult, RunStatus},
+    api::{RunProgress, RunResult, RunStatus},
     engine::{Candidate, RunState},
     providers::{Member, ModelInfo, PROVIDERS},
     runner,
@@ -116,7 +116,7 @@ impl Headless {
             candidate.text = text.into();
             snapshot.cands = vec![candidate];
         }
-        let snapshot = state.snapshot();
+        let snapshot = RunProgress::read(&state);
         if finished {
             self.studio.run = Some(Run::completed_fixture(
                 RunStatus {
@@ -132,7 +132,7 @@ impl Headless {
             self.settled();
         } else {
             self.studio.tracker.observe(&snapshot);
-            self.studio.snapshot = Some(snapshot);
+            self.studio.snapshot = Some(snapshot.into());
         }
     }
 }

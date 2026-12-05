@@ -1,9 +1,8 @@
 //! The draft, the helper team and its connection tests: everything before a run starts.
 
 use crate::{
-    providers::{
-        self, ChatGenerator, Member, ModelInfo, PriceOverride, ProviderError, ReasoningEffort,
-    },
+    api::{Client, ClientError, HelperTest, ProviderReadiness},
+    providers::{self, Member, ModelInfo, PriceOverride, ReasoningEffort},
     runner,
 };
 use serde_json::Value;
@@ -11,23 +10,18 @@ use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Instant,
 };
 
 pub(super) use crate::api::EDITING_PROFILE as STUDIO_PROFILE;
 
-const TEST_PROMPT: &str = "CURRENT TEXT:\nIt is, truly, a robust and seamless tool.\n\nFOCUS FOR THIS ATTEMPT: Cut filler and stock words. Change nothing else.";
-
-/// A helper's connection test.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestStatus {
     Testing,
-    Passed(String),
-    Failed { headline: String, detail: String },
-    Skipped(String),
+    Finished(HelperTest),
 }
 
-type Lookup = Receiver<Result<Option<ModelInfo>, ProviderError>>;
+type Lookup = Receiver<Result<Option<ModelInfo>, ClientError>>;
+type Readiness = Receiver<Result<Vec<ProviderReadiness>, ClientError>>;
 
 pub struct Setup {
     pub draft: String,
@@ -36,7 +30,10 @@ pub struct Setup {
     pub status: HashMap<String, TestStatus>,
     /// Notes from a reasoning lookup, by writer spec.
     pub effort_notes: HashMap<String, String>,
-    checks: Option<Receiver<(Member, TestStatus)>>,
+    checks: Option<Receiver<(Member, HelperTest)>>,
+    readiness: HashMap<String, ProviderReadiness>,
+    pending_readiness: Option<Readiness>,
+    pub readiness_error: Option<String>,
     lookups: HashMap<String, Lookup>,
 }
 
@@ -60,6 +57,9 @@ impl Setup {
             status: HashMap::new(),
             effort_notes: HashMap::new(),
             checks: None,
+            readiness: HashMap::new(),
+            pending_readiness: None,
+            readiness_error: None,
             lookups: HashMap::new(),
         }
     }
@@ -75,34 +75,33 @@ impl Setup {
         runner::save_settings(&self.settings())
     }
 
-    /// What stops a run from starting, in plain words.
+    /// The draft and team fields Studio can validate before contacting the service.
     pub fn problems(&self) -> Vec<String> {
-        let mut problems: Vec<String> = runner::problems(&self.settings())
-            .into_iter()
-            .map(|problem| {
-                if self.team.is_empty() && problem.starts_with("Add a writer") {
-                    "Add at least one helper.".into()
-                } else if let Some(detail) = problem.strip_prefix("Escalation writer:") {
-                    format!("Backup helper:{detail}")
-                } else if problem.starts_with("The Jev judge needs") {
-                    let env = providers::provider(providers::OPENROUTER)
-                        .map_or("OPENROUTER_API_KEY", |judge| judge.env_hint());
-                    format!(
-                        "The checker needs {env}. Set it in your terminal, then reopen the app from that terminal."
-                    )
-                } else {
-                    problem
-                }
-            })
-            .collect();
+        let mut problems = Vec::new();
         if crate::preservation::is_blank(&self.draft) {
-            problems.insert(0, "Type, paste or open the text to improve.".into());
+            problems.push("Type, paste or open the text to improve.".into());
         }
+        if self.team.is_empty() {
+            problems.push("Add at least one helper.".into());
+        }
+        problems.extend(self.unique_members().iter().filter_map(Member::problem));
         problems
     }
 
-    pub fn checker_ready() -> bool {
-        providers::provider(providers::OPENROUTER).is_some_and(|judge| judge.key().is_some())
+    pub fn provider(&self, id: &str) -> Option<&ProviderReadiness> {
+        self.readiness.get(id)
+    }
+
+    pub fn refresh_readiness(&mut self, client: Client) {
+        if self.pending_readiness.is_some() {
+            return;
+        }
+        self.readiness_error = None;
+        let (send, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(client.providers());
+        });
+        self.pending_readiness = Some(receive);
     }
 
     fn members_mut(&mut self) -> impl Iterator<Item = &mut Member> {
@@ -235,19 +234,13 @@ impl Setup {
         self.lookups.contains_key(spec)
     }
 
-    pub fn check_effort(&mut self, member: &Member, refresh: bool) {
-        let Some(provider) = providers::provider(&member.provider) else {
-            return;
-        };
+    pub fn check_effort(&mut self, client: Client, member: &Member) {
         let spec = member.spec();
+        let provider = member.provider.clone();
         let model = member.model.clone();
         let (send, reply) = mpsc::channel();
         thread::spawn(move || {
-            let _ = send.send(providers::lookup_model_reasoning(
-                provider.id,
-                &model,
-                refresh,
-            ));
+            let _ = send.send(client.reasoning(&provider, &model));
         });
         self.effort_notes.remove(&spec);
         self.lookups.insert(spec, reply);
@@ -257,33 +250,21 @@ impl Setup {
         self.checks.is_some()
     }
 
-    /// Ask each unique helper to edit one sentence, in parallel.
-    pub fn test_team(&mut self) {
+    /// Ask the service to test each unique helper in parallel.
+    pub fn test_team(&mut self, client: &Client) {
         let (send, receive) = mpsc::channel();
         for member in self.unique_members() {
-            let spec = member.spec();
-            let Some(provider) = providers::provider(&member.provider) else {
-                continue;
-            };
-            if let Some(problem) = provider.setup_problem().or_else(|| member.call_problem()) {
-                self.status.insert(spec, TestStatus::Skipped(problem));
-                continue;
-            }
-            let key = provider.key().unwrap_or_default();
-            self.status.insert(spec, TestStatus::Testing);
+            self.status.insert(member.spec(), TestStatus::Testing);
             let send = send.clone();
+            let client = client.clone();
             thread::spawn(move || {
-                let started = Instant::now();
-                let answer = ChatGenerator::for_member(&member, &key, None, STUDIO_PROFILE)
-                    .and_then(|writer| writer.rewrite(TEST_PROMPT, 0.2, |_| {}));
-                let status = match answer {
-                    Ok(reply) => TestStatus::Passed(format!(
-                        "Answered in {:.1} seconds with {}.",
-                        started.elapsed().as_secs_f64(),
-                        super::words::count(crate::preservation::word_count(&reply.text), "word")
-                    )),
-                    Err(error) => test_failure(&error, &key),
-                };
+                let status =
+                    client
+                        .test_helper(&member)
+                        .unwrap_or_else(|error| HelperTest::Failed {
+                            headline: "Could not test this helper.".into(),
+                            detail: error.to_string(),
+                        });
                 let _ = send.send((member, status));
             });
         }
@@ -293,6 +274,26 @@ impl Setup {
     /// Collect finished tests and lookups. True when something changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if let Some(result) = self.pending_readiness.as_ref().map(Receiver::try_recv) {
+            match result {
+                Err(TryRecvError::Empty) => {}
+                result => {
+                    self.pending_readiness = None;
+                    changed = true;
+                    match result {
+                        Ok(Ok(status)) => {
+                            self.readiness =
+                                status.into_iter().map(|p| (p.id.clone(), p)).collect();
+                        }
+                        Ok(Err(error)) => self.readiness_error = Some(error.to_string()),
+                        Err(_) => {
+                            self.readiness_error =
+                                Some("The provider readiness check did not finish.".into())
+                        }
+                    }
+                }
+            }
+        }
         while let Some(checks) = &self.checks {
             match checks.try_recv() {
                 Ok((member, status)) => {
@@ -300,7 +301,7 @@ impl Setup {
                     let still_wanted = self.status.get(&spec) == Some(&TestStatus::Testing)
                         && self.known(&spec) == Some(&member);
                     if still_wanted {
-                        self.status.insert(spec, status);
+                        self.status.insert(spec, TestStatus::Finished(status));
                         changed = true;
                     }
                 }
@@ -342,52 +343,7 @@ impl Setup {
     }
 
     pub fn busy(&self) -> bool {
-        self.checks.is_some() || !self.lookups.is_empty()
-    }
-}
-
-/// A failed test in plain words, with every known API key hidden.
-pub fn test_failure(error: &ProviderError, key: &str) -> TestStatus {
-    if error.name == "AuthenticationError" && error.status_code.is_none() {
-        return TestStatus::Failed {
-            headline: "Sign-in needed".into(),
-            detail: error.message.clone(),
-        };
-    }
-    if error.name == "TimeoutError" {
-        return TestStatus::Failed {
-            headline: "No answer in time".into(),
-            detail: "The helper did not reply in 45 seconds. Try again.".into(),
-        };
-    }
-    let mut secrets: Vec<_> = providers::PROVIDERS
-        .iter()
-        .filter_map(|provider| provider.key())
-        .collect();
-    secrets.push(key.into());
-    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.dedup();
-    let mut reason = error.to_string();
-    for secret in secrets.into_iter().filter(|secret| !secret.is_empty()) {
-        reason = reason.replace(&secret, "[key hidden]");
-    }
-    let lower = reason.to_lowercase();
-    let headline = match error.status_code {
-        Some(401) => "Check the API key, then reopen the app.",
-        Some(402) => "Check the provider account for credit or usage limits.",
-        _ if lower.contains("balance") || lower.contains("quota") => {
-            "Check the provider account for credit or usage limits."
-        }
-        Some(403 | 404) => "Check that your provider account can use this model.",
-        Some(429) => "The provider limited this call. Wait and try again.",
-        _ if error.name == "RateLimitError" => {
-            "The provider limited this call. Wait and try again."
-        }
-        _ => "Check the provider message and try again.",
-    };
-    TestStatus::Failed {
-        headline: headline.into(),
-        detail: reason,
+        self.pending_readiness.is_some() || self.checks.is_some() || !self.lookups.is_empty()
     }
 }
 
@@ -423,9 +379,13 @@ mod tests {
         let writer = priced("groq:writer");
         let settings = runner::editing_settings(std::slice::from_ref(&writer), None);
         let mut setup = Setup::new(&settings, "Draft.");
-        setup
-            .status
-            .insert(writer.spec(), TestStatus::Passed("ok".into()));
+        setup.status.insert(
+            writer.spec(),
+            TestStatus::Finished(HelperTest::Passed {
+                seconds: 0.2,
+                words: 3,
+            }),
+        );
         setup.set_effort(&writer.spec(), Some(ReasoningEffort::High));
         assert!(!setup.status.contains_key(&writer.spec()));
         assert!(setup.set_price_text(&writer.spec(), "nonsense").is_err());
@@ -466,18 +426,5 @@ mod tests {
             assert_eq!(settings["profile"], "academic");
             assert_eq!(settings["team"][0]["model"], "writer");
         }
-    }
-
-    #[test]
-    fn failed_tests_hide_keys_and_give_guidance() {
-        let error = ProviderError {
-            status_code: Some(429),
-            ..ProviderError::new("RateLimitError", "slow down secret-key-123")
-        };
-        let TestStatus::Failed { headline, detail } = test_failure(&error, "secret-key-123") else {
-            panic!("expected a failure");
-        };
-        assert!(headline.contains("limited"));
-        assert!(!detail.contains("secret-key-123"));
     }
 }
