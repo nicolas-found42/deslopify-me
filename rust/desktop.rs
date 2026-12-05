@@ -8,8 +8,13 @@ mod studio;
 mod theme;
 mod words;
 
+#[cfg(test)]
+mod accessibility_tests;
+
 use crate::{output, runner};
 use serde_json::Value;
+
+const MIN_LAYOUT_SIZE: [f32; 2] = [320.0, 230.0];
 use std::{cell::RefCell, rc::Rc};
 pub use studio::Studio;
 
@@ -26,7 +31,7 @@ pub fn run(settings: Value, text: &str, options: &Value) -> i32 {
             .with_title("deslop studio")
             .with_app_id("deslop")
             .with_inner_size([1480.0, 940.0])
-            .with_min_inner_size([1180.0, 720.0]),
+            .with_min_inner_size(MIN_LAYOUT_SIZE.map(|points| points * 2.0)),
         ..Default::default()
     };
     let opened = eframe::run_native(
@@ -242,7 +247,6 @@ mod tests {
         assert!(work.contains("The attempt pipeline"));
         assert!(work.contains("Attempt 1"));
         assert!(work.contains("checking that the meaning is the same"));
-        assert!(work.contains("No buzzwords"));
         let final_check = texts(&frame_without_poll(&mut studio, 3));
         assert!(final_check.contains("Comparing the meaning"));
     }

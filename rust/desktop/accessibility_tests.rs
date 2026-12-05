@@ -1,0 +1,693 @@
+//! Exercise the real Studio frame and its native AccessKit output without a window.
+
+use super::{Studio, picker::Picker, prepare, studio::Severity, theme};
+use crate::{
+    engine::{Candidate, RunState},
+    providers::{Member, ModelInfo, PROVIDERS},
+    runner,
+};
+use eframe::egui::{
+    self, Event, Key, Modifiers,
+    accesskit::{self, Node, NodeId, Role, TreeUpdate},
+};
+use serde_json::json;
+
+struct Headless {
+    ctx: egui::Context,
+    studio: Studio,
+    size: [f32; 2],
+}
+
+impl Headless {
+    fn new(size: [f32; 2], first_launch: bool) -> Self {
+        let ctx = egui::Context::default();
+        prepare(&ctx);
+        ctx.enable_accesskit();
+        let settings = if first_launch {
+            json!({})
+        } else {
+            let members = ["groq:first-fixture", "groq:second-fixture"]
+                .map(|spec| Member::from_spec(spec).with_price(Some(0.1), Some(0.2), false));
+            runner::editing_settings(&members, None)
+        };
+        Self {
+            ctx,
+            studio: Studio::new(&settings, "", json!({})),
+            size,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> TreeUpdate {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                self.size.into(),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| self.studio.ui(ui));
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    }
+
+    fn settled(&mut self) -> TreeUpdate {
+        self.frame(vec![]);
+        self.frame(vec![])
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) -> TreeUpdate {
+        self.frame(vec![
+            Event::ModifiersChanged(modifiers),
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+        ]);
+        self.frame(vec![
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+            Event::ModifiersChanged(Modifiers::NONE),
+        ])
+    }
+
+    fn act(&mut self, id: NodeId, action: accesskit::Action) -> TreeUpdate {
+        self.frame(vec![Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            },
+        )]);
+        self.settled()
+    }
+
+    fn use_fixture(&mut self, finished: bool) {
+        let text = "A sturdy fixture keeps collaboration simple.";
+        let source = "A robust fixture keeps collaboration simple.";
+        let state = RunState::new(json!({}), None, source);
+        {
+            let mut snapshot = state.lock();
+            snapshot.status = if finished { "done" } else { "running" }.into();
+            snapshot.phase = if finished { "done" } else { "round 1" }.into();
+            snapshot.outcome_code = if finished { "PASS" } else { "" }.into();
+            snapshot.text = text.into();
+            snapshot.iteration = 1;
+            snapshot.scores.insert("stock".into(), 0.1);
+            snapshot.baseline.insert("stock".into(), 0.4);
+            snapshot.units = vec![json!({
+                "name": "part 1", "text": text, "source": source, "scores": {"stock": 0.1},
+                "n_fail": 1, "passed": false, "done": false, "why": ""
+            })];
+            let mut candidate =
+                Candidate::new(1, "", "groq:synthetic-writer", "plain words", 0, "part 1");
+            candidate.reached = "faithful?".into();
+            candidate.status = if finished { "scored" } else { "faithful?" }.into();
+            candidate.text = text.into();
+            snapshot.cands = vec![candidate];
+        }
+        let snapshot = state.snapshot();
+        self.studio.tracker.observe(&snapshot);
+        self.studio.snapshot = Some(snapshot);
+        if finished {
+            self.studio.run = Some(runner::Run::completed_fixture(state, std::env::temp_dir()));
+            self.studio.delivery = Some(Ok(true));
+            self.settled();
+        }
+    }
+}
+
+fn find<'a>(tree: &'a TreeUpdate, role: Role, label: &str) -> (NodeId, &'a Node) {
+    tree.nodes
+        .iter()
+        .find(|(_, node)| matches_node(node, role, label))
+        .map(|(id, node)| (*id, node))
+        .unwrap_or_else(|| {
+            panic!(
+                "Missing {role:?} {label:?}. Nodes: {:?}",
+                tree.nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label())
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+fn matches_node(node: &Node, role: Role, label: &str) -> bool {
+    node.role() == role
+        && node
+            .label()
+            .or(node.value())
+            .is_some_and(|text| text.contains(label))
+}
+
+fn focus(tree: &TreeUpdate) -> &Node {
+    &tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == tree.focus)
+        .expect("focus is present in tree")
+        .1
+}
+
+fn within_width(node: &Node, width: f32) {
+    let bounds = node.bounds().unwrap();
+    assert!(
+        bounds.x0 >= -0.5 && bounds.x1 <= f64::from(width) + 0.5,
+        "{:?} {bounds:?} exceeds {width}",
+        node.label()
+    );
+}
+
+#[test]
+fn first_launch_tour_is_modal_and_completes_at_narrow_width() {
+    let mut h = Headless::new([320.0, 450.0], true);
+    let tree = h.settled();
+    assert!(find(&tree, Role::Dialog, "Your journey").1.is_modal());
+    assert!(matches_node(focus(&tree), Role::Button, "Next"));
+    h.key(Key::Num2, Modifiers::COMMAND);
+    assert_eq!(h.studio.stage, 0);
+    for step in 1..=5 {
+        let tree = h.settled();
+        assert!(
+            find(&tree, Role::Status, &format!("Tour · {step} of 5"))
+                .1
+                .bounds()
+                .is_some()
+        );
+        within_width(focus(&tree), 320.0);
+        h.key(Key::Enter, Modifiers::NONE);
+    }
+    let tree = h.settled();
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Dialog)
+    );
+    assert!(matches_node(
+        focus(&tree),
+        Role::MultilineTextInput,
+        "Draft text"
+    ));
+}
+
+#[test]
+fn narrow_tour_skip_is_keyboard_reachable() {
+    let mut h = Headless::new([320.0, 450.0], true);
+    h.settled();
+    let tree = h.key(Key::Tab, Modifiers::NONE);
+    let node = focus(&tree);
+    assert!(matches_node(node, Role::Button, "Skip the tour"));
+    within_width(node, 320.0);
+    h.key(Key::Space, Modifiers::NONE);
+    assert!(h.studio.tour.is_none());
+}
+
+#[test]
+fn command_dialog_keeps_tabbing_and_rejects_background_actions() {
+    let mut h = Headless::new([1480.0, 940.0], false);
+    let tree = h.settled();
+    let (draft, _) = find(&tree, Role::MultilineTextInput, "Draft text");
+    let (helpers, _) = find(&tree, Role::Button, "2. Your helpers");
+    assert_eq!(h.act(draft, accesskit::Action::Focus).focus, draft);
+    let tree = h.key(Key::K, Modifiers::COMMAND);
+    assert!(find(&tree, Role::Dialog, "Find an action").1.is_modal());
+    assert!(matches_node(
+        focus(&tree),
+        Role::TextInput,
+        "Search commands"
+    ));
+    h.act(helpers, accesskit::Action::Click);
+    h.key(Key::Num2, Modifiers::COMMAND);
+    assert_eq!(h.studio.stage, 0);
+    let tree = h.key(Key::Tab, Modifiers::NONE);
+    assert!(matches_node(focus(&tree), Role::Button, "Open a text file"));
+    let tree = h.key(Key::Tab, Modifiers::SHIFT);
+    assert!(matches_node(
+        focus(&tree),
+        Role::TextInput,
+        "Search commands"
+    ));
+    h.key(Key::Escape, Modifiers::NONE);
+    let tree = h.settled();
+    assert_eq!(tree.focus, draft, "restored focus: {:?}", focus(&tree));
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Dialog)
+    );
+}
+
+#[test]
+fn picker_names_model_controls_and_pages_to_the_end() {
+    let mut h = Headless::new([320.0, 370.0], false);
+    let models = (0..14)
+        .map(|i| {
+            let mut model = ModelInfo::new(
+                PROVIDERS[0].id,
+                format!("fixture/model-{i:02}-{}", "long".repeat(20)),
+            );
+            model.name = "Shared model name".into();
+            model
+        })
+        .collect();
+    h.studio.picker = Some(Picker::fixture(false, models));
+    let tree = h.settled();
+    assert!(matches_node(focus(&tree), Role::TextInput, "Find a model"));
+    find(&tree, Role::Status, "Models 1 to 12 of 14");
+    let (id, _) = find(&tree, Role::Button, "Next models");
+    let tree = h.act(id, accesskit::Action::Click);
+    find(&tree, Role::Status, "Models 13 to 14 of 14");
+    let (id, model) = find(&tree, Role::CheckBox, "fixture/model-13");
+    within_width(model, 320.0);
+    let tree = h.act(id, accesskit::Action::Click);
+    assert_eq!(
+        find(&tree, Role::CheckBox, "fixture/model-13").1.toggled(),
+        Some(accesskit::Toggled::True)
+    );
+    find(&tree, Role::Button, "Add 1 helper");
+}
+
+#[test]
+fn stage_frames_expose_controls_and_run_data_at_multiple_widths() {
+    for width in [
+        320.0, 390.0, 640.0, 740.0, 899.0, 900.0, 1239.0, 1240.0, 1480.0,
+    ] {
+        let mut h = Headless::new([width, 490.0], false);
+        h.studio.setup.draft = "Draft words.
+"
+        .repeat(12);
+        let tree = h.settled();
+        within_width(
+            find(&tree, Role::Button, "Next: choose your helpers").1,
+            width,
+        );
+        h.studio.stage = 1;
+        let tree = h.settled();
+        within_width(find(&tree, Role::Button, "Remove first-fixture").1, width);
+        h.use_fixture(false);
+        h.studio.stage = 2;
+        let tree = h.settled();
+        find(&tree, Role::Heading, "The attempt pipeline");
+        find(&tree, Role::Label, "synthetic-writer");
+        find(&tree, Role::Label, "score 0.10 · pass line");
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("No buzzwords"))
+        );
+        h.studio.stage = 3;
+        find(&h.settled(), Role::Label, "Waiting: Comparing the meaning");
+        h.use_fixture(true);
+        h.studio.stage = 4;
+        let tree = h.settled();
+        within_width(find(&tree, Role::Button, "Copy result").1, width);
+        find(&tree, Role::Label, "Removed: robust");
+        find(&tree, Role::Label, "Added: sturdy");
+    }
+}
+
+#[test]
+fn glossary_activation_and_status_are_accessible_without_a_pointer() {
+    let mut h = Headless::new([1480.0, 330.0], false);
+    let tree = h.settled();
+    let (term, _) = find(&tree, Role::Button, "Protected text");
+    let tree = h.act(term, accesskit::Action::Click);
+    assert!(find(&tree, Role::Dialog, "Protected text").1.is_modal());
+    h.key(Key::Escape, Modifiers::NONE);
+    h.studio.notify("Fixture failed", Severity::Error);
+    let tree = h.settled();
+    let (_, status) = find(&tree, Role::Alert, "Fixture failed");
+    assert_eq!(status.live(), Some(accesskit::Live::Assertive));
+    assert!(status.is_live_atomic());
+    assert!(
+        find(&tree, Role::Button, "Dismiss message")
+            .1
+            .bounds()
+            .is_some()
+    );
+}
+
+#[test]
+fn tab_focus_reveals_controls_in_a_short_scroll_pane() {
+    let mut h = Headless::new([1480.0, 330.0], false);
+    let tree = h.settled();
+    let (first_term, _) = find(&tree, Role::Button, "Helper");
+    assert_eq!(
+        h.act(first_term, accesskit::Action::Focus).focus,
+        first_term
+    );
+    let mut reached_run_folder = false;
+    for _ in 0..22 {
+        h.key(Key::Tab, Modifiers::NONE);
+        let tree = h.settled();
+        let node = focus(&tree);
+        if let Some(bounds) = node.bounds() {
+            assert!(
+                bounds.y0 >= 0.0 && bounds.y1 <= 330.5,
+                "{:?} {:?}",
+                node.label(),
+                bounds
+            );
+        }
+        if matches_node(node, Role::Button, "Run folder") {
+            reached_run_folder = true;
+            break;
+        }
+    }
+    assert!(reached_run_folder);
+}
+
+#[test]
+fn story_attempt_opens_from_result_and_returns_focus_at_both_layouts() {
+    for width in [390.0, 1480.0] {
+        let mut h = Headless::new([width, 600.0], false);
+        h.use_fixture(true);
+        h.studio.stage = 4;
+        let mut tree = h.settled();
+        if width < 1240.0 {
+            let action = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label() == Some("Live story")
+                        && node.supports_action(accesskit::Action::Click)
+                })
+                .expect("compact story expander")
+                .0;
+            tree = h.act(action, accesskit::Action::Click);
+        }
+        let (row, _) = find(&tree, Role::Button, "Attempt 1:");
+        h.act(row, accesskit::Action::Focus);
+        let tree = h.act(row, accesskit::Action::Click);
+        assert!(find(&tree, Role::Dialog, "Attempt 1").1.is_modal());
+        assert!(matches_node(
+            focus(&tree),
+            Role::Button,
+            "Close attempt details"
+        ));
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.settled().focus, row);
+        assert_eq!(h.studio.stage, 4);
+    }
+}
+
+#[test]
+fn reflow_keeps_draft_and_price_edit_focus_and_cancel_preserves_price() {
+    let mut h = Headless::new([1480.0, 900.0], false);
+    let (draft, _) = find(&h.settled(), Role::MultilineTextInput, "Draft text");
+    h.act(draft, accesskit::Action::Focus);
+    h.size[0] = 390.0;
+    assert_eq!(h.settled().focus, draft);
+
+    h.size[0] = 1480.0;
+    h.studio.stage = 1;
+    let (opener, _) = find(&h.settled(), Role::Button, "Change price for first-fixture");
+    let tree = h.act(opener, accesskit::Action::Click);
+    let (price, _) = find(
+        &tree,
+        Role::TextInput,
+        "Read and write prices for first-fixture",
+    );
+    assert_eq!(tree.focus, price);
+    h.frame(vec![Event::Text("invalid fixture price".into())]);
+    h.size[0] = 390.0;
+    let tree = h.settled();
+    assert_eq!(tree.focus, price);
+    assert!(
+        focus(&tree)
+            .value()
+            .unwrap()
+            .contains("invalid fixture price")
+    );
+
+    let (cancel, _) = find(&tree, Role::Button, "Cancel price edit");
+    h.act(cancel, accesskit::Action::Focus);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(h.studio.price_edit.is_none());
+    assert_eq!(h.settled().focus, opener);
+    assert_eq!(h.studio.setup.team[0].price_in, Some(0.1));
+}
+
+#[test]
+fn run_transition_preserves_open_tour_and_focus() {
+    let mut h = Headless::new([390.0, 844.0], false);
+    h.key(Key::F1, Modifiers::NONE);
+    let tree = h.settled();
+    let before = tree.focus;
+    assert!(matches_node(focus(&tree), Role::Button, "Next"));
+
+    h.use_fixture(true);
+    let tree = h.settled();
+    assert!(find(&tree, Role::Dialog, "Your journey").1.is_modal());
+    assert_eq!(tree.focus, before);
+    assert_eq!(h.studio.stage, 0);
+}
+
+#[test]
+fn completed_result_exposes_one_outcome_and_singular_metrics() {
+    let mut h = Headless::new([390.0, 844.0], false);
+    h.use_fixture(true);
+    let tree = h.settled();
+    find(&tree, Role::Heading, "Your result");
+    let (_, outcome) = find(&tree, Role::Status, "Passed:");
+    assert_eq!(outcome.live(), Some(accesskit::Live::Polite));
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() != Role::TextRun
+                    && node
+                        .label()
+                        .or(node.value())
+                        .is_some_and(|value| value.starts_with("Passed:"))
+            })
+            .count(),
+        1
+    );
+    find(&tree, Role::Label, "1 attempt in");
+    find(&tree, Role::Label, "improvement kept");
+}
+
+#[test]
+fn closing_dialog_after_layout_change_has_a_named_focus_fallback() {
+    let mut h = Headless::new([1480.0, 940.0], false);
+    let (term, _) = find(&h.settled(), Role::Button, "Protected text");
+    h.act(term, accesskit::Action::Focus);
+    h.act(term, accesskit::Action::Click);
+    h.size[0] = 390.0;
+    h.settled();
+    h.key(Key::Escape, Modifiers::NONE);
+    let tree = h.settled();
+    assert!(matches_node(focus(&tree), Role::Button, "Find an action"));
+}
+
+#[test]
+fn shortening_an_existing_pane_reveals_its_focus() {
+    let mut h = Headless::new([1480.0, 940.0], false);
+    let (last, _) = find(&h.settled(), Role::Button, "Run folder");
+    h.act(last, accesskit::Action::Focus);
+    h.size[1] = 330.0;
+    let tree = h.settled();
+    assert_eq!(tree.focus, last);
+    let bounds = focus(&tree).bounds().unwrap();
+    assert!(bounds.y0 >= 0.0 && bounds.y1 <= 330.0, "{bounds:?}");
+}
+
+#[test]
+fn compact_journey_restores_focus_after_selecting_an_option() {
+    let mut h = Headless::new([390.0, 600.0], false);
+    let tree = h.settled();
+    let journey = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.starts_with("Journey."))
+        })
+        .expect("journey menu")
+        .0;
+    h.act(journey, accesskit::Action::Focus);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.key(Key::Tab, Modifiers::NONE);
+    h.key(Key::ArrowDown, Modifiers::NONE);
+    h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(h.studio.stage, 1);
+    assert_eq!(h.settled().focus, journey);
+}
+
+#[test]
+fn result_to_draft_action_puts_focus_in_the_editor() {
+    let mut h = Headless::new([390.0, 540.0], false);
+    h.use_fixture(true);
+    let (edit, _) = find(&h.settled(), Role::Button, "Edit this and run again");
+    h.act(edit, accesskit::Action::Focus);
+    h.key(Key::Enter, Modifiers::NONE);
+    let tree = h.settled();
+    assert!(matches_node(
+        focus(&tree),
+        Role::MultilineTextInput,
+        "Draft text"
+    ));
+    assert_eq!(
+        focus(&tree).value(),
+        Some("A sturdy fixture keeps collaboration simple.")
+    );
+}
+
+#[test]
+fn unrelated_enter_does_not_submit_price_during_focus_transfer() {
+    let mut h = Headless::new([390.0, 600.0], false);
+    h.studio.stage = 1;
+    let tree = h.settled();
+    let (opener, _) = find(&tree, Role::Button, "Change price for first-fixture");
+    let (commands, _) = find(&tree, Role::Button, "Find an action");
+    h.act(opener, accesskit::Action::Click);
+    h.frame(vec![Event::Text("invalid fixture price".into())]);
+    h.frame(vec![
+        Event::AccessKitActionRequest(accesskit::ActionRequest {
+            action: accesskit::Action::Focus,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: commands,
+            data: None,
+        }),
+        Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    let tree = h.settled();
+    find(&tree, Role::Dialog, "Find an action");
+    assert!(h.studio.price_edit.is_some());
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Alert)
+    );
+    assert_eq!(h.studio.setup.team[0].price_in, Some(0.1));
+}
+
+#[test]
+fn page_and_accesskit_actions_scroll_read_only_result() {
+    let mut h = Headless::new([390.0, 450.0], false);
+    h.use_fixture(true);
+    let (copy, _) = find(&h.settled(), Role::Button, "Copy result");
+    let tree = h.act(copy, accesskit::Action::Focus);
+    let before = find(&tree, Role::Heading, "Your result")
+        .1
+        .bounds()
+        .unwrap()
+        .y0;
+    h.key(Key::PageDown, Modifiers::NONE);
+    let tree = h.settled();
+    let after = find(&tree, Role::Heading, "Your result")
+        .1
+        .bounds()
+        .unwrap()
+        .y0;
+    assert!(after < before, "Page Down: {before} -> {after}");
+    let (pane, _) = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::ScrollView && node.supports_action(accesskit::Action::ScrollUp)
+        })
+        .expect("scrollable result pane");
+    let tree = h.act(*pane, accesskit::Action::ScrollUp);
+    let back = find(&tree, Role::Heading, "Your result")
+        .1
+        .bounds()
+        .unwrap()
+        .y0;
+    assert!(back > after, "AccessKit ScrollUp: {after} -> {back}");
+}
+
+#[test]
+fn zoom_limits_preserve_minimum_layout_with_enlargement() {
+    assert_eq!(theme::zoom_limit(egui::vec2(640.0, 460.0)), 2.0);
+    let desktop = egui::vec2(1480.0, 940.0);
+    let large = theme::zoom_limit(desktop);
+    assert!(large > 4.0 && large < 5.0);
+    assert!((desktop / large).y >= 229.99);
+    let mut h = Headless::new([320.0, 230.0], true);
+    h.settled();
+    for _ in 0..5 {
+        h.key(Key::Enter, Modifiers::NONE);
+    }
+    h.settled();
+    let tree = h.frame(vec![Event::Text("typed at 200%".into())]);
+    assert_eq!(focus(&tree).value(), Some("typed at 200%"));
+}
+
+#[test]
+fn semantic_palette_pairs_meet_text_contrast() {
+    fn luminance(color: egui::Color32) -> f64 {
+        let linear = |value| {
+            let value = f64::from(value) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+    use theme::{
+        AMBER, AMBER_WASH, BG, CARD, INDIGO, INDIGO_WASH, INK, MARK, ROSE, ROSE_WASH, SOFT, TEAL,
+        TEAL_WASH,
+    };
+    let visuals = theme::visuals();
+    let selection = visuals.selection;
+    let button_contrast = [
+        &visuals.widgets.inactive,
+        &visuals.widgets.hovered,
+        &visuals.widgets.active,
+        &visuals.widgets.open,
+    ]
+    .into_iter()
+    .flat_map(|widget| [(INDIGO, widget.weak_bg_fill), (ROSE, widget.weak_bg_fill)]);
+    for (ink, surface) in [
+        (visuals.weak_text_color(), visuals.extreme_bg_color),
+        (selection.stroke.color, selection.bg_fill),
+        (INK, CARD),
+        (SOFT, BG),
+        (SOFT, INDIGO_WASH),
+        (INDIGO, INDIGO_WASH),
+        (TEAL, TEAL_WASH),
+        (AMBER, AMBER_WASH),
+        (AMBER, MARK),
+        (ROSE, ROSE_WASH),
+        (TEAL, CARD),
+        (AMBER, CARD),
+        (ROSE, CARD),
+        (TEAL, BG),
+        (AMBER, BG),
+        (ROSE, BG),
+        (INDIGO, CARD),
+    ]
+    .into_iter()
+    .chain(button_contrast)
+    {
+        let (a, b) = (luminance(ink), luminance(surface));
+        let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        assert!(
+            contrast >= 4.5,
+            "{ink:?} on {surface:?} has ratio {contrast:.2}"
+        );
+    }
+}

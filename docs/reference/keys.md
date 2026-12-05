@@ -4,15 +4,15 @@ The shortcuts of the desktop app and the run watcher. In the app, ⌘ is the Com
 
 ## The app
 
-Every shortcut works from any step. The app also lists them under **Shortcuts** in the Explain panel. Read the [app quick start](../quick-start/app.md) for the first run.
+Shortcuts are listed in the Explain panel or under **Glossary and keyboard shortcuts** in a narrow window. Use Tab and Shift+Tab to move among controls. Press Enter or Space to activate the focused control. Page Up and Page Down scroll the pane that contains keyboard focus. Use ⌘+ and ⌘− to zoom, or ⌘0 to reset. Read the [app quick start](../quick-start/app.md) for the first run.
 
 ### `f1` {#app-tour}
 
-Starts the tour, which points at each part of the window in turn. Escape or **Skip the tour** closes it. See [writers and the judge](../learn/writers-and-judge.md).
+Starts a five-step tour of the workspace. Use **Next** and **Back** to move through it. Escape or **Skip the tour** closes it. See [writers and the judge](../learn/writers-and-judge.md).
 
 ### `cmd+k` {#app-cmd+k}
 
-Opens **Find an action**. Type words from an action's name to narrow the list. Enter runs the first match, or click any match. Escape closes the list. See [the stages of a try](../learn/tries.md#the-stages-of-a-try) for what each step shows.
+Opens **Find an action**. Type words from an action's name to narrow the list. Press Tab to reach the matches, then Enter to run the focused match. Escape closes the list. See [the stages of a try](../learn/tries.md#the-stages-of-a-try) for what each step shows.
 
 ### `cmd+1`, `cmd+2`, `cmd+3`, `cmd+4`, `cmd+5` {#app-steps}
 
@@ -24,7 +24,7 @@ Opens a text file into **Your text**. You can also drop a file on the window. Th
 
 ### `cmd+n` {#app-cmd+n}
 
-Opens the model picker to add helpers. The app calls [writers](../learn/writer-team.md) helpers. Tick one or more models and choose **Add helpers**. Type a model ID that is not in the list and choose **Use** to add it anyway. See [writers and providers](../learn/writer-team.md#writers-and-providers).
+Opens the model picker to add helpers. The app calls [writers](../learn/writer-team.md) helpers. Choose a provider. Select one or more models, then choose **Add helper** or **Add helpers**. Use **Next models** to browse, or type an unlisted model ID and select the matching **Use model ID** entry. See [writers and providers](../learn/writer-team.md#writers-and-providers).
 
 ### `cmd+t` {#app-cmd+t}
 

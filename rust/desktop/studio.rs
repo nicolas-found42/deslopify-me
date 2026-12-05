@@ -8,12 +8,12 @@ use super::{
     words,
 };
 use crate::{engine::Snapshot, runner};
-use eframe::egui::{self, Color32, Rect, Response, RichText, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Response, RichText, Stroke, vec2};
 use serde_json::Value;
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,16 @@ pub(super) enum Severity {
 pub(super) struct Notice {
     text: String,
     severity: Severity,
-    until: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Picker,
+    Palette,
+    Quit,
+    Tour,
+    Explanation,
+    Attempt,
 }
 
 /// Everything the palette and the keyboard can do.
@@ -87,17 +96,20 @@ pub struct Studio {
     hover: Option<&'static str>,
     pub(super) shown: &'static str,
     pub(super) tour: Option<usize>,
-    regions: [Rect; 4],
+    explanation: Option<&'static str>,
+    dialog: Option<Dialog>,
+    return_focus: Option<egui::Id>,
     pub(super) filter: StoryFilter,
     pub(super) editing: bool,
+    pub(super) focus_editor: bool,
     pub(super) show_changes: bool,
     pub(super) selected: Option<usize>,
     pub(super) focus_part: Option<String>,
     pub(super) picker: Option<Picker>,
     palette: Option<String>,
-    pub(super) price_edit: Option<(String, String, Option<String>)>,
+    pub(super) price_edit: Option<super::stages::PriceEdit>,
     pub(super) start_problem: Option<String>,
-    notices: Vec<Notice>,
+    notice: Option<Notice>,
     pub(super) cache: super::stages::Cache,
     confirm_quit: bool,
     quitting: bool,
@@ -119,9 +131,12 @@ impl Studio {
             hover: None,
             shown: words::STAGE_KEYS[0],
             tour: first_time.then_some(0),
-            regions: [Rect::NOTHING; 4],
+            explanation: None,
+            dialog: None,
+            return_focus: None,
             filter: StoryFilter::All,
             editing: text.is_empty(),
+            focus_editor: false,
             show_changes: true,
             selected: None,
             focus_part: None,
@@ -129,7 +144,7 @@ impl Studio {
             palette: None,
             price_edit: None,
             start_problem: None,
-            notices: Vec::new(),
+            notice: None,
             cache: Default::default(),
             confirm_quit: false,
             quitting: false,
@@ -161,51 +176,139 @@ impl Studio {
     }
 
     pub(super) fn notify(&mut self, text: impl Into<String>, severity: Severity) {
-        self.notices.push(Notice {
+        self.notice = Some(Notice {
             text: text.into(),
             severity,
-            until: Instant::now() + Duration::from_secs(5),
         });
     }
 
-    /// Mark a widget as explainable: hovering it fills the Explain panel.
     pub(super) fn tip(&mut self, response: &Response, key: &'static str) {
         if response.hovered() {
             self.hover = Some(key);
         }
     }
 
-    /// An underlined term that explains itself on hover.
     pub(super) fn term(&mut self, ui: &mut egui::Ui, text: &str, key: &'static str) {
-        let response = ui.add(
-            egui::Label::new(RichText::new(format!("{text} ⓘ")).color(INDIGO).underline())
-                .sense(egui::Sense::hover()),
-        );
+        let response = ui.button(RichText::new(format!("{text} ⓘ")).color(INDIGO));
         self.tip(&response, key);
+        if response.clicked() {
+            self.explanation = Some(key);
+        }
+    }
+
+    fn current_dialog(&self) -> Option<Dialog> {
+        if self.confirm_quit {
+            Some(Dialog::Quit)
+        } else if self.picker.is_some() {
+            Some(Dialog::Picker)
+        } else if self.palette.is_some() {
+            Some(Dialog::Palette)
+        } else if self.tour.is_some() {
+            Some(Dialog::Tour)
+        } else if self.explanation.is_some() {
+            Some(Dialog::Explanation)
+        } else if self.selected.is_some() {
+            Some(Dialog::Attempt)
+        } else {
+            None
+        }
     }
 
     // ---- the frame ------------------------------------------------------------------
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        theme::zoom(&ctx);
         self.poll(&ctx);
-        self.keys(&ctx);
-        self.drops(&ctx);
+        self.close_guard(&ctx);
+        if self.current_dialog().is_none() {
+            self.keys(&ctx);
+            if self.current_dialog().is_none() {
+                self.drops(&ctx);
+            }
+        }
+        let modal_open = self.current_dialog().is_some();
+        let mut restoring = None;
+        if !modal_open && self.dialog.is_some() {
+            if ctx.memory(|mem| mem.top_modal_layer().is_some()) {
+                ctx.request_repaint();
+            } else {
+                self.dialog = None;
+                restoring = self.return_focus.take();
+                if let Some(id) = restoring {
+                    ctx.memory_mut(|mem| mem.request_focus(id));
+                }
+            }
+        }
+        let previous_focus = ctx.memory(|mem| mem.focused());
         self.shown = self
             .hover
             .take()
             .unwrap_or(words::STAGE_KEYS[self.stage.min(4)]);
 
-        self.journey(ui);
-        self.story(ui);
-        self.explainer(ui);
-        let central = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(18))
+        let scope =
+            egui::UiBuilder::new().accessibility_role(egui::accesskit::Role::GenericContainer);
+        let fallback_focus = ui
+            .scope_builder(scope, |ui| {
+                if modal_open {
+                    ui.disable();
+                    ctx.accesskit_node_builder(ui.unique_id(), |node| node.set_hidden());
+                }
+                self.workspace(ui)
+            })
+            .inner;
+        if let Some(id) = restoring
+            && !ctx
+                .read_response(id)
+                .is_some_and(|response| response.enabled())
+        {
+            ctx.memory_mut(|mem| mem.request_focus(fallback_focus));
+            ctx.request_repaint();
+        }
+        if let Some(dialog) = self.current_dialog() {
+            if self.dialog.is_none() {
+                self.return_focus = if modal_open {
+                    previous_focus
+                } else {
+                    ctx.memory(|mem| mem.focused()).or(previous_focus)
+                };
+            }
+            let opening = self.dialog != Some(dialog);
+            self.dialog = Some(dialog);
+            self.show_dialog(&ctx, dialog, opening);
+        }
+        if self.running() || self.setup.busy() || self.picker.as_ref().is_some_and(Picker::loading)
+        {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+    }
+
+    fn workspace(&mut self, ui: &mut egui::Ui) -> egui::Id {
+        let wide = ui.available_width() >= 1240.0;
+        let journey_focus = self.journey(ui);
+        self.feedback(ui);
+        if wide {
+            self.explainer(ui);
+            self.story(ui);
+        }
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(if wide { 18 } else { 10 }),
+            )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
+                    .animated(false)
                     .id_salt(("stage", self.stage))
                     .auto_shrink(false)
                     .show(ui, |ui| {
+                        if self.stage != 4
+                            && let Some(snapshot) = &self.snapshot
+                        {
+                            let text = super::stages::phase_words(snapshot);
+                            theme::status(ui, text, SOFT, snapshot.status == "error");
+                        }
                         match self.stage {
                             0 => self.text_stage(ui),
                             1 => self.helpers_stage(ui),
@@ -213,21 +316,20 @@ impl Studio {
                             3 => self.final_stage(ui),
                             _ => self.result_stage(ui),
                         }
-                        ui.add_space(60.0);
+                        if !wide {
+                            ui.separator();
+                            egui::CollapsingHeader::new("Live story")
+                                .id_salt("compact-story")
+                                .show(ui, |ui| self.story_content(ui));
+                            egui::CollapsingHeader::new("Glossary and keyboard shortcuts")
+                                .id_salt("compact-guide")
+                                .show(ui, |ui| self.guide(ui));
+                        }
+                        ui.add_space(20.0);
+                        theme::follow_focus(ui);
                     });
             });
-        self.regions[2] = central.response.rect;
-        self.modals(&ctx);
-        self.toasts(&ctx);
-        self.tour_overlay(&ctx);
-        self.close_guard(&ctx);
-        let busy = self.running()
-            || self.setup.busy()
-            || self.picker.as_ref().is_some_and(Picker::loading)
-            || !self.notices.is_empty();
-        if busy {
-            ctx.request_repaint_after(Duration::from_millis(120));
-        }
+        journey_focus
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -235,7 +337,6 @@ impl Studio {
         if let Some(picker) = &mut self.picker {
             picker.poll();
         }
-        self.notices.retain(|notice| notice.until > Instant::now());
         let Some(run) = &mut self.run else {
             return;
         };
@@ -264,9 +365,11 @@ impl Studio {
             .unwrap_or(snapshot);
         let stage = live::run_stage(&snapshot);
         if self.followed != Some(stage) {
+            let follows_active_step = self.followed.is_none() || self.followed == Some(self.stage);
             self.followed = Some(stage);
-            self.stage = stage;
-            self.tour = None;
+            if follows_active_step && self.current_dialog().is_none() {
+                self.stage = stage;
+            }
         }
         self.snapshot = Some(snapshot);
     }
@@ -275,11 +378,8 @@ impl Studio {
         let command = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
         let mut chosen = None;
         if command(egui::Key::K) {
-            self.palette = if self.palette.is_some() {
-                None
-            } else {
-                Some(String::new())
-            };
+            self.palette = Some(String::new());
+            return;
         }
         for (key, action) in [
             (egui::Key::O, Action::OpenFile),
@@ -446,6 +546,7 @@ impl Studio {
 
     fn reset(&mut self, draft: String) {
         self.setup.draft = draft;
+        self.focus_editor = true;
         self.run = None;
         self.delivery = None;
         self.snapshot = None;
@@ -534,74 +635,114 @@ impl Studio {
 
     // ---- top: the journey ------------------------------------------------------------
 
-    fn journey(&mut self, ui: &mut egui::Ui) {
-        let panel = egui::Panel::top("journey")
+    fn journey(&mut self, ui: &mut egui::Ui) -> egui::Id {
+        egui::Panel::top("journey")
             .frame(
                 egui::Frame::new()
                     .fill(CARD)
-                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
                     .stroke(Stroke::new(1.0, LINE)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("deslop studio")
-                            .size(19.0)
-                            .strong()
-                            .color(INDIGO),
-                    );
-                    ui.add_space(12.0);
-                    let subtitles = self.subtitles();
-                    for step in 0..5 {
-                        let current = step == self.stage;
-                        let done = self.step_done(step);
-                        let warn =
-                            step == 1 && !self.setup.problems().is_empty() && self.run.is_none();
-                        let (fill, ink) = if current {
-                            (INDIGO, Color32::WHITE)
-                        } else if done {
-                            (theme::TEAL_WASH, TEAL)
-                        } else {
-                            (BG, SOFT)
-                        };
-                        let mark = if done && !current {
-                            "✓".to_owned()
-                        } else {
-                            (step + 1).to_string()
-                        };
-                        let text = RichText::new(format!(
-                            "{mark}  {}\n{}",
-                            words::STAGE_NAMES[step],
-                            subtitles[step]
-                        ))
-                        .color(if warn && !current { AMBER } else { ink });
-                        let button = egui::Button::new(text)
-                            .fill(fill)
-                            .min_size(vec2(148.0, 44.0));
-                        let response = ui.add_enabled(self.reachable(step), button);
-                        self.tip(&response, words::STAGE_KEYS[step]);
-                        if response.clicked() {
-                            self.stage = step;
-                        }
-                        if step < 4 {
-                            ui.label(RichText::new("→").color(SOFT));
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(words::keys("⌘K"))
-                            .on_hover_text("Find any action")
-                            .clicked()
-                        {
+                let commands = ui
+                    .horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("deslop studio")
+                                .size(19.0)
+                                .strong()
+                                .color(INDIGO),
+                        );
+                        let commands = ui.button("Find an action").on_hover_text(words::keys("⌘K"));
+                        if commands.clicked() {
                             self.palette = Some(String::new());
                         }
                         if ui.button("Take the tour").clicked() {
                             self.tour = Some(0);
                         }
+                        commands.id
+                    })
+                    .inner;
+                let subtitles = self.subtitles();
+                if ui.available_width() < 900.0 {
+                    let mut chosen = false;
+                    let id = ui.make_persistent_id("compact-journey");
+                    let escape = egui::ComboBox::is_open(ui.ctx(), id)
+                        && ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let journey = egui::ComboBox::from_id_salt("compact-journey")
+                        .selected_text(format!(
+                            "{}. {}",
+                            self.stage + 1,
+                            words::STAGE_NAMES[self.stage]
+                        ))
+                        .width(ui.available_width().min(275.0))
+                        .show_ui(ui, |ui| {
+                            for (step, subtitle) in subtitles.iter().enumerate() {
+                                if ui
+                                    .add_enabled(
+                                        self.reachable(step),
+                                        egui::Button::selectable(
+                                            self.stage == step,
+                                            self.step_label(step, subtitle),
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    self.stage = step;
+                                    chosen = true;
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .accessible_name(format!(
+                            "Journey. Step {} of 5. {}",
+                            self.stage + 1,
+                            words::STAGE_NAMES[self.stage]
+                        ));
+                    if chosen || escape {
+                        journey.request_focus();
+                    }
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        for (step, subtitle) in subtitles.iter().enumerate() {
+                            let current = step == self.stage;
+                            let (fill, ink) = if current {
+                                (INDIGO, Color32::WHITE)
+                            } else if self.step_done(step) {
+                                (theme::TEAL_WASH, TEAL)
+                            } else {
+                                (BG, SOFT)
+                            };
+                            let text = RichText::new(self.step_label(step, subtitle)).color(ink);
+                            let button = egui::Button::selectable(current, text)
+                                .fill(fill)
+                                .min_size(vec2(150.0, 40.0));
+                            let response = ui.add_enabled(self.reachable(step), button);
+                            self.tip(&response, words::STAGE_KEYS[step]);
+                            if response.clicked() {
+                                self.stage = step;
+                            }
+                        }
                     });
-                });
-            });
-        self.regions[0] = panel.response.rect;
+                }
+                commands
+            })
+            .inner
+    }
+
+    fn step_label(&self, step: usize, subtitle: &str) -> String {
+        let state = if step == self.stage {
+            "Current · "
+        } else if self.step_done(step) {
+            "Done · "
+        } else {
+            ""
+        };
+        format!(
+            "{}. {}\n{state}{subtitle}",
+            step + 1,
+            words::STAGE_NAMES[step]
+        )
     }
 
     fn step_done(&self, step: usize) -> bool {
@@ -665,94 +806,87 @@ impl Studio {
     // ---- left: Explain this -----------------------------------------------------------
 
     fn explainer(&mut self, ui: &mut egui::Ui) {
-        let panel = egui::Panel::left("explain")
-            .exact_size(286.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(14))
+        egui::Panel::left("explain")
+            .exact_size(258.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(BG).inner_margin(12))
             .show(ui, |ui| {
-                theme::eyebrow(ui, "EXPLAIN THIS");
-                if let Some(entry) = words::explanation(self.shown) {
-                    egui::Frame::new()
-                        .fill(INDIGO_WASH)
-                        .corner_radius(12)
-                        .inner_margin(14)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(entry.title).size(17.0).strong().color(INDIGO));
-                            ui.add(egui::Label::new(RichText::new(entry.what).color(INK)).wrap());
-                            ui.add_space(4.0);
-                            theme::eyebrow(ui, "Why it matters");
-                            ui.add(egui::Label::new(RichText::new(entry.why).color(SOFT)).wrap());
-                        });
-                }
-                ui.add_space(10.0);
-                theme::eyebrow(ui, "GLOSSARY");
                 egui::ScrollArea::vertical()
-                    .id_salt("glossary")
+                    .animated(false)
+                    .id_salt("explain-sidebar")
                     .show(ui, |ui| {
-                        for entry in words::EXPLAIN.iter().skip(5) {
-                            let selected = self.shown == entry.key;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(entry.title).color(if selected {
-                                    INDIGO
-                                } else {
-                                    INK
-                                }),
-                            );
-                            self.tip(&response, entry.key);
-                        }
-                        ui.add_space(10.0);
-                        theme::eyebrow(ui, "SHORTCUTS");
-                        for (action, name, keys) in
-                            ACTIONS.iter().filter(|(_, _, keys)| !keys.is_empty())
-                        {
-                            if matches!(action, Action::Step(step) if *step > 0) {
-                                continue;
-                            }
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(words::keys(keys)).strong().color(INDIGO));
-                                ui.label(theme::small(
-                                    name.replace("Go to step 1 · Your text", "Go to a step (1–5)"),
-                                ));
+                        theme::eyebrow(ui, "EXPLAIN THIS");
+                        if let Some(entry) = words::explanation(self.shown) {
+                            theme::card_with(ui, INDIGO_WASH, LINE, |ui| {
+                                self.explanation_text(ui, entry);
                             });
                         }
+                        self.guide(ui);
+                        theme::follow_focus(ui);
                     });
             });
-        self.regions[1] = panel.response.rect;
+    }
+
+    fn explanation_text(&self, ui: &mut egui::Ui, entry: &words::Explanation) {
+        theme::heading(ui, entry.title);
+        ui.label(entry.what);
+        theme::eyebrow(ui, "Why it matters");
+        theme::caption(ui, entry.why);
+    }
+
+    fn guide(&mut self, ui: &mut egui::Ui) {
+        theme::eyebrow(ui, "GLOSSARY");
+        for entry in words::EXPLAIN.iter().skip(5) {
+            let response = ui.button(entry.title);
+            self.tip(&response, entry.key);
+            if response.clicked() {
+                self.explanation = Some(entry.key);
+            }
+        }
+        ui.add_space(10.0);
+        theme::eyebrow(ui, "KEYBOARD SHORTCUTS");
+        for (action, name, keys) in ACTIONS.iter().filter(|(_, _, keys)| !keys.is_empty()) {
+            if matches!(action, Action::Step(step) if *step > 0) {
+                continue;
+            }
+            let name = name.replace("Go to step 1 · Your text", "Go to a step (1–5)");
+            ui.label(format!("{} · {name}", words::keys(keys)));
+        }
+        ui.label(words::keys("⌘+ / ⌘− / ⌘0 · Zoom in, out, or reset"));
     }
 
     // ---- right: the live story ---------------------------------------------------------
 
     fn story(&mut self, ui: &mut egui::Ui) {
-        let panel = egui::Panel::right("story")
-            .exact_size(336.0)
+        egui::Panel::right("story")
+            .exact_size(300.0)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(CARD)
-                    .inner_margin(14)
+                    .inner_margin(12)
                     .stroke(Stroke::new(1.0, LINE)),
             )
             .show(ui, |ui| {
-                let heading = ui.add(
-                    egui::Label::new(RichText::new("Live story").size(17.0).strong().color(INK))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&heading, "story");
-                ui.horizontal(|ui| {
-                    for (filter, name) in [
-                        (StoryFilter::All, "Everything"),
-                        (StoryFilter::Improvements, "Improvements"),
-                        (StoryFilter::Problems, "Problems"),
-                    ] {
-                        if ui.selectable_label(self.filter == filter, name).clicked() {
-                            self.filter = filter;
-                        }
-                    }
-                });
-                ui.separator();
-                self.story_entries(ui);
+                theme::heading(ui, "Live story");
+                self.story_content(ui);
             });
-        self.regions[3] = panel.response.rect;
+    }
+
+    fn story_content(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (filter, name) in [
+                (StoryFilter::All, "Everything"),
+                (StoryFilter::Improvements, "Improvements"),
+                (StoryFilter::Problems, "Problems"),
+            ] {
+                if ui.selectable_label(self.filter == filter, name).clicked() {
+                    self.filter = filter;
+                }
+            }
+        });
+        ui.separator();
+        self.story_entries(ui);
     }
 
     fn story_entries(&mut self, ui: &mut egui::Ui) {
@@ -791,6 +925,7 @@ impl Studio {
         let hidden = entries.len().saturating_sub(SHOWN);
         let mut select = None;
         egui::ScrollArea::vertical()
+            .animated(false)
             .id_salt("story-list")
             .stick_to_bottom(true)
             .auto_shrink([false, false])
@@ -818,141 +953,133 @@ impl Studio {
                         .as_ref()
                         .map(|scores| live::failing(scores, &checks).len())
                         .or(candidate.n_fail);
-                    let ending = live::ending(candidate);
-                    let (icon, ink) = match ending {
-                        Some(live::Ending::Scored) if became_best => ("★", TEAL),
-                        Some(live::Ending::Scored) => ("✓", TEAL),
-                        Some(live::Ending::Interrupted) => ("■", SOFT),
-                        Some(_) => ("×", ROSE),
-                        None => ("…", INDIGO),
-                    };
                     let selected = self.selected == Some(attempt.id);
                     let body = live::story(candidate, became_best, fails_after);
-                    let response = egui::Frame::new()
-                        .fill(if selected { INDIGO_WASH } else { CARD })
-                        .corner_radius(8)
-                        .inner_margin(6)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_top(|ui| {
-                                let (dot, _) =
-                                    ui.allocate_exact_size(vec2(8.0, 18.0), egui::Sense::hover());
-                                ui.painter().circle_filled(
-                                    dot.center(),
-                                    4.0,
-                                    theme::writer_color(&candidate.model),
-                                );
-                                ui.label(RichText::new(icon).strong().color(ink));
-                                ui.add(
-                                    egui::Label::new(RichText::new(body).color(INK).size(13.0))
-                                        .wrap(),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if response.clicked() {
-                        select = Some((attempt.id, candidate.unit.clone()));
-                    }
+                    let label = format!("Attempt {}: {body}", attempt.id + 1);
+                    ui.push_id(attempt.id, |ui| {
+                        if ui.selectable_label(selected, label).clicked() {
+                            select = Some((attempt.id, candidate.unit.clone()));
+                        }
+                    });
                 }
+                theme::follow_focus(ui);
             });
         if let Some((id, unit)) = select {
             self.selected = Some(id);
             self.focus_part = Some(unit);
-            if self.stage < 2 {
-                self.stage = 2;
-            }
         }
     }
 
     // ---- modals ----------------------------------------------------------------------------
 
-    fn modals(&mut self, ctx: &egui::Context) {
-        if let Some(picker) = &mut self.picker {
-            let mut choice = Choice::Keep;
-            let modal = egui::Modal::new(egui::Id::unique("picker")).show(ctx, |ui| {
-                choice = picker.ui(ui);
-            });
-            if modal.should_close() {
-                choice = Choice::Cancel;
-            }
-            match choice {
-                Choice::Keep => {}
-                Choice::Cancel => self.picker = None,
-                Choice::Use(models) => {
-                    let backup = picker.backup;
-                    self.setup.add_models(&models, backup);
-                    self.picker = None;
-                    self.save_team();
-                }
+    fn show_dialog(&mut self, ctx: &egui::Context, dialog: Dialog, opening: bool) {
+        match dialog {
+            Dialog::Picker => self.picker_dialog(ctx, opening),
+            Dialog::Palette => self.palette_dialog(ctx, opening),
+            Dialog::Quit => self.quit_dialog(ctx, opening),
+            Dialog::Tour => self.tour_dialog(ctx, opening),
+            Dialog::Explanation => self.explanation_dialog(ctx, opening),
+            Dialog::Attempt => self.attempt_dialog(ctx, opening),
+        }
+    }
+
+    fn picker_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let title = if picker.backup {
+            "Choose a backup helper"
+        } else {
+            "Add helpers"
+        };
+        let modal = theme::dialog(ctx, "picker", title, 860.0, |ui| picker.ui(ui, opening));
+        match if modal.should_close() {
+            Choice::Cancel
+        } else {
+            modal.inner
+        } {
+            Choice::Keep => {}
+            Choice::Cancel => self.picker = None,
+            Choice::Use(models) => {
+                self.setup.add_models(&models, picker.backup);
+                self.picker = None;
+                self.save_team();
             }
         }
-        if let Some(query) = &mut self.palette {
-            let mut chosen = None;
-            let modal = egui::Modal::new(egui::Id::unique("palette")).show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.label(
-                    RichText::new("Find an action")
-                        .size(18.0)
-                        .strong()
-                        .color(INK),
-                );
-                let field = ui.add(
+    }
+
+    fn palette_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(query) = &mut self.palette else {
+            return;
+        };
+        let modal = theme::dialog(ctx, "palette", "Find an action", 460.0, |ui| {
+            let field = ui
+                .add(
                     egui::TextEdit::singleline(query)
                         .hint_text("Type what you want to do")
                         .desired_width(f32::INFINITY),
-                );
+                )
+                .accessible_name("Search commands");
+            if opening {
                 field.request_focus();
-                let needle = query.to_lowercase();
-                let matching: Vec<_> = ACTIONS
-                    .iter()
-                    .filter(|(_, name, _)| name.to_lowercase().contains(&needle))
-                    .collect();
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    chosen = matching.first().map(|(action, _, _)| *action);
-                }
-                for (action, name, keys) in matching {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(false, *name).clicked() {
-                            chosen = Some(*action);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(words::keys(keys)).color(SOFT));
-                        });
-                    });
-                }
-            });
-            if modal.should_close() {
-                self.palette = None;
             }
-            if let Some(action) = chosen {
-                self.palette = None;
-                self.act(ctx, action);
+
+            let needle = query.to_lowercase();
+            let matching = ACTIONS
+                .iter()
+                .filter(|(_, name, _)| name.to_lowercase().contains(&needle));
+            if matching.clone().next().is_none() {
+                theme::status(ui, "No matching commands.", SOFT, false);
             }
+            let mut chosen = None;
+            for (action, name, keys) in matching {
+                let label = if keys.is_empty() {
+                    (*name).to_owned()
+                } else {
+                    format!("{name} · {}", words::keys(keys))
+                };
+                if ui.button(label).clicked() {
+                    chosen = Some(*action);
+                }
+            }
+            (chosen, ui.button("Close").clicked())
+        });
+        let (chosen, close) = modal.inner;
+        let shortcut = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        if modal.should_close() || close || shortcut {
+            self.palette = None;
+        } else if let Some(action) = chosen {
+            self.palette = None;
+            self.act(ctx, action);
         }
-        if self.confirm_quit {
-            let modal = egui::Modal::new(egui::Id::unique("quit")).show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.label(RichText::new("Stop the run and quit?").size(18.0).strong().color(INK));
-                theme::caption(ui, "The helpers are still working. Quitting stops them now and keeps the best version so far in the run folder.");
-                ui.horizontal(|ui| {
-                    if ui.button("Keep working").clicked() {
-                        self.confirm_quit = false;
-                    }
-                    if ui.add(theme::primary("Stop and quit", ROSE)).clicked() {
-                        if let Some(run) = &self.run {
-                            run.state.request_abort();
-                        }
-                        self.confirm_quit = false;
-                        self.quitting = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
-            });
-            if modal.should_close() {
-                self.confirm_quit = false;
+    }
+
+    fn quit_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let modal = theme::dialog(ctx, "quit", "Stop the run and quit?", 420.0, |ui| {
+            theme::caption(
+                ui,
+                "The helpers are still working. Quitting stops them now and keeps the best version so far in the run folder.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                let keep = ui.button("Keep working");
+                if opening {
+                    keep.request_focus();
+                }
+                let stop = ui.add(theme::primary("Stop and quit", ROSE));
+                (keep.clicked(), stop.clicked())
+            })
+            .inner
+        });
+        let (keep, stop) = modal.inner;
+        if stop {
+            if let Some(run) = &self.run {
+                run.state.request_abort();
             }
+            self.confirm_quit = false;
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if keep || modal.should_close() {
+            self.confirm_quit = false;
         }
     }
 
@@ -972,139 +1099,95 @@ impl Studio {
         }
     }
 
-    fn toasts(&mut self, ctx: &egui::Context) {
-        if self.notices.is_empty() {
-            return;
-        }
-        egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                for notice in &self.notices {
-                    let (fill, ink) = match notice.severity {
-                        Severity::Info => (INK, Color32::WHITE),
-                        Severity::Warning => (theme::AMBER_WASH, AMBER),
-                        Severity::Error => (theme::ROSE_WASH, ROSE),
-                    };
-                    egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(14, 9))
-                        .shadow(egui::Shadow {
-                            offset: [0, 4],
-                            blur: 16,
-                            spread: 0,
-                            color: Color32::from_black_alpha(50),
-                        })
+    fn feedback(&mut self, ui: &mut egui::Ui) {
+        let Some(notice) = &self.notice else { return };
+        let (fill, ink, prefix) = match notice.severity {
+            Severity::Info => (INDIGO_WASH, INK, "Status"),
+            Severity::Warning => (theme::AMBER_WASH, AMBER, "Warning"),
+            Severity::Error => (theme::ROSE_WASH, ROSE, "Error"),
+        };
+        let mut dismiss = false;
+        egui::Panel::top("feedback")
+            .frame(egui::Frame::new().fill(fill).inner_margin(6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    dismiss = ui
+                        .button("Dismiss")
+                        .accessible_name("Dismiss message")
+                        .clicked();
+                    egui::ScrollArea::vertical()
+                        .id_salt("feedback-text")
+                        .max_height(62.0)
                         .show(ui, |ui| {
-                            ui.set_max_width(560.0);
-                            ui.add(egui::Label::new(RichText::new(&notice.text).color(ink)).wrap());
+                            theme::status(
+                                ui,
+                                format!("{prefix}: {}", notice.text),
+                                ink,
+                                !matches!(notice.severity, Severity::Info),
+                            );
                         });
-                    ui.add_space(6.0);
-                }
+                });
             });
+        if dismiss {
+            self.notice = None;
+        }
     }
 
-    // ---- the tour ------------------------------------------------------------------------
-
-    fn tour_overlay(&mut self, ctx: &egui::Context) {
-        let Some(step) = self.tour else {
-            return;
-        };
-        let Some(&(title, body, region)) = words::TOUR.get(step) else {
-            self.tour = None;
-            return;
-        };
-        let target = self.regions[region];
-        if target == Rect::NOTHING {
-            ctx.request_repaint();
-            return;
-        }
-        let screen = ctx.content_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::unique("tour-dim"),
-        ));
-        let dim = Color32::from_black_alpha(120);
-        for rect in [
-            Rect::from_min_max(screen.min, pos2(screen.max.x, target.min.y)),
-            Rect::from_min_max(pos2(screen.min.x, target.max.y), screen.max),
-            Rect::from_min_max(
-                pos2(screen.min.x, target.min.y),
-                pos2(target.min.x, target.max.y),
-            ),
-            Rect::from_min_max(
-                pos2(target.max.x, target.min.y),
-                pos2(screen.max.x, target.max.y),
-            ),
-        ] {
-            painter.rect_filled(rect, 0, dim);
-        }
-        painter.rect_stroke(
-            target.shrink(2.0),
-            12,
-            Stroke::new(3.0, Color32::from_rgb(255, 196, 60)),
-            egui::StrokeKind::Inside,
-        );
-        let width = 360.0;
-        let anchor = if target.height() < 140.0 {
-            pos2(
-                (target.center().x - width / 2.0)
-                    .clamp(screen.min.x + 12.0, screen.max.x - width - 12.0),
-                target.max.y + 16.0,
-            )
-        } else if target.center().x < screen.center().x {
-            target.right_top() + vec2(20.0, 40.0)
-        } else {
-            target.left_top() + vec2(-width - 40.0, 40.0)
-        };
-        egui::Area::new(egui::Id::unique("tour"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(anchor)
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(CARD)
-                    .corner_radius(14)
-                    .inner_margin(18)
-                    .shadow(egui::Shadow {
-                        offset: [0, 6],
-                        blur: 24,
-                        spread: 0,
-                        color: Color32::from_black_alpha(60),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(width - 36.0);
-                        ui.label(theme::small(format!(
-                            "Tour · {} of {}",
-                            step + 1,
-                            words::TOUR.len()
-                        )));
-                        ui.label(RichText::new(title).size(19.0).strong().color(INDIGO));
-                        ui.add(
-                            egui::Label::new(RichText::new(words::keys(body)).color(INK)).wrap(),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if step > 0 && ui.button("← Back").clicked() {
-                                self.tour = Some(step - 1);
-                            }
-                            let last = step + 1 == words::TOUR.len();
-                            let next = egui::Button::new(
-                                RichText::new(if last { "Start using it" } else { "Next →" })
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(INDIGO);
-                            if ui.add(next).clicked() {
-                                self.tour = if last { None } else { Some(step + 1) };
-                            }
-                            if !last && ui.link("Skip the tour").clicked() {
-                                self.tour = None;
-                            }
-                        });
-                    });
+    fn tour_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(step) = self.tour else { return };
+        let (title, body) = words::TOUR[step];
+        let modal = theme::dialog(ctx, "tour", title, 400.0, |ui| {
+            theme::status(
+                ui,
+                format!("Tour · {} of {}", step + 1, words::TOUR.len()),
+                SOFT,
+                false,
+            );
+            ui.label(words::keys(body));
+            ui.horizontal_wrapped(|ui| {
+                let last = step + 1 == words::TOUR.len();
+                let next = ui.add(
+                    theme::primary(if last { "Start using it" } else { "Next" }, INDIGO)
+                        .min_size(vec2(110.0, 36.0)),
+                );
+                if opening {
+                    next.request_focus();
+                }
+                if next.clicked() {
+                    self.tour = if last { None } else { Some(step + 1) };
+                    self.focus_editor = last && self.return_focus.is_none();
+                }
+                if step > 0 && ui.button("Back").clicked() {
+                    self.tour = Some(step - 1);
+                }
+                if ui.button("Skip the tour").clicked() {
+                    self.tour = None;
+                    self.focus_editor = self.return_focus.is_none();
+                }
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        });
+        if modal.should_close() {
             self.tour = None;
+            self.focus_editor = self.return_focus.is_none();
+        }
+    }
+
+    fn explanation_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(entry) = self.explanation.and_then(words::explanation) else {
+            return;
+        };
+        let modal = theme::dialog(ctx, "definition", entry.title, 420.0, |ui| {
+            ui.label(entry.what);
+            theme::eyebrow(ui, "Why it matters");
+            theme::caption(ui, entry.why);
+            let close = ui.button("Close");
+            if opening {
+                close.request_focus();
+            }
+            close.clicked()
+        });
+        if modal.should_close() || modal.inner {
+            self.explanation = None;
         }
     }
 }

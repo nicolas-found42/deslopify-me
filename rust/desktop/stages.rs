@@ -14,7 +14,7 @@ use crate::{
     engine::{Scores, Snapshot},
     providers::{self, Member, ReasoningEffort},
 };
-use eframe::egui::{self, FontId, Rect, RichText, Stroke, pos2, text::LayoutJob, vec2};
+use eframe::egui::{self, FontId, RichText, Stroke, text::LayoutJob, vec2};
 use std::{
     collections::HashMap,
     hash::{Hash, Hasher},
@@ -111,6 +111,14 @@ fn price_line(member: &Member) -> (String, egui::Color32) {
     }
 }
 
+pub(super) struct PriceEdit {
+    field: egui::Id,
+    opener: egui::Id,
+    text: String,
+    error: Option<String>,
+    focus: bool,
+}
+
 impl Studio {
     // ---- step 1: your text -------------------------------------------------------------
 
@@ -122,7 +130,7 @@ impl Studio {
             ui,
             "Paste it, type it, open a file, or drop a file on this window. Highlighted phrases are what the checks will most likely flag.",
         );
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .selectable_label(!self.editing, "Show spotted phrases")
                 .clicked()
@@ -131,6 +139,7 @@ impl Studio {
             }
             if ui.selectable_label(self.editing, "Edit text").clicked() {
                 self.editing = true;
+                self.focus_editor = true;
             }
             if ui
                 .add_enabled(!running, egui::Button::new("Open a file…"))
@@ -147,82 +156,94 @@ impl Studio {
             {
                 self.setup.draft.clear();
                 self.editing = true;
+                self.focus_editor = true;
             }
             let ready = !crate::preservation::is_blank(&self.setup.draft);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(ready, theme::primary("Next: choose your helpers →", INDIGO))
-                    .clicked()
-                {
-                    self.editing = false;
-                    self.stage = 1;
-                }
-            });
+            if ui
+                .add_enabled(ready, theme::primary("Next: choose your helpers", INDIGO))
+                .clicked()
+            {
+                self.editing = false;
+                self.stage = 1;
+            }
         });
-        ui.columns(2, |columns| {
-            theme::card(&mut columns[0], |ui| {
-                let font = FontId::proportional(16.0);
-                if self.editing || self.setup.draft.is_empty() {
-                    let edit = egui::TextEdit::multiline(&mut self.setup.draft)
-                        .font(font)
-                        .hint_text("Paste or type the text you want to improve…")
-                        .desired_rows(18)
-                        .desired_width(f32::INFINITY)
-                        .frame(egui::Frame::NONE);
-                    ui.add_enabled(!running, edit);
-                } else {
-                    let spans: Vec<_> = self
-                        .cache
-                        .spotted
-                        .iter()
-                        .map(|phrase| (phrase.start, phrase.end))
-                        .collect();
-                    let job = theme::marked_job(&self.setup.draft, &spans, font);
-                    let response = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
-                    if response.double_clicked() && !running {
-                        self.editing = true;
+        theme::columns(ui, "draft", 2, 2, 330.0, |ui, index| {
+            if index == 0 {
+                self.draft_editor(ui, running);
+            } else {
+                self.spotted_card(ui);
+            }
+        });
+        self.draft_parts(ui);
+    }
+
+    fn draft_editor(&mut self, ui: &mut egui::Ui, running: bool) {
+        theme::card(ui, |ui| {
+            let font = FontId::proportional(16.0);
+            if self.editing || self.setup.draft.is_empty() {
+                let edit = egui::TextEdit::multiline(&mut self.setup.draft)
+                    .font(font)
+                    .hint_text("Paste or type the text you want to improve…")
+                    .desired_rows(12)
+                    .desired_width(f32::INFINITY);
+                let field = ui.add_enabled(!running, edit).accessible_name("Draft text");
+                if ui.is_enabled() && !running && std::mem::take(&mut self.focus_editor) {
+                    field.request_focus();
+                }
+            } else {
+                let spans: Vec<_> = self
+                    .cache
+                    .spotted
+                    .iter()
+                    .map(|phrase| (phrase.start, phrase.end))
+                    .collect();
+                let job = theme::marked_job(&self.setup.draft, &spans, font);
+                ui.add(egui::Label::new(job).wrap());
+            }
+        });
+    }
+
+    fn spotted_card(&self, ui: &mut egui::Ui) {
+        let count = self.cache.spotted.len();
+        theme::card(ui, |ui| {
+            theme::heading(
+                ui,
+                &match count {
+                    0 => "No phrases spotted yet".to_owned(),
+                    1 => "1 phrase spotted".to_owned(),
+                    n => format!("{n} phrases spotted"),
+                },
+            );
+            theme::caption(
+                ui,
+                "Found by quick offline checks. During the run, the checker reads the whole text and judges each one in context, so some may turn out fine.",
+            );
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt("spotted-phrases")
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for phrase in self.cache.spotted.iter().take(200) {
+                        let name = words::check_name(&phrase.check, &phrase.check);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new("●").small().color(AMBER));
+                            ui.label(RichText::new(&phrase.text).strong().color(INK));
+                            ui.label(theme::small(format!("· {name}")));
+                        });
                     }
-                    response.on_hover_text("Double-click to edit");
-                }
-            });
-            let count = self.cache.spotted.len();
-            theme::card(&mut columns[1], |ui| {
-                theme::heading(
-                    ui,
-                    &match count {
-                        0 => "No phrases spotted yet".to_owned(),
-                        1 => "1 phrase spotted".to_owned(),
-                        n => format!("{n} phrases spotted"),
-                    },
-                );
-                theme::caption(
-                    ui,
-                    "Found by quick offline checks. During the run, the checker reads the whole text and judges each one in context, so some may turn out fine.",
-                );
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("spotted-phrases")
-                    .max_height(300.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        for phrase in self.cache.spotted.iter().take(200) {
-                            let name = words::check_name(&phrase.check, &phrase.check);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(RichText::new("●").small().color(AMBER));
-                                ui.label(RichText::new(&phrase.text).strong().color(INK));
-                                ui.label(theme::small(format!("· {name}")));
-                            });
-                        }
-                        if count > 200 {
-                            ui.label(theme::small(format!("and {} more", count - 200)));
-                        }
-                    });
-            });
+                    if count > 200 {
+                        ui.label(theme::small(format!("and {} more", count - 200)));
+                    }
+                });
         });
+    }
+
+    fn draft_parts(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         theme::card(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 theme::heading(ui, "How your text will be split");
                 self.term(ui, "parts", "part");
                 self.term(ui, "protected text", "protected");
@@ -272,7 +293,7 @@ impl Studio {
 
     pub(super) fn helpers_stage(&mut self, ui: &mut egui::Ui) {
         let locked = self.running();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             theme::title(ui, "Your helpers");
             self.term(ui, "what is a helper?", "helper");
         });
@@ -283,102 +304,90 @@ impl Studio {
         ui.add_space(4.0);
         let mut remove = None;
         let count = self.setup.team.len();
-        ui.columns(2, |columns| {
-            for index in 0..count {
-                let column = index % 2;
-                let member = self.setup.team[index].clone();
-                theme::card(&mut columns[column], |ui| {
+        theme::columns(ui, "helper-team", count + 1, 2, 315.0, |ui, index| {
+            if let Some(member) = self.setup.team.get(index).cloned() {
+                theme::card(ui, |ui| {
                     if self.member_card(ui, &member, locked, Some(index)) {
                         remove = Some(index);
                     }
                 });
-                columns[column].add_space(8.0);
-            }
-            let column = count % 2;
-            theme::card_with(&mut columns[column], INDIGO_WASH, LINE, |ui| {
-                ui.vertical_centered(|ui| {
-                    let add = egui::Button::new(
-                        RichText::new("＋ Add a helper").size(16.0).color(INDIGO),
-                    );
-                    if ui.add_enabled(!locked, add).clicked() {
+            } else {
+                theme::card_with(ui, INDIGO_WASH, LINE, |ui| {
+                    if ui
+                        .add_enabled(!locked, egui::Button::new("Add a helper"))
+                        .clicked()
+                    {
                         self.act(ui.ctx(), Action::AddHelpers);
                     }
-                    ui.label(theme::small(
+                    theme::caption(
+                        ui,
                         "Tip: two or three helpers from different providers work well together.",
-                    ));
+                    );
                 });
-            });
+            }
         });
         if let Some(index) = remove {
             self.setup.remove(index);
             self.save_team();
         }
         ui.add_space(8.0);
-        ui.columns(3, |columns| {
-            theme::card(&mut columns[0], |ui| {
-                let heading = ui.add(
-                    egui::Label::new(RichText::new("Backup helper ⓘ").size(15.0).strong().color(INK))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&heading, "backup");
-                match self.setup.fallback.clone() {
-                    Some(member) => {
-                        self.member_card(ui, &member, locked, None);
-                    }
-                    None => {
-                        ui.label(RichText::new("None. Optional.").color(SOFT));
-                        theme::caption(ui, "Steps in after two rounds without progress, one sentence at a time.");
-                        if ui
-                            .add_enabled(!locked, egui::Button::new("Choose a backup helper"))
-                            .clicked()
-                        {
-                            self.act(ui.ctx(), Action::ChooseBackup);
+        theme::columns(ui, "helper-settings", 3, 3, 265.0, |ui, index| {
+            theme::card(ui, |ui| match index {
+                0 => {
+                    self.term(ui, "Backup helper", "backup");
+                    match self.setup.fallback.clone() {
+                        Some(member) => {
+                            self.member_card(ui, &member, locked, None);
+                        }
+                        None => {
+                            theme::caption(
+                                ui,
+                                "Optional. Steps in after two rounds without progress, one sentence at a time.",
+                            );
+                            if ui
+                                .add_enabled(!locked, egui::Button::new("Choose a backup helper"))
+                                .clicked()
+                            {
+                                self.act(ui.ctx(), Action::ChooseBackup);
+                            }
                         }
                     }
                 }
-            });
-            theme::card(&mut columns[1], |ui| {
-                ui.label(RichText::new("Kind of text").size(15.0).strong().color(INK));
-                ui.add_enabled_ui(!locked, |ui| {
-                    if ui
-                        .radio(self.setup.profile == "general", "Everyday writing")
-                        .clicked()
-                    {
-                        self.setup.profile = "general".into();
-                    }
-                    if ui
-                        .radio(self.setup.profile == "academic", "Academic paper")
-                        .clicked()
-                    {
-                        self.setup.profile = "academic".into();
-                    }
-                });
-                theme::caption(
-                    ui,
-                    "Academic mode keeps hedges, citations and field terms more strictly.",
-                );
-            });
-            theme::card(&mut columns[2], |ui| {
-                let heading = ui.add(
-                    egui::Label::new(RichText::new("Checker ⓘ").size(15.0).strong().color(INK))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&heading, "checker");
-                ui.label(RichText::new("TypeSafe Jev via OpenRouter").color(INDIGO));
-                if Setup::checker_ready() {
-                    ui.label(RichText::new("✓ OpenRouter key found").color(TEAL));
-                } else {
-                    ui.label(RichText::new("OpenRouter key needed").color(AMBER));
+                1 => {
+                    theme::heading(ui, "Kind of text");
+                    ui.add_enabled_ui(!locked, |ui| {
+                        if ui
+                            .radio(self.setup.profile == "general", "Everyday writing")
+                            .clicked()
+                        {
+                            self.setup.profile = "general".into();
+                        }
+                        if ui
+                            .radio(self.setup.profile == "academic", "Academic paper")
+                            .clicked()
+                        {
+                            self.setup.profile = "academic".into();
+                        }
+                    });
                     theme::caption(
                         ui,
-                        "Set OPENROUTER_API_KEY in your terminal, then reopen the app from that terminal.",
+                        "Academic mode keeps hedges, citations and field terms more strictly.",
                     );
                 }
-                let cost = ui.add(
-                    egui::Label::new(theme::small("Each check costs a fraction of a cent. ⓘ"))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&cost, "cost");
+                _ => {
+                    self.term(ui, "Checker", "checker");
+                    ui.label(RichText::new("TypeSafe Jev via OpenRouter").color(INDIGO));
+                    if Setup::checker_ready() {
+                        ui.label(RichText::new("OpenRouter key found").color(TEAL));
+                    } else {
+                        ui.label(RichText::new("OpenRouter key needed").color(AMBER));
+                        theme::caption(
+                            ui,
+                            "Set OPENROUTER_API_KEY in your terminal, then reopen the app from that terminal.",
+                        );
+                    }
+                    self.term(ui, "Checker cost", "cost");
+                }
             });
         });
         ui.add_space(8.0);
@@ -409,13 +418,13 @@ impl Studio {
                 (tested, "Helpers tested (optional)", true),
             ] {
                 let (mark, ink) = if ok {
-                    ("✓", TEAL)
+                    ("Ready", TEAL)
                 } else if optional {
-                    ("○", SOFT)
+                    ("Optional", SOFT)
                 } else {
-                    ("×", ROSE)
+                    ("Needed", ROSE)
                 };
-                ui.label(RichText::new(format!("{mark}  {text}")).color(ink));
+                ui.label(RichText::new(format!("{mark}: {text}")).color(ink));
             }
             if !problems.is_empty() && self.run.is_none() {
                 ui.add_space(4.0);
@@ -427,7 +436,7 @@ impl Studio {
                 ui.add(egui::Label::new(RichText::new(problem).color(ROSE)).wrap());
             }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let testing = self.setup.testing();
                 let test = egui::Button::new(if testing {
                     "Testing…"
@@ -468,7 +477,7 @@ impl Studio {
         let spec = member.spec();
         let mut remove = false;
         let provider = providers::provider(&member.provider);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (dot, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
             ui.painter()
                 .circle_filled(dot.center(), 14.0, theme::writer_color(&spec));
@@ -493,17 +502,19 @@ impl Studio {
             });
         });
         // Buttons get their own row, so a long model name never covers them.
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if index.is_none()
                 && ui
-                    .add_enabled(!locked, egui::Button::new("Change").small())
+                    .add_enabled(!locked, egui::Button::new("Change"))
+                    .accessible_name(format!("Change backup helper {}", providers::short(&spec)))
                     .clicked()
             {
                 self.act(ui.ctx(), Action::ChooseBackup);
             }
             let label = if index.is_some() { "Remove" } else { "Clear" };
             if ui
-                .add_enabled(!locked, egui::Button::new(label).small())
+                .add_enabled(!locked, egui::Button::new(label))
+                .accessible_name(format!("{label} {}", providers::short(&spec)))
                 .clicked()
             {
                 if index.is_some() {
@@ -515,62 +526,33 @@ impl Studio {
             }
         });
         ui.separator();
-        egui::Grid::new(("member", &spec, index))
-            .num_columns(2)
-            .spacing([10.0, 8.0])
-            .show(ui, |ui| {
-                let label = ui.add(
-                    egui::Label::new(RichText::new("Thinking ⓘ").color(SOFT))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&label, "effort");
-                self.effort_control(ui, member, locked);
-                ui.end_row();
-                let label = ui.add(
-                    egui::Label::new(RichText::new("Price ⓘ").color(SOFT))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&label, "cost");
-                self.price_control(ui, member, locked);
-                ui.end_row();
-                ui.label(RichText::new("Connection").color(SOFT));
-                ui.vertical(|ui| match self.setup.status.get(&spec) {
-                    Some(TestStatus::Testing) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(RichText::new("Testing…").color(INDIGO));
-                        });
-                    }
-                    Some(TestStatus::Passed(detail)) => {
-                        ui.label(RichText::new(format!("✓ {detail}")).color(TEAL));
-                    }
-                    Some(TestStatus::Failed { headline, detail }) => {
-                        ui.add(
-                            egui::Label::new(RichText::new(format!("× {headline}")).color(ROSE))
-                                .wrap(),
-                        );
-                        if !detail.is_empty() {
-                            ui.add(egui::Label::new(theme::small(detail.as_str())).wrap());
-                        }
-                    }
-                    Some(TestStatus::Skipped(reason)) => {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("Not tested: {reason}")).color(AMBER),
-                            )
-                            .wrap(),
-                        );
-                    }
-                    None => {
-                        let text = match provider.and_then(|p| p.setup_problem()) {
-                            Some(problem) => RichText::new(problem).color(AMBER),
-                            None => RichText::new("Not tested yet").color(SOFT),
-                        };
-                        ui.add(egui::Label::new(text).wrap());
-                    }
-                });
-                ui.end_row();
-            });
+        self.term(ui, "Thinking", "effort");
+        self.effort_control(ui, member, locked);
+        self.term(ui, "Price", "cost");
+        self.price_control(ui, member, locked, index.is_none());
+        theme::eyebrow(ui, "Connection");
+        let (text, ink) = match self.setup.status.get(&spec) {
+            Some(TestStatus::Testing) => ("Testing…".to_owned(), INDIGO),
+            Some(TestStatus::Passed(detail)) => (format!("Test passed. {detail}"), TEAL),
+            Some(TestStatus::Failed { headline, detail }) => {
+                (format!("Test failed. {headline} {detail}"), ROSE)
+            }
+            Some(TestStatus::Skipped(reason)) => (format!("Not tested: {reason}"), AMBER),
+            None => match provider.and_then(|p| p.setup_problem()) {
+                Some(problem) => (problem, AMBER),
+                None => ("Not tested yet".into(), SOFT),
+            },
+        };
+        if self.setup.status.contains_key(&spec) {
+            theme::status(
+                ui,
+                format!("{}: {text}", providers::short(&spec)),
+                ink,
+                false,
+            );
+        } else {
+            ui.label(RichText::new(text).color(ink));
+        }
         remove
     }
 
@@ -580,13 +562,17 @@ impl Studio {
         ui.vertical(|ui| {
             if options.is_empty() && member.reasoning_effort.is_none() {
                 if self.setup.looking_up(&spec) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.spinner();
                         ui.label(theme::small("Asking the provider…"));
                     });
                 } else if Setup::effort_unknown(member) {
                     if ui
-                        .add_enabled(!locked, egui::Button::new("Check thinking levels").small())
+                        .add_enabled(!locked, egui::Button::new("Check thinking levels"))
+                        .accessible_name(format!(
+                            "Check thinking levels for {}",
+                            providers::short(&spec)
+                        ))
                         .clicked()
                     {
                         self.setup.check_effort(member, false);
@@ -604,7 +590,13 @@ impl Studio {
                             for option in &options {
                                 ui.selectable_value(&mut chosen, Some(*option), option.label());
                             }
-                        });
+                        })
+                        .response
+                        .accessible_name(format!(
+                            "Thinking level for {}: {}",
+                            providers::short(&spec),
+                            effort_name(chosen)
+                        ));
                 });
                 if chosen != member.reasoning_effort {
                     self.setup.set_effort(&spec, chosen);
@@ -620,92 +612,142 @@ impl Studio {
         });
     }
 
-    fn price_control(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool) {
+    fn price_control(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool, backup: bool) {
         let spec = member.spec();
         let editable = matches!(member.billing(), "tokens" | "unpriced" | "unmetered");
-        ui.vertical(|ui| {
+        let scope = egui::Id::unique(("helper-price", backup, &spec));
+        ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+            let editor_id = scope.with("editor");
             if self
                 .price_edit
                 .as_ref()
-                .is_some_and(|(editing, _, _)| *editing == spec)
+                .is_some_and(|edit| edit.field == editor_id)
             {
-                let mut save = false;
-                let mut cancel = false;
-                ui.horizontal(|ui| {
-                    if let Some((_, text, _)) = &mut self.price_edit {
-                        ui.add(
-                            egui::TextEdit::singleline(text)
-                                .hint_text("read, write  e.g. 0.10, 0.50")
-                                .desired_width(150.0),
-                        );
-                    }
-                    save = ui.button("Save").clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    cancel = ui.button("Cancel").clicked();
-                });
-                if save {
-                    let text = self
-                        .price_edit
-                        .as_ref()
-                        .map(|(_, text, _)| text.clone())
-                        .unwrap_or_default();
-                    match self.setup.set_price_text(&spec, &text) {
-                        Ok(()) => {
-                            self.price_edit = None;
-                            self.save_team();
-                        }
-                        Err(message) => {
-                            if let Some(edit) = &mut self.price_edit {
-                                edit.2 = Some(message);
-                            }
-                        }
-                    }
-                } else if cancel {
-                    self.price_edit = None;
-                }
-                if let Some((_, _, Some(error))) = &self.price_edit {
-                    ui.add(egui::Label::new(RichText::new(error).small().color(ROSE)).wrap());
-                }
-                ui.label(theme::small(
-                    "Dollars per million tokens. Type free, or skip to leave the cost out.",
-                ));
+                self.price_editor(ui, member, locked);
                 return;
             }
             let (text, ink) = price_line(member);
-            ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+            ui.label(RichText::new(text).color(ink));
             if editable && !locked {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let label = if member.billing() == "unpriced" {
                         "Enter price"
                     } else {
-                        "Change"
+                        "Change price"
                     };
-                    if ui.small_button(label).clicked() {
-                        let current = match (member.price_in, member.price_out) {
+                    let opener = ui
+                        .button(label)
+                        .accessible_name(format!("{label} for {}", providers::short(&spec)));
+                    if opener.clicked() {
+                        let text = match (member.price_in, member.price_out) {
                             (Some(input), Some(output)) => format!("{input}, {output}"),
                             _ => String::new(),
                         };
-                        self.price_edit = Some((spec.clone(), current, None));
+                        self.price_edit = Some(PriceEdit {
+                            field: editor_id,
+                            opener: opener.id,
+                            text,
+                            error: None,
+                            focus: true,
+                        });
                     }
                     if member.billing() == "unpriced" {
-                        if ui.small_button("It's free").clicked() {
+                        if ui
+                            .button("It's free")
+                            .accessible_name(format!("Mark {} as free", providers::short(&spec)))
+                            .clicked()
+                        {
                             self.setup.set_price(&spec, (Some(0.0), Some(0.0), false));
                             self.save_team();
                         }
                         if ui
-                            .small_button("Leave cost out")
-                            .on_hover_text(
-                                "The provider may still charge you; the app will not count it.",
-                            )
+                            .button("Leave cost out")
+                            .accessible_name(format!(
+                                "Leave cost out for {}",
+                                providers::short(&spec)
+                            ))
                             .clicked()
                         {
                             self.setup.set_price(&spec, (None, None, true));
                             self.save_team();
                         }
+                        theme::caption(
+                            ui,
+                            "The provider may still charge you if you leave the cost out.",
+                        );
                     }
                 });
             }
         });
+    }
+
+    fn price_editor(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool) {
+        let Some(edit) = &mut self.price_edit else {
+            return;
+        };
+        let spec = member.spec();
+        let field = ui
+            .add_enabled(
+                !locked,
+                egui::TextEdit::singleline(&mut edit.text)
+                    .id(edit.field)
+                    .return_key(None)
+                    .event_filter(egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                        ..Default::default()
+                    })
+                    .hint_text("Read, write e.g. 0.10, 0.50")
+                    .desired_width(210.0),
+            )
+            .accessible_name(format!(
+                "Read and write prices for {}",
+                providers::short(&spec)
+            ));
+        if std::mem::take(&mut edit.focus) {
+            field.request_focus();
+        }
+        let enter = field.has_focus()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let escape = field.has_focus()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let (save, cancel) = ui
+            .horizontal_wrapped(|ui| {
+                (
+                    ui.add_enabled(!locked, egui::Button::new("Save price"))
+                        .clicked(),
+                    ui.button("Cancel price edit").clicked(),
+                )
+            })
+            .inner;
+        if cancel || escape {
+            ui.memory_mut(|mem| mem.request_focus(edit.opener));
+            self.price_edit = None;
+        } else if !locked && (save || enter) {
+            match self.setup.set_price_text(&spec, &edit.text) {
+                Ok(()) => {
+                    ui.memory_mut(|mem| mem.request_focus(edit.opener));
+                    self.price_edit = None;
+                    self.save_team();
+                }
+                Err(error) => {
+                    edit.error = Some(error);
+                    field.request_focus();
+                }
+            }
+        }
+        if let Some(error) = self
+            .price_edit
+            .as_ref()
+            .and_then(|edit| edit.error.as_ref())
+        {
+            theme::status(ui, error, ROSE, true);
+        }
+        theme::caption(
+            ui,
+            "Dollars per million tokens. Type free, or cancel to leave the previous price as it was.",
+        );
     }
 
     // ---- step 3: watch it work --------------------------------------------------------------
@@ -716,40 +758,29 @@ impl Studio {
             return;
         };
         let running = self.running();
-        ui.horizontal(|ui| {
-            theme::title(ui, "Watch it work");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if running {
-                    if ui
-                        .button(RichText::new("■ Stop now").color(ROSE))
-                        .on_hover_text("Ends at once and keeps the best version so far.")
-                        .clicked()
-                    {
-                        self.act(ui.ctx(), Action::StopNow);
-                    }
-                    let label = if snapshot.stop_requested {
-                        "Stopping after this round…"
-                    } else {
-                        "Stop after this round"
-                    };
-                    if ui
-                        .add_enabled(!snapshot.stop_requested, egui::Button::new(label))
-                        .clicked()
-                    {
-                        self.act(ui.ctx(), Action::StopAfterRound);
-                    }
+        theme::title(ui, "Watch it work");
+        if running {
+            ui.horizontal_wrapped(|ui| {
+                let label = if snapshot.stop_requested {
+                    "Stopping after this round…"
+                } else {
+                    "Stop after this round"
+                };
+                if ui
+                    .add_enabled(!snapshot.stop_requested, egui::Button::new(label))
+                    .clicked()
+                {
+                    self.act(ui.ctx(), Action::StopAfterRound);
+                }
+                if ui.button(RichText::new("Stop now").color(ROSE)).clicked() {
+                    self.act(ui.ctx(), Action::StopNow);
                 }
             });
-        });
-        ui.label(RichText::new(phase_words(&snapshot)).color(SOFT));
+        }
         self.tiles(ui, &snapshot);
         ui.add_space(8.0);
         self.pipeline_card(ui, &snapshot);
         ui.add_space(8.0);
-        if let Some(id) = self.selected {
-            self.attempt_card(ui, &snapshot, id);
-            ui.add_space(8.0);
-        }
         self.parts_list(ui, &snapshot);
         ui.add_space(8.0);
         self.board(ui, Some(&snapshot));
@@ -833,139 +864,88 @@ impl Studio {
                 "since the start".into(),
             ),
         ];
-        ui.columns(tiles.len(), |columns| {
-            for (column, (key, value, name, caption)) in columns.iter_mut().zip(tiles) {
-                let response = theme::card(column, |ui| {
-                    ui.label(RichText::new(value).size(23.0).strong().color(INK));
-                    ui.label(RichText::new(name).strong().color(SOFT));
-                    ui.label(theme::small(caption));
-                });
-                self.tip(&response.response, key);
-            }
+        theme::columns(ui, "live-metrics", tiles.len(), 6, 133.0, |ui, index| {
+            let (key, value, name, caption) = &tiles[index];
+            let response = theme::card(ui, |ui| {
+                ui.label(RichText::new(value.as_str()).size(23.0).strong().color(INK));
+                ui.label(RichText::new(*name).strong().color(SOFT));
+                ui.label(theme::small(caption));
+            });
+            self.tip(&response.response, key);
         });
     }
 
     fn pipeline_card(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         let counts = live::pipeline(&self.tracker.candidates());
-        let response = theme::card(ui, |ui| {
-            ui.horizontal(|ui| {
-                theme::heading(ui, "The attempt pipeline");
-                ui.label(theme::small(
-                    "every rewrite travels left to right and stops at the first check it fails",
-                ));
-            });
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 156.0), egui::Sense::hover());
-            let painter = ui.painter_at(rect);
-            let names = [
-                "Helper writes",
-                "Safety check",
-                "Meaning check",
-                "Scoring",
-                "Scored",
-            ];
-            let captions = [
-                "a new version of one part",
-                "numbers, code and quotes kept",
-                "same claims, both ways",
-                "every check, by the checker",
-                "kept if it is the best",
-            ];
-            let drops = [
-                "could not answer",
-                "broke a rule",
-                "meaning changed",
-                "could not be scored",
-            ];
-            let width = rect.width() / 5.0;
-            for station in 0..5 {
-                let station_rect = Rect::from_min_size(
-                    pos2(rect.left() + width * station as f32 + 4.0, rect.top() + 6.0),
-                    vec2(width - 26.0, 64.0),
-                );
-                let fill = if station == 4 {
-                    TEAL_WASH
-                } else {
-                    egui::Color32::from_rgb(245, 245, 255)
-                };
-                painter.rect_filled(station_rect, 10, fill);
-                painter.rect_stroke(
-                    station_rect,
-                    10,
-                    Stroke::new(1.0, egui::Color32::from_rgb(210, 208, 250)),
-                    egui::StrokeKind::Inside,
-                );
-                painter.text(
-                    station_rect.left_top() + vec2(10.0, 8.0),
-                    egui::Align2::LEFT_TOP,
-                    names[station],
-                    FontId::proportional(13.5),
-                    INK,
-                );
-                // Captions wrap inside their box on narrow windows.
-                let caption = painter.layout(
-                    captions[station].to_owned(),
-                    FontId::proportional(11.0),
-                    SOFT,
-                    station_rect.width() - 20.0,
-                );
-                painter.galley(station_rect.left_top() + vec2(10.0, 28.0), caption, SOFT);
-                let (number, ink) = if station == 4 {
-                    (counts.scored, TEAL)
-                } else {
-                    (counts.active[station], INDIGO)
-                };
-                painter.text(
-                    station_rect.right_top() + vec2(-10.0, 8.0),
-                    egui::Align2::RIGHT_TOP,
-                    number.to_string(),
-                    FontId::proportional(18.0),
-                    ink,
-                );
-                if station < 4 {
-                    painter.arrow(
-                        station_rect.right_center() + vec2(3.0, 0.0),
-                        vec2(16.0, 0.0),
-                        Stroke::new(2.0, INDIGO.gamma_multiply(0.6)),
-                    );
-                    let dropped = counts.dropped[station];
-                    painter.text(
-                        station_rect.center_bottom() + vec2(0.0, 16.0),
-                        egui::Align2::CENTER_CENTER,
-                        format!("↓ {dropped} {}", drops[station]),
-                        FontId::proportional(11.5),
-                        if dropped > 0 { ROSE } else { SOFT },
-                    );
-                }
-            }
-            for (index, candidate) in snapshot
-                .cands
-                .iter()
-                .filter(|c| live::ending(c).is_none() && c.status != "queued")
-                .enumerate()
-            {
-                let station = live::station(candidate).min(3);
-                let spread = ((candidate.k * 37) % ((width - 50.0).max(1.0) as usize)) as f32;
-                let x = rect.left() + width * station as f32 + 16.0 + spread;
-                let y = rect.top() + 112.0 + (index % 3) as f32 * 10.0;
-                painter.circle_filled(pos2(x, y), 5.0, theme::writer_color(&candidate.model));
-            }
-            painter.text(
-                rect.left_bottom() + vec2(4.0, -2.0),
-                egui::Align2::LEFT_BOTTOM,
-                "Numbers show attempts at each station now. Dots are live attempts, colored by helper.",
-                FontId::proportional(10.5),
-                SOFT,
+        let stations = [
+            ("Helper writes", "Could not answer"),
+            ("Safety check", "Broke a rule"),
+            ("Meaning check", "Meaning changed"),
+            ("Scoring", "Could not be scored"),
+            ("Scored", ""),
+        ];
+        theme::card(ui, |ui| {
+            theme::heading(ui, "The attempt pipeline");
+            self.term(ui, "How attempts move through checks", "pipeline");
+            theme::columns(
+                ui,
+                "attempt-pipeline",
+                stations.len(),
+                5,
+                145.0,
+                |ui, index| {
+                    let (name, dropped) = stations[index];
+                    let fill = if index == 4 { TEAL_WASH } else { INDIGO_WASH };
+                    theme::card_with(ui, fill, LINE, |ui| {
+                        theme::heading(ui, &format!("{}. {name}", index + 1));
+                        if index == 4 {
+                            ui.label(words::count(counts.scored, "attempt"));
+                        } else {
+                            ui.label(format!("{} in progress", counts.active[index]));
+                            theme::caption(ui, format!("{dropped}: {}", counts.dropped[index]));
+                            for candidate in snapshot.cands.iter().filter(|candidate| {
+                                live::ending(candidate).is_none()
+                                    && candidate.status != "queued"
+                                    && live::station(candidate).min(3) == index
+                            }) {
+                                ui.label(providers::short(&candidate.model));
+                            }
+                        }
+                    });
+                },
             );
         });
-        self.tip(&response.response, "pipeline");
     }
 
-    fn attempt_card(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, id: usize) {
-        let Some(attempt) = self.tracker.attempt(id).cloned() else {
+    pub(super) fn attempt_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some((attempt, snapshot)) = self
+            .selected
+            .and_then(|id| self.tracker.attempt(id))
+            .cloned()
+            .zip(self.snapshot.clone())
+        else {
             self.selected = None;
             return;
         };
+        let title = format!(
+            "Attempt {} · {}",
+            attempt.id + 1,
+            live::part_label(&attempt.candidate.unit)
+        );
+        let modal = theme::dialog(ctx, "attempt-details", &title, 700.0, |ui| {
+            let close = ui.button("Close attempt details");
+            if opening {
+                close.request_focus();
+            }
+            self.attempt_content(ui, &snapshot, &attempt);
+            close.clicked()
+        });
+        if modal.inner || modal.should_close() {
+            self.selected = None;
+        }
+    }
+
+    fn attempt_content(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot, attempt: &live::Attempt) {
         let candidate = &attempt.candidate;
         let checks = live::checks(Some(snapshot));
         let parts = live::parts(snapshot);
@@ -978,102 +958,81 @@ impl Studio {
         } else {
             candidate.base.clone()
         };
-        let mut close = false;
-        theme::card_with(ui, INDIGO_WASH, INDIGO, |ui| {
-            ui.horizontal(|ui| {
-                theme::heading(
-                    ui,
-                    &format!(
-                        "Attempt {} · {}",
-                        attempt.id + 1,
-                        live::part_label(&candidate.unit)
-                    ),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-            });
-            let became_best = attempt.became_best;
-            let fails_after = candidate
-                .scores
-                .as_ref()
-                .map(|scores| live::failing(scores, &checks).len());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(live::story(candidate, became_best, fails_after)).color(INK),
-                )
-                .wrap(),
+        let became_best = attempt.became_best;
+        let fails_after = candidate
+            .scores
+            .as_ref()
+            .map(|scores| live::failing(scores, &checks).len());
+        ui.add(
+            egui::Label::new(
+                RichText::new(live::story(candidate, became_best, fails_after)).color(INK),
+            )
+            .wrap(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            theme::chip(
+                ui,
+                providers::short(&candidate.model),
+                egui::Color32::WHITE,
+                INK,
             );
-            ui.horizontal_wrapped(|ui| {
+            theme::chip(
+                ui,
+                format!("asked to {}", words::plain_focus(&candidate.label)),
+                egui::Color32::WHITE,
+                INK,
+            );
+            theme::chip(
+                ui,
+                format!("round {}", attempt.round),
+                egui::Color32::WHITE,
+                SOFT,
+            );
+            if let (Some(start), Some(end)) = (candidate.started, candidate.ended) {
                 theme::chip(
                     ui,
-                    providers::short(&candidate.model),
-                    egui::Color32::WHITE,
-                    INK,
-                );
-                theme::chip(
-                    ui,
-                    format!("asked to {}", words::plain_focus(&candidate.label)),
-                    egui::Color32::WHITE,
-                    INK,
-                );
-                theme::chip(
-                    ui,
-                    format!("round {}", attempt.round),
+                    format!("{:.1} s", end - start),
                     egui::Color32::WHITE,
                     SOFT,
                 );
-                if let (Some(start), Some(end)) = (candidate.started, candidate.ended) {
-                    theme::chip(
-                        ui,
-                        format!("{:.1} s", end - start),
-                        egui::Color32::WHITE,
-                        SOFT,
-                    );
-                }
-            });
-            if let Some(scores) = &candidate.scores {
-                let failing = live::failing(scores, &checks);
-                if !failing.is_empty() {
-                    ui.label(theme::small(
-                        "Checks still below the pass line in this attempt:",
-                    ));
-                    ui.horizontal_wrapped(|ui| {
-                        for (name, score, floor) in failing {
-                            theme::chip(
-                                ui,
-                                format!("{name} {score:.2}/{floor:.2}"),
-                                AMBER_WASH,
-                                AMBER,
-                            );
-                        }
-                    });
-                }
-            }
-            if !candidate.text.is_empty() {
-                let (added, removed) = theme::change_counts(&base, &candidate.text);
-                ui.label(theme::small(format!(
-                    "{} added · {} removed",
-                    words::count(added, "word"),
-                    words::count(removed, "word")
-                )));
-                let job = self.cache.diff(&base, &candidate.text, 14.5);
-                theme::card(ui, |ui| {
-                    ui.add(egui::Label::new(job).wrap());
-                });
             }
         });
-        if close {
-            self.selected = None;
+        if let Some(scores) = &candidate.scores {
+            let failing = live::failing(scores, &checks);
+            if !failing.is_empty() {
+                ui.label(theme::small(
+                    "Checks still below the pass line in this attempt:",
+                ));
+                ui.horizontal_wrapped(|ui| {
+                    for (name, score, floor) in failing {
+                        theme::chip(
+                            ui,
+                            format!("{name} {score:.2}/{floor:.2}"),
+                            AMBER_WASH,
+                            AMBER,
+                        );
+                    }
+                });
+            }
+        }
+        if !candidate.text.is_empty() {
+            let (added, removed) = theme::change_counts(&base, &candidate.text);
+            ui.label(theme::small(format!(
+                "{} added · {} removed",
+                words::count(added, "word"),
+                words::count(removed, "word")
+            )));
+            let job = self.cache.diff(&base, &candidate.text, 14.5);
+            theme::card(ui, |ui| {
+                theme::diff_label(ui, job, &base, &candidate.text);
+            });
         }
     }
 
     fn parts_list(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         let checks = live::checks(Some(snapshot));
         let parts = live::parts(snapshot);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             theme::heading(ui, "Parts");
             self.term(ui, "best version", "best");
             ui.checkbox(&mut self.show_changes, "show changes");
@@ -1109,7 +1068,7 @@ impl Studio {
             } else {
                 theme::plain_job(&part.text, FontId::proportional(15.0), INK)
             };
-            let response = egui::Frame::new()
+            egui::Frame::new()
                 .fill(CARD)
                 .corner_radius(12)
                 .inner_margin(14)
@@ -1119,13 +1078,15 @@ impl Studio {
                 ))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let name = if part.name.is_empty() {
                             "Your text".to_owned()
                         } else {
                             capitalized(&part.name)
                         };
-                        ui.label(RichText::new(name).strong().color(INK));
+                        if ui.selectable_label(focused, name).clicked() {
+                            self.focus_part = Some(part.name.clone());
+                        }
                         let (text, ink) = if part.passed {
                             ("✓ passes every check".to_owned(), TEAL)
                         } else if part.scores.is_empty() {
@@ -1142,7 +1103,8 @@ impl Studio {
                         };
                         ui.label(RichText::new(text).color(ink));
                         ui.label(theme::small(format!(
-                            "· {attempts} attempts, {live_now} in progress"
+                            "· {}, {live_now} in progress",
+                            words::count(attempts, "attempt")
                         )));
                         if part.done && !part.passed && !part.why.is_empty() {
                             ui.label(theme::small(format!("· resting: {}", part.why)));
@@ -1160,13 +1122,12 @@ impl Studio {
                             }
                         });
                     }
-                    ui.add(egui::Label::new(job).wrap());
-                })
-                .response
-                .interact(egui::Sense::click());
-            if response.clicked() {
-                self.focus_part = Some(part.name.clone());
-            }
+                    if self.show_changes {
+                        theme::diff_label(ui, job, &part.source, &part.text);
+                    } else {
+                        ui.add(egui::Label::new(job).wrap());
+                    }
+                });
             ui.add_space(6.0);
         }
     }
@@ -1177,11 +1138,10 @@ impl Studio {
         let empty = Scores::new();
         let scores = snapshot.map_or(&empty, |s| &s.scores);
         let baseline = snapshot.map_or(&empty, |s| &s.baseline);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             theme::heading(ui, &format!("The {} checks", checks.len()));
             self.term(ui, "what is a check?", "check");
             self.term(ui, "pass line", "passline");
-            ui.label(theme::small("Grey tick: where your original text started."));
         });
         let mut groups: Vec<&str> = Vec::new();
         for check in &checks {
@@ -1189,26 +1149,19 @@ impl Studio {
                 groups.push(&check.group);
             }
         }
-        ui.columns(3, |columns| {
-            for (index, group) in groups.iter().enumerate() {
-                let column = &mut columns[index % 3];
-                theme::card(column, |ui| {
-                    ui.label(
-                        RichText::new(words::plain_group(group))
-                            .strong()
-                            .color(INDIGO),
+        theme::columns(ui, "checks", groups.len(), 3, 255.0, |ui, index| {
+            let group = groups[index];
+            theme::card(ui, |ui| {
+                theme::heading(ui, words::plain_group(group));
+                for check in checks.iter().filter(|check| check.group == group) {
+                    board_row(
+                        ui,
+                        check,
+                        scores.get(&check.id).copied(),
+                        baseline.get(&check.id).copied(),
                     );
-                    for check in checks.iter().filter(|check| check.group == *group) {
-                        board_row(
-                            ui,
-                            check,
-                            scores.get(&check.id).copied(),
-                            baseline.get(&check.id).copied(),
-                        );
-                    }
-                });
-                column.add_space(8.0);
-            }
+                }
+            });
         });
     }
 
@@ -1260,29 +1213,18 @@ impl Studio {
                 } else {
                     Mark::Waiting
                 };
-                ui.horizontal(|ui| {
-                    match state {
-                        Mark::Working => {
-                            ui.spinner();
-                        }
-                        Mark::Done => {
-                            ui.label(RichText::new("✓").size(16.0).color(TEAL));
-                        }
-                        Mark::Failed => {
-                            ui.label(RichText::new("×").size(16.0).color(ROSE));
-                        }
-                        Mark::Waiting => {
-                            ui.label(RichText::new("○").size(16.0).color(SOFT));
-                        }
-                    }
-                    let ink = match state {
-                        Mark::Working => INDIGO,
-                        Mark::Done => TEAL,
-                        Mark::Failed => ROSE,
-                        Mark::Waiting => SOFT,
-                    };
-                    ui.label(RichText::new(*item).size(15.5).color(ink));
-                });
+                let (status, ink) = match state {
+                    Mark::Working => ("Checking", INDIGO),
+                    Mark::Done => ("Complete", TEAL),
+                    Mark::Failed => ("Failed", ROSE),
+                    Mark::Waiting if skipped => ("Skipped", SOFT),
+                    Mark::Waiting => ("Waiting", SOFT),
+                };
+                ui.label(
+                    RichText::new(format!("{status}: {item}"))
+                        .size(15.5)
+                        .color(ink),
+                );
             }
             if !verifying && !finished {
                 ui.add_space(4.0);
@@ -1302,6 +1244,7 @@ impl Studio {
             self.empty_run(ui, "Your result");
             return;
         };
+        theme::title(ui, "Your result");
         let (headline, explanation) =
             words::outcome_words(&snapshot.outcome_code, &snapshot.status);
         let passed = snapshot.outcome_code == "PASS";
@@ -1316,7 +1259,8 @@ impl Studio {
             .inner_margin(18)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(headline).size(24.0).strong().color(ink));
+                let outcome = ui.label(RichText::new(headline).size(24.0).strong().color(ink));
+                theme::live_status(&outcome, headline, snapshot.status == "error");
                 ui.add(egui::Label::new(RichText::new(explanation).color(INK)).wrap());
                 if !snapshot.outcome.is_empty() {
                     ui.collapsing("Technical detail", |ui| {
@@ -1363,12 +1307,24 @@ impl Studio {
             (format!("{before} → {after}"), "words", shorter),
             (
                 snapshot.iteration.max(1).to_string(),
-                "rounds",
-                format!("{attempts} attempts in {}", clock(snapshot.elapsed)),
+                if snapshot.iteration.max(1) == 1 {
+                    "round"
+                } else {
+                    "rounds"
+                },
+                format!(
+                    "{} in {}",
+                    words::count(attempts, "attempt"),
+                    clock(snapshot.elapsed)
+                ),
             ),
             (
                 self.tracker.improvements().to_string(),
-                "improvements kept",
+                if self.tracker.improvements() == 1 {
+                    "improvement kept"
+                } else {
+                    "improvements kept"
+                },
                 format!("{rejected} thrown away"),
             ),
             (
@@ -1381,17 +1337,16 @@ impl Studio {
                 ),
             ),
         ];
-        ui.columns(4, |columns| {
-            for (column, (value, name, caption)) in columns.iter_mut().zip(tiles) {
-                theme::card(column, |ui| {
-                    ui.label(RichText::new(value).size(22.0).strong().color(INK));
-                    ui.label(RichText::new(name).strong().color(SOFT));
-                    ui.label(theme::small(caption));
-                });
-            }
+        theme::columns(ui, "result-metrics", tiles.len(), 4, 155.0, |ui, index| {
+            let (value, name, caption) = &tiles[index];
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(value.as_str()).size(22.0).strong().color(INK));
+                ui.label(RichText::new(*name).strong().color(SOFT));
+                ui.label(theme::small(caption));
+            });
         });
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let copy = ui.add(theme::primary("Copy result", INDIGO));
             if copy.clicked() {
                 self.act(ui.ctx(), Action::CopyResult);
@@ -1414,18 +1369,15 @@ impl Studio {
         });
         if let Some(run) = &self.run {
             let folder = run.out_dir.display().to_string();
-            ui.horizontal(|ui| {
-                let label = ui.add(
-                    egui::Label::new(theme::small("Run folder ⓘ")).sense(egui::Sense::hover()),
-                );
-                self.tip(&label, "folder");
+            ui.horizontal_wrapped(|ui| {
+                self.term(ui, "Run folder", "folder");
                 if ui.link(&folder).clicked() {
                     self.act(ui.ctx(), Action::OpenRunFolder);
                 }
             });
         }
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             theme::heading(ui, "Before and after");
             ui.checkbox(&mut self.show_changes, "mark changes in the result");
         });
@@ -1438,21 +1390,27 @@ impl Studio {
         } else {
             theme::plain_job(&result, FontId::proportional(15.0), INK)
         };
-        ui.columns(2, |columns| {
-            theme::card(&mut columns[0], |ui| {
-                theme::eyebrow(ui, "BEFORE · spotted phrases highlighted");
-                ui.add(
-                    egui::Label::new(theme::marked_job(
-                        &source,
-                        &spans,
-                        FontId::proportional(15.0),
-                    ))
-                    .wrap(),
-                );
-            });
-            theme::card(&mut columns[1], |ui| {
-                ui.label(RichText::new("AFTER").small().strong().color(TEAL));
-                ui.add(egui::Label::new(after_job).wrap());
+        let mut after_job = Some(after_job);
+        theme::columns(ui, "before-after", 2, 2, 330.0, |ui, index| {
+            theme::card(ui, |ui| {
+                if index == 0 {
+                    theme::eyebrow(ui, "BEFORE · spotted phrases highlighted");
+                    ui.add(
+                        egui::Label::new(theme::marked_job(
+                            &source,
+                            &spans,
+                            FontId::proportional(15.0),
+                        ))
+                        .wrap(),
+                    );
+                } else if let Some(job) = after_job.take() {
+                    theme::eyebrow(ui, "AFTER");
+                    if self.show_changes {
+                        theme::diff_label(ui, job, &source, &result);
+                    } else {
+                        ui.add(egui::Label::new(job).wrap());
+                    }
+                }
             });
         });
         ui.add_space(8.0);
@@ -1464,7 +1422,7 @@ impl Studio {
                 ui.label(RichText::new("None of the spotted phrases were removed.").color(SOFT));
             }
             for phrase in removed.iter().take(40) {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("✂  “{}”", phrase.text)).color(INK));
                     ui.label(theme::small(words::check_name(
                         &phrase.check,
@@ -1487,62 +1445,31 @@ enum Mark {
 
 fn board_row(ui: &mut egui::Ui, check: &Check, score: Option<f64>, baseline: Option<f64>) {
     let score = score.filter(|s| live::valid_score(*s));
-    let passes = score.is_some_and(|s| s >= check.floor);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 31.0), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    let name_ink = match score {
-        Some(_) if !passes => ROSE,
-        _ => INK,
+    let (label, ink) = match score {
+        Some(score) if score >= check.floor => (format!("Pass · score {score:.2}"), TEAL),
+        Some(score) => (format!("Below pass line · score {score:.2}"), ROSE),
+        None => ("Not scored yet".to_owned(), SOFT),
     };
-    painter.text(
-        rect.left_top(),
-        egui::Align2::LEFT_TOP,
-        check.name(),
-        FontId::proportional(12.5),
-        name_ink,
-    );
-    let bar = Rect::from_min_max(
-        pos2(rect.left(), rect.top() + 19.0),
-        pos2(rect.right() - 40.0, rect.top() + 26.0),
-    );
-    painter.rect_filled(bar, 4, egui::Color32::from_gray(232));
-    if let Some(score) = score {
-        let mut filled = bar;
-        filled.set_width(bar.width() * score.clamp(0.0, 1.0) as f32);
-        painter.rect_filled(filled, 4, if passes { TEAL } else { ROSE });
-        painter.text(
-            pos2(rect.right(), bar.center().y),
-            egui::Align2::RIGHT_CENTER,
-            if passes { "pass" } else { "below" },
-            FontId::proportional(10.5),
-            if passes { TEAL } else { ROSE },
+    ui.push_id(&check.id, |ui| {
+        let line = format!("{label} · pass line {:.2}", check.floor);
+        egui::CollapsingHeader::new(check.name()).show(ui, |ui| {
+            ui.label(check.meaning());
+            if !check.fix.is_empty() {
+                theme::caption(
+                    ui,
+                    format!("When it fails, helpers are told: {}", check.fix),
+                );
+            }
+        });
+        ui.label(
+            RichText::new(match baseline.filter(|s| live::valid_score(*s)) {
+                Some(start) => format!("{line} · original {start:.2}"),
+                None => line,
+            })
+            .color(ink),
         );
-    }
-    if let Some(start) = baseline.filter(|s| live::valid_score(*s)) {
-        let x = bar.left() + bar.width() * start as f32;
-        painter.line_segment(
-            [pos2(x, bar.top() - 2.0), pos2(x, bar.bottom() + 2.0)],
-            Stroke::new(2.0, egui::Color32::from_gray(150)),
-        );
-    }
-    let x = bar.left() + bar.width() * check.floor as f32;
-    painter.line_segment(
-        [pos2(x, bar.top() - 3.0), pos2(x, bar.bottom() + 3.0)],
-        Stroke::new(2.0, INK),
-    );
-    let score_text = score.map_or_else(|| "not scored yet".to_owned(), |s| format!("{s:.2}"));
-    let start_text = baseline.map_or_else(String::new, |s| format!(" · started at {s:.2}"));
-    let fix = if check.fix.is_empty() {
-        String::new()
-    } else {
-        format!("\n\nWhen it fails, helpers are told: {}", check.fix)
-    };
-    response.on_hover_text(format!(
-        "{}\n\nScore {score_text} · pass line {:.2}{start_text}{fix}",
-        check.meaning(),
-        check.floor
-    ));
+        ui.add_space(4.0);
+    });
 }
 
 fn capitalized(text: &str) -> String {
@@ -1562,7 +1489,7 @@ fn clock(seconds: f64) -> String {
 }
 
 /// What the engine is doing, in plain words.
-fn phase_words(snapshot: &Snapshot) -> String {
+pub(super) fn phase_words(snapshot: &Snapshot) -> String {
     let phase = snapshot.phase.as_str();
     if snapshot.is_finished() {
         words::outcome_words(&snapshot.outcome_code, &snapshot.status)

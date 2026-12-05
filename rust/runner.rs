@@ -466,6 +466,16 @@ pub struct Run {
     result: Option<Result<String, String>>,
 }
 impl Run {
+    #[cfg(test)]
+    pub(crate) fn completed_fixture(state: engine::RunState, out_dir: PathBuf) -> Self {
+        Self {
+            state,
+            out_dir,
+            handle: None,
+            result: None,
+        }
+    }
+
     pub fn alive(&self) -> bool {
         self.handle.as_ref().is_some_and(|h| !h.is_finished())
     }

@@ -12,6 +12,8 @@ A parameter is one question about the text. A floor is the lowest score that a p
 
 Run `deslop` to open the desktop app. Paste your text, choose **Add a helper** to pick a writer model, then choose **Start**. The app remembers your team for the next draft. The app sends text to OpenRouter for the judge and to the providers for your writers. It also saves the input in a run folder on your computer. Providers can charge for a run. The app shows the cost it records. Press **⌘.** (Ctrl+. on Windows and Linux) to stop after the current round.
 
+Use Tab and Shift+Tab to move between controls. Open **Find an action** with ⌘K (Ctrl+K on Windows and Linux). The journey becomes a menu in narrow windows, with **Live story** and the glossary below the current step. See the [keyboard reference](docs/reference/keys.md).
+
 - [Quick start for the app](docs/quick-start/app.md) shows how to install it, set your OpenRouter key, and run your first text.
 - [Quick start for the command line](docs/quick-start/cli.md) shows how to edit a file with your saved writer team.
 - [Learn](docs/learn/why.md) teaches the concepts in order: writers and the judge, parameters and floors, units, tries, the search, acceptance.

@@ -159,32 +159,27 @@ pub const STAGE_NAMES: [&str; 5] = [
     "Your result",
 ];
 
-/// The tour: a title, a body and the region it highlights.
-pub const TOUR: &[(&str, &str, usize)] = &[
+/// The tour presents one topic at a time.
+pub const TOUR: &[(&str, &str)] = &[
     (
         "Your journey",
-        "These five steps take you from pasting text to keeping the result. Ticks show what is done, and you can click any step you have reached.",
-        0,
+        "These five steps take you from pasting text to keeping the result. The journey shows what is current or done. Choose any step you have reached.",
     ),
     (
         "Explain this",
-        "Hover anything underlined or marked ⓘ and this panel explains it in plain words. The glossary lists every term.",
-        1,
+        "Choose an information button (ⓘ) to open a definition. The glossary lists the terms and keyboard shortcuts.",
     ),
     (
         "Your workspace",
         "The main area changes with each step. It always shows the step you are on.",
-        2,
     ),
     (
         "Live story",
         "While the helpers work, each attempt is told here as a short story: who tried what, and what happened.",
-        3,
     ),
     (
         "Need anything?",
-        "The ⌘K button finds any action by name. You can restart this tour from the top bar at any time.",
-        0,
+        "Find an action (⌘K) searches the command list. You can restart this tour from the top bar at any time.",
     ),
 ];
 
@@ -450,8 +445,11 @@ mod tests {
     }
 
     #[test]
-    fn tour_regions_and_stage_keys_are_explained() {
-        assert!(TOUR.iter().all(|(_, _, region)| *region < 4));
+    fn tour_and_stage_keys_are_explained() {
+        assert!(
+            TOUR.iter()
+                .all(|(title, body)| !title.is_empty() && !body.is_empty())
+        );
         for key in STAGE_KEYS {
             assert!(explanation(key).is_some());
         }
