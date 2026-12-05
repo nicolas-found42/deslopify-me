@@ -89,6 +89,14 @@ impl Client {
         )
     }
 
+    pub fn start_with_id(&self, id: Uuid, request: &StartRun) -> Result<RunCreated, ClientError> {
+        self.json(
+            self.http
+                .put(format!("{}/v1/runs/{id}", self.address()))
+                .json(request),
+        )
+    }
+
     pub fn status(&self, id: &str) -> Result<RunStatus, ClientError> {
         self.json(self.http.get(self.run_url(id)?))
     }

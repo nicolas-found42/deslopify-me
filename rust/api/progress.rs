@@ -22,6 +22,9 @@ pub struct RunProgress {
     pub n_frozen: usize,
     pub cands: Vec<AttemptProgress>,
     pub prev_cands: Vec<AttemptProgress>,
+    /// Absent on services that predate explicit acceptance records.
+    #[serde(default)]
+    pub accepted_attempts: Option<crate::engine::AcceptedAttempts>,
     pub calls_gen: usize,
     pub calls_jev: usize,
     pub cost_gen: f64,
@@ -53,6 +56,7 @@ impl RunProgress {
             n_frozen: s.n_frozen,
             cands: s.cands.iter().map(AttemptProgress::from).collect(),
             prev_cands: s.prev_cands.iter().map(AttemptProgress::from).collect(),
+            accepted_attempts: Some(s.accepted_attempts.clone()),
             calls_gen: s.calls_gen,
             calls_jev: s.calls_jev,
             cost_gen: s.cost_gen,

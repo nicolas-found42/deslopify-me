@@ -108,6 +108,20 @@ impl WriterStats {
     }
 }
 
+/// The engine assigns candidate numbers within each round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+pub struct AttemptKey {
+    pub round: usize,
+    pub candidate: usize,
+}
+
+/// Full candidate details are only available for the two most recent rounds.
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
+pub struct AcceptedAttempts {
+    pub total: usize,
+    pub keys: Vec<AttemptKey>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub cfg: Value,
@@ -133,6 +147,7 @@ pub struct Snapshot {
     /// The previous round's candidates as they ended, kept for one round so a viewer
     /// that polls between rounds still sees how each attempt finished.
     pub prev_cands: Vec<Candidate>,
+    pub accepted_attempts: AcceptedAttempts,
     pub rounds: Vec<Value>,
     pub cost_jev: f64,
     pub cost_gen: f64,

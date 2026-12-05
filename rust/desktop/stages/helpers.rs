@@ -47,6 +47,52 @@ impl Studio {
             "Each helper suggests rewrites. A separate checker judges them, so helpers never approve their own work. Your team is remembered for next time.",
         );
         ui.add_space(4.0);
+        theme::card(ui, |ui| {
+            let retry = self.has_unconfirmed_start() && !locked;
+            let problems = self.setup.problems(&self.draft.text);
+            theme::heading(ui, "Ready to start?");
+            ui.horizontal_wrapped(|ui| {
+                let start = ui.add_enabled(
+                    (problems.is_empty() || retry) && !locked,
+                    theme::primary(if retry { "Retry start" } else { "Start" }, TEAL),
+                );
+                if start.clicked() {
+                    self.act(ui.ctx(), Action::Start);
+                }
+
+                let testing = self.setup.testing();
+                let test = egui::Button::new(if testing {
+                    "Testing…"
+                } else {
+                    "Test my helpers"
+                });
+                if ui
+                    .add_enabled(!testing && !self.setup.unique_members().is_empty(), test)
+                    .on_hover_text(
+                        "Optional. Each helper edits a short sentence to check that it responds.",
+                    )
+                    .clicked()
+                {
+                    self.act(ui.ctx(), Action::TestHelpers);
+                }
+                if locked {
+                    theme::status(ui, "Starting the editing run…", SOFT, false);
+                }
+            });
+            if retry && self.start_problem.is_none() {
+                theme::caption(ui, "Retry start uses the previous draft and helpers.");
+            }
+            if !retry && !problems.is_empty() && self.run.is_none() {
+                ui.add_space(4.0);
+                for problem in &problems {
+                    ui.add(egui::Label::new(RichText::new(problem).color(ROSE)).wrap());
+                }
+            }
+            if let Some(problem) = &self.start_problem {
+                theme::status(ui, problem, ROSE, true);
+            }
+        });
+        ui.add_space(8.0);
         let mut remove = None;
         let count = self.setup.team.len();
         theme::columns(ui, "helper-team", count + 1, 2, 315.0, |ui, index| {
@@ -132,79 +178,6 @@ impl Studio {
                         ),
                     }
                     self.term(ui, "Checker cost", "cost");
-                }
-            });
-        });
-        ui.add_space(8.0);
-        theme::card(ui, |ui| {
-            theme::heading(ui, "Ready to start?");
-            let problems = self.setup.problems();
-            let has_text = !crate::preservation::is_blank(&self.setup.draft);
-            let has_team = !self.setup.team.is_empty();
-            let priced = self
-                .setup
-                .team
-                .iter()
-                .chain(self.setup.fallback.iter())
-                .all(|member| member.billing() != "unpriced");
-            let members = self.setup.unique_members();
-            let tested = !members.is_empty()
-                && members.iter().all(|member| {
-                    matches!(
-                        self.setup.status.get(&member.spec()),
-                        Some(TestStatus::Finished(HelperTest::Passed { .. }))
-                    )
-                });
-            for (ok, text, optional) in [
-                (has_text, "Text to improve", false),
-                (has_team, "At least one helper", false),
-                (priced, "Every helper has a price", false),
-                (tested, "Helpers tested (optional)", true),
-            ] {
-                let (mark, ink) = if ok {
-                    ("Ready", TEAL)
-                } else if optional {
-                    ("Optional", SOFT)
-                } else {
-                    ("Needed", ROSE)
-                };
-                ui.label(RichText::new(format!("{mark}: {text}")).color(ink));
-            }
-            if !problems.is_empty() && self.run.is_none() {
-                ui.add_space(4.0);
-                for problem in &problems {
-                    ui.add(egui::Label::new(RichText::new(problem).color(ROSE)).wrap());
-                }
-            }
-            if let Some(problem) = &self.start_problem {
-                ui.add(egui::Label::new(RichText::new(problem).color(ROSE)).wrap());
-            }
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                let testing = self.setup.testing();
-                let test = egui::Button::new(if testing {
-                    "Testing…"
-                } else {
-                    "Test my helpers"
-                });
-                if ui
-                    .add_enabled(!testing && !members.is_empty(), test)
-                    .on_hover_text(
-                        "Each helper edits one short sentence so you can see it answers.",
-                    )
-                    .clicked()
-                {
-                    self.act(ui.ctx(), Action::TestHelpers);
-                }
-                let start = ui.add_enabled(
-                    problems.is_empty() && !locked,
-                    theme::primary("Start  ▶", TEAL),
-                );
-                if start.clicked() {
-                    self.act(ui.ctx(), Action::Start);
-                }
-                if locked {
-                    ui.label(theme::small("A run is in progress."));
                 }
             });
         });

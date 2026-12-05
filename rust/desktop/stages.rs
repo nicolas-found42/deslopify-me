@@ -11,11 +11,12 @@ pub(super) use work::PipelineMotion;
 use super::{
     live::{self, Spotted},
     setup::STUDIO_PROFILE,
-    text::Comparison,
-    theme, words,
+    text::{self, Comparison},
+    words,
 };
 use crate::api::RunProgress;
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     hash::{Hash, Hasher},
 };
@@ -34,7 +35,7 @@ pub struct Cache {
     pub spotted: Vec<Spotted>,
     pub parts: Vec<DraftPart>,
     removed: Option<(u64, Vec<Spotted>)>,
-    diffs: HashMap<(u64, u32), Comparison>,
+    diffs: HashMap<u64, Option<OnceCell<Comparison>>>,
 }
 
 fn hash_of(parts: &[&str]) -> u64 {
@@ -78,14 +79,26 @@ impl Cache {
         &self.removed.as_ref().expect("just filled").1
     }
 
-    fn comparison(&mut self, old: &str, new: &str, size: f32) -> &Comparison {
-        let key = (hash_of(&[old, new]), size.to_bits());
+    fn comparison_slot(&mut self, old: &str, new: &str) -> Option<&OnceCell<Comparison>> {
+        let key = hash_of(&[old, new]);
         if self.diffs.len() > 400 {
             self.diffs.clear();
         }
         self.diffs
             .entry(key)
-            .or_insert_with(|| Comparison::new(old, new, theme::manuscript(size)))
+            .or_insert_with(|| text::diff_fits(old, new).then(OnceCell::new))
+            .as_ref()
+    }
+
+    fn can_mark_changes(&mut self, old: &str, new: &str) -> bool {
+        self.comparison_slot(old, new).is_some()
+    }
+
+    fn comparison(&mut self, old: &str, new: &str) -> Option<&Comparison> {
+        Some(
+            self.comparison_slot(old, new)?
+                .get_or_init(|| Comparison::new(old, new)),
+        )
     }
 }
 
@@ -125,6 +138,22 @@ pub(super) fn phase_words(snapshot: &RunProgress) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checking_availability_leaves_the_cached_diff_uncomputed() {
+        let mut cache = Cache::default();
+        assert!(cache.can_mark_changes("before", "after"));
+        assert!(
+            cache
+                .comparison_slot("before", "after")
+                .unwrap()
+                .get()
+                .is_none()
+        );
+        let first = cache.comparison("before", "after").unwrap() as *const Comparison;
+        let second = cache.comparison("before", "after").unwrap() as *const Comparison;
+        assert_eq!(first, second);
+    }
 
     #[test]
     fn clock_shows_hours_when_needed() {

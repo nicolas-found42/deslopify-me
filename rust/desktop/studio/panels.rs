@@ -29,8 +29,7 @@ impl Studio {
                             ui,
                             &format!("Actions  {}", words::keys("⌘K")),
                             self.palette.is_some(),
-                        )
-                        .accessible_name("Find an action");
+                        );
                         if commands.clicked() {
                             self.palette = Some(Palette::default());
                         }
@@ -114,7 +113,7 @@ impl Studio {
                             let current = step == self.stage;
                             let done = self.step_done(step);
                             let warn = step == 1
-                                && !self.setup.problems().is_empty()
+                                && !self.setup.problems(&self.draft.text).is_empty()
                                 && self.run.is_none();
                             let marker = if done && !current {
                                 "✓".into()
@@ -204,7 +203,7 @@ impl Studio {
         let finished = self.finished();
         match step {
             0 => {
-                !crate::preservation::is_blank(&self.setup.draft)
+                !crate::preservation::is_blank(&self.draft.text)
                     && (self.stage > 0 || self.run.is_some())
             }
             1 => self.run.is_some(),
@@ -220,8 +219,8 @@ impl Studio {
     }
 
     fn subtitles(&self) -> [String; 5] {
-        let words_in_draft = crate::preservation::word_count(&self.setup.draft);
-        let problems = self.setup.problems().len();
+        let words_in_draft = crate::preservation::word_count(&self.draft.text);
+        let problems = self.setup.problems(&self.draft.text).len();
         let helpers = self.setup.team.len();
         let snapshot = self.snapshot.as_ref();
         [
@@ -260,7 +259,7 @@ impl Studio {
 
     // ---- left: Explain this -----------------------------------------------------------
 
-    pub(super) fn explainer(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn reserve_explainer(&mut self, ui: &mut egui::Ui) -> egui::Ui {
         let panel = egui::Panel::left("explain")
             .exact_size(238.0)
             .resizable(false)
@@ -271,15 +270,20 @@ impl Studio {
                     .stroke(Stroke::new(1.0, LINE)),
             )
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .animated(false)
-                    .id_salt("explain-sidebar")
-                    .show(ui, |ui| {
-                        self.explainer_content(ui);
-                        theme::follow_focus(ui);
-                    });
+                ui.new_child(egui::UiBuilder::new().id_salt("explain-content"))
             });
         self.tour_regions[1] = panel.response.rect;
+        panel.inner
+    }
+
+    pub(super) fn explainer(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .animated(false)
+            .id_salt("explain-sidebar")
+            .show(ui, |ui| {
+                self.explainer_content(ui);
+                theme::follow_focus(ui);
+            });
     }
 
     fn explainer_content(&mut self, ui: &mut egui::Ui) {
@@ -358,7 +362,7 @@ impl Studio {
 
     // ---- right: the live story ---------------------------------------------------------
 
-    pub(super) fn story(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn reserve_story(&mut self, ui: &mut egui::Ui) -> egui::Ui {
         let panel = egui::Panel::right("story")
             .exact_size(300.0)
             .resizable(false)
@@ -369,10 +373,15 @@ impl Studio {
                     .stroke(Stroke::new(1.0, LINE)),
             )
             .show(ui, |ui| {
-                theme::heading(ui, "Live story");
-                self.story_content(ui);
+                ui.new_child(egui::UiBuilder::new().id_salt("story-content"))
             });
         self.tour_regions[3] = panel.response.rect;
+        panel.inner
+    }
+
+    pub(super) fn story(&mut self, ui: &mut egui::Ui) {
+        theme::heading(ui, "Live story");
+        self.story_content(ui);
     }
 
     fn story_content(&mut self, ui: &mut egui::Ui) {
@@ -432,7 +441,18 @@ impl Studio {
             .stick_to_bottom(true)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if entries.is_empty() {
+                let missing_improvements = if self.filter == StoryFilter::Improvements {
+                    self.tracker.improvements().saturating_sub(entries.len())
+                } else {
+                    0
+                };
+                if missing_improvements > 0 {
+                    ui.label(theme::small(format!(
+                        "Details for {} from earlier rounds are unavailable.",
+                        words::count(missing_improvements, "improvement")
+                    )));
+                }
+                if entries.is_empty() && missing_improvements == 0 {
                     ui.label(RichText::new("No attempts match this filter yet.").color(SOFT));
                 }
                 if hidden > 0 {
@@ -455,11 +475,19 @@ impl Studio {
                         .as_ref()
                         .map(|scores| live::failing(scores, &checks).len())
                         .or(candidate.n_fail);
-                    let selected = self.selected == Some(attempt.id);
                     let body = live::story(candidate, became_best, fails_after);
-                    let label = format!("Attempt {}: {body}", attempt.id + 1);
+                    let number = attempt.id + 1;
                     ui.push_id(attempt.id, |ui| {
-                        let response = ui.selectable_label(selected, label);
+                        theme::heading(ui, &format!("Attempt {number}"));
+                        ui.add(egui::Label::new(body).wrap());
+                        let label = if candidate.text.is_empty() {
+                            "View attempt"
+                        } else {
+                            "View changes"
+                        };
+                        let response = ui
+                            .button(label)
+                            .accessible_name(format!("{label} for attempt {number}"));
                         if response.clicked() {
                             if self.dock.is_some() {
                                 self.focus_in_dock = Some(response.id);
@@ -467,6 +495,7 @@ impl Studio {
                             select = Some((attempt.id, candidate.unit.clone()));
                         }
                     });
+                    ui.add_space(8.0);
                 }
                 theme::follow_focus(ui);
             });

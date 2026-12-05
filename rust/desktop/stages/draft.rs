@@ -1,6 +1,6 @@
 //! The draft editor and draft analysis.
 
-use crate::desktop::studio::{Action, Studio};
+use crate::desktop::studio::{Action, DraftMode, Studio};
 use crate::desktop::text;
 use crate::desktop::theme::{self, AMBER, INDIGO, INDIGO_WASH, INK, LINE, SOFT};
 use crate::desktop::words;
@@ -9,28 +9,30 @@ use eframe::egui::{self, RichText, Stroke, vec2};
 impl Studio {
     pub(in crate::desktop) fn text_stage(&mut self, ui: &mut egui::Ui) {
         let running = self.running();
-        self.cache.refresh(&self.setup.draft);
+        self.cache.refresh(&self.draft.text);
         theme::title(ui, "Your text");
         theme::caption(
             ui,
-            "Paste it, type it, open a file, or drop a file on this window. Highlighted phrases are what the checks will most likely flag.",
+            "Open, drop, or paste a draft. Highlights show phrases the checks may flag.",
         );
         ui.horizontal_wrapped(|ui| {
             if ui
-                .selectable_label(!self.editing, "Show spotted phrases")
+                .add_enabled(
+                    !self.draft.text.is_empty(),
+                    egui::Button::selectable(!self.draft.is_editing(), "Show spotted phrases"),
+                )
                 .clicked()
             {
-                self.editing = false;
+                self.draft.mode = DraftMode::Preview;
             }
             if ui
                 .add_enabled(
                     !running,
-                    egui::Button::selectable(self.editing, "Edit text"),
+                    egui::Button::selectable(self.draft.is_editing(), "Edit text"),
                 )
                 .clicked()
             {
-                self.editing = true;
-                self.focus_editor = true;
+                self.draft.mode = DraftMode::FocusEditor;
             }
             if ui
                 .add_enabled(!running, egui::Button::new("Open a file…"))
@@ -40,22 +42,12 @@ impl Studio {
             }
             if ui
                 .add_enabled(
-                    !running && !self.setup.draft.is_empty(),
+                    !running && !self.draft.text.is_empty(),
                     egui::Button::new("Clear"),
                 )
                 .clicked()
             {
-                self.setup.draft.clear();
-                self.editing = true;
-                self.focus_editor = true;
-            }
-            let ready = !crate::preservation::is_blank(&self.setup.draft);
-            if ui
-                .add_enabled(ready, theme::primary("Next: choose your helpers →", INDIGO))
-                .clicked()
-            {
-                self.editing = false;
-                self.stage = 1;
+                self.act(ui.ctx(), Action::ClearDraft);
             }
         });
         ui.add_space(8.0);
@@ -74,6 +66,20 @@ impl Studio {
             });
         } else {
             self.draft_sheet(ui, running);
+        }
+        ui.add_space(8.0);
+        let ready = !crate::preservation::is_blank(&self.draft.text);
+        if ui
+            .add_enabled(
+                ready && !running,
+                theme::primary("Next: choose your helpers →", INDIGO),
+            )
+            .clicked()
+        {
+            self.draft.mode = DraftMode::Preview;
+            self.stage = 1;
+        }
+        if ui.available_width() < 690.0 {
             ui.add_space(8.0);
             self.spotted_phrases(ui);
         }
@@ -125,13 +131,11 @@ impl Studio {
         });
     }
 
-    // ---- step 2: your helpers -----------------------------------------------------------
-
     fn draft_sheet(&mut self, ui: &mut egui::Ui, running: bool) {
         theme::sheet(ui, |ui| {
             theme::eyebrow(
                 ui,
-                if self.editing {
+                if self.draft.is_editing() {
                     "DRAFT · EDITING"
                 } else {
                     "DRAFT"
@@ -139,45 +143,74 @@ impl Studio {
             );
             ui.separator();
             ui.add_space(8.0);
-            let font = theme::manuscript(21.0);
-            let editor = egui::Id::unique("studio-draft");
-            if self.editing || self.setup.draft.is_empty() {
-                let edit = egui::TextEdit::multiline(&mut self.setup.draft)
-                    .id(editor)
-                    .font(font)
-                    .hint_text("Paste or type the text you want to improve…")
-                    .desired_rows(12)
-                    .desired_width(f32::INFINITY)
-                    .frame(egui::Frame::NONE);
-                let response = ui.add_enabled(!running, edit).accessible_name("Draft text");
-                if std::mem::take(&mut self.focus_editor) {
-                    response.request_focus();
-                }
-                if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        response.rect.expand(5.0),
-                        6,
-                        Stroke::new(1.5, theme::FOCUS),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-            } else {
-                ui.set_min_height(230.0);
-                let spans: Vec<_> = self
-                    .cache
-                    .spotted
-                    .iter()
-                    .map(|phrase| (phrase.start, phrase.end))
-                    .collect();
-                let job = text::marked_job(&self.setup.draft, &spans, font);
-                let response = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
-                if response.double_clicked() && !running {
-                    self.editing = true;
-                    ui.memory_mut(|memory| memory.request_focus(editor));
-                }
-                response.on_hover_text("Double-click to edit");
-            }
+            let height = (ui.ctx().content_rect().height() * 0.28).clamp(110.0, 245.0);
+            egui::ScrollArea::vertical()
+                .id_salt(self.draft.widget_id("manuscript"))
+                .animated(false)
+                .max_height(height)
+                .min_scrolled_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.draft_text(ui, running, height);
+                    theme::follow_focus(ui);
+                });
         });
+    }
+
+    fn draft_text(&mut self, ui: &mut egui::Ui, running: bool, height: f32) {
+        let font = theme::manuscript(21.0);
+        let editor = self.draft.widget_id("studio-draft");
+        if self.draft.is_editing() || self.draft.text.is_empty() {
+            let mut layouter = |ui: &egui::Ui, draft: &dyn egui::TextBuffer, width: f32| {
+                let mut job = text::plain_job(draft.as_str(), font.clone(), INK);
+                job.wrap.max_width = width;
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            let response = egui::Frame::NONE
+                .inner_margin(6)
+                .show(ui, |ui| {
+                    let edit = egui::TextEdit::multiline(&mut self.draft.text)
+                        .id(editor)
+                        .font(font.clone())
+                        .layouter(&mut layouter)
+                        .hint_text("Paste or type the text you want to improve…")
+                        .desired_rows(1)
+                        .min_size(vec2(0.0, height - 12.0))
+                        .desired_width(ui.available_width())
+                        .frame(egui::Frame::NONE);
+                    ui.add_enabled(!running, edit).accessible_name("Draft text")
+                })
+                .inner;
+            if matches!(self.draft.mode, DraftMode::FocusEditor)
+                && response.enabled()
+                && ui.memory(|memory| memory.top_modal_layer().is_none())
+            {
+                self.draft.mode = DraftMode::Edit;
+                response.request_focus();
+            }
+            if response.has_focus() {
+                ui.painter().rect_stroke(
+                    response.rect.expand(5.0),
+                    6,
+                    Stroke::new(1.5, theme::FOCUS),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        } else {
+            let spans: Vec<_> = self
+                .cache
+                .spotted
+                .iter()
+                .map(|phrase| (phrase.start, phrase.end))
+                .collect();
+            let job = text::marked_job(&self.draft.text, &spans, font);
+            let response = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
+            let activate = response.clicked() && response.interact_pointer_pos().is_none();
+            if !running && (response.double_clicked() || activate) {
+                self.draft.mode = DraftMode::FocusEditor;
+            }
+            response.on_hover_text("Double-click to edit");
+        }
     }
 
     fn spotted_phrases(&self, ui: &mut egui::Ui) {

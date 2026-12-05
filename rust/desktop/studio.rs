@@ -1,18 +1,23 @@
 //! The studio window: journey bar, Explain panel, live story, modals and the tour.
 
 mod dialogs;
+mod draft;
+
+pub(super) use draft::DraftMode;
+use draft::{Draft, DraftReplacement};
 mod panels;
+mod starts;
 
 use super::{
     live::{self, Tracker},
     picker::Picker,
-    run::{Event as RunEvent, Run},
+    run::{Event as RunEvent, Run, Submission},
     setup::Setup,
     theme::{self, AMBER, BG, INDIGO, INDIGO_WASH, INK, ROSE, SOFT},
     words,
 };
 use crate::{
-    api::{Client, RunProgress, StartRun, StopMode},
+    api::{Client, RunProgress, StopMode},
     runner,
 };
 use eframe::egui::{self, Rect, Response, RichText};
@@ -47,6 +52,7 @@ enum Dialog {
     Picker,
     Palette,
     Quit,
+    ReplaceDraft,
     Tour,
     Explanation,
     Attempt,
@@ -57,6 +63,7 @@ enum Dialog {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
     OpenFile,
+    ClearDraft,
     AddHelpers,
     ChooseBackup,
     TestHelpers,
@@ -114,6 +121,7 @@ pub struct Studio {
     pub(super) setup: Setup,
     client: Option<Client>,
     pub(super) run: Option<Run>,
+    pending_start: Option<Arc<Submission>>,
     pub(super) snapshot: Option<Arc<RunProgress>>,
     pub(super) tracker: Tracker,
     pub(super) stage: usize,
@@ -125,10 +133,10 @@ pub struct Studio {
     tour_regions: [Rect; 4],
     explanation: Option<&'static str>,
     dialog: Option<Dialog>,
+    pub(super) draft: Draft,
+    draft_replacement: Option<DraftReplacement>,
     return_focus: Option<egui::Id>,
     pub(super) filter: StoryFilter,
-    pub(super) editing: bool,
-    pub(super) focus_editor: bool,
     pub(super) show_changes: bool,
     pub(super) selected: Option<usize>,
     pub(super) focus_part: Option<String>,
@@ -149,12 +157,13 @@ pub struct Studio {
 
 impl Studio {
     pub fn new(settings: &Value) -> Self {
-        let setup = Setup::new(settings, "");
+        let setup = Setup::new(settings);
         let first_time = setup.team.is_empty();
         Self {
             setup,
             client: None,
             run: None,
+            pending_start: None,
             snapshot: None,
             tracker: Tracker::default(),
             stage: 0,
@@ -166,10 +175,10 @@ impl Studio {
             tour_regions: [Rect::NOTHING; 4],
             explanation: None,
             dialog: None,
+            draft: Draft::default(),
+            draft_replacement: None,
             return_focus: None,
             filter: StoryFilter::All,
-            editing: true,
-            focus_editor: false,
             show_changes: true,
             selected: None,
             focus_part: None,
@@ -245,6 +254,8 @@ impl Studio {
     fn current_dialog(&self) -> Option<Dialog> {
         if self.confirm_quit {
             Some(Dialog::Quit)
+        } else if self.draft_replacement.is_some() {
+            Some(Dialog::ReplaceDraft)
         } else if self.picker.is_some() {
             Some(Dialog::Picker)
         } else if self.palette.is_some() {
@@ -360,12 +371,11 @@ impl Studio {
         self.tour_regions.fill(Rect::NOTHING);
         let journey_focus = self.journey(ui, wide);
         self.feedback(ui);
-        if wide && (self.show_story.unwrap_or(self.snapshot.is_some()) || self.tour == Some(3)) {
-            self.story(ui);
-        }
-        if wide && (self.show_explain || self.tour == Some(1)) {
-            self.explainer(ui);
-        }
+        let story = (wide
+            && (self.show_story.unwrap_or(self.snapshot.is_some()) || self.tour == Some(3)))
+        .then(|| self.reserve_story(ui));
+        let explain = (wide && (self.show_explain || self.tour == Some(1)))
+            .then(|| self.reserve_explainer(ui));
         let central = egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -373,6 +383,7 @@ impl Studio {
                     .inner_margin(if wide { 18 } else { 10 }),
             )
             .show(ui, |ui| {
+                theme::visible_scrollbars(ui);
                 egui::ScrollArea::vertical()
                     .animated(false)
                     .id_salt(("stage", self.stage))
@@ -396,6 +407,13 @@ impl Studio {
                     });
             });
         self.tour_regions[2] = central.response.rect;
+        // The rails reserve their space before the main pane, then register their controls after it.
+        if let Some(mut explain) = explain {
+            self.explainer(&mut explain);
+        }
+        if let Some(mut story) = story {
+            self.story(&mut story);
+        }
         journey_focus
     }
 
@@ -406,12 +424,7 @@ impl Studio {
         }
         while let Some(event) = self.run.as_ref().and_then(|run| run.events.try_recv().ok()) {
             match event {
-                RunEvent::Started(id) => {
-                    if let Some(run) = &mut self.run {
-                        run.id = Some(id);
-                    }
-                    self.save_team();
-                }
+                RunEvent::Started(id) => self.start_confirmed(id),
                 RunEvent::Status(status) => {
                     if let Some(run) = &mut self.run {
                         run.out_dir = Some(status.run_folder);
@@ -431,9 +444,7 @@ impl Studio {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 }
-                RunEvent::StartFailed(error) => {
-                    self.leave_run(ctx, error);
-                }
+                RunEvent::StartFailed(failure) => self.start_failed(ctx, failure),
                 RunEvent::Lost => {
                     self.leave_run(ctx, "The editing service no longer has this run. Your draft is ready to run again.".into());
                 }
@@ -516,17 +527,48 @@ impl Studio {
         }
         match read_draft(path) {
             Ok(text) => {
-                self.setup.draft = crate::normalize_newlines(&text);
-                self.editing = false;
-                self.stage = 0;
-                self.replace_run(None);
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
                     |name| name.to_string_lossy().into_owned(),
                 );
-                self.notify(format!("Opened {name}."), Severity::Info);
+                self.request_draft_replacement(DraftReplacement::File {
+                    text: crate::normalize_newlines(&text),
+                    name,
+                });
             }
             Err(message) => self.notify(message, Severity::Error),
+        }
+    }
+
+    fn request_draft_replacement(&mut self, replacement: DraftReplacement) {
+        if self.running() {
+            return;
+        }
+        if self.draft.needs_confirmation(&replacement) {
+            self.draft_replacement = Some(replacement);
+        } else {
+            self.replace_draft(replacement);
+        }
+    }
+
+    fn replace_draft(&mut self, replacement: DraftReplacement) {
+        let (text, mode, opened) = match replacement {
+            DraftReplacement::File { text, name } => (text, DraftMode::Preview, Some(name)),
+            DraftReplacement::Clear => {
+                self.draft.open(String::new(), DraftMode::FocusEditor);
+                self.notice = None;
+                return;
+            }
+            DraftReplacement::Fresh => (String::new(), DraftMode::FocusEditor, None),
+            DraftReplacement::Result(text) => (text, DraftMode::FocusEditor, None),
+        };
+        self.replace_run(None);
+        self.draft.open(text, mode);
+        self.notice = None;
+        self.pinned_term = None;
+        self.stage = 0;
+        if let Some(name) = opened {
+            self.notify(format!("Opened {name}."), Severity::Info);
         }
     }
 
@@ -542,6 +584,7 @@ impl Studio {
                     self.load_draft(&path);
                 }
             }
+            Action::ClearDraft => self.request_draft_replacement(DraftReplacement::Clear),
             Action::AddHelpers | Action::ChooseBackup => {
                 if self.running() {
                     return;
@@ -614,14 +657,10 @@ impl Studio {
             Action::SaveResult => self.save_result(),
             Action::EditAndRerun => {
                 if let Some(text) = self.result_text() {
-                    self.reset(text);
+                    self.request_draft_replacement(DraftReplacement::Result(text));
                 }
             }
-            Action::StartFresh => {
-                if !self.running() {
-                    self.reset(String::new());
-                }
-            }
+            Action::StartFresh => self.request_draft_replacement(DraftReplacement::Fresh),
             Action::OpenRunFolder => {
                 if let Some(folder) = self.run.as_ref().and_then(|run| run.out_dir.as_ref()) {
                     match reqwest::Url::from_file_path(folder) {
@@ -656,15 +695,6 @@ impl Studio {
         }
     }
 
-    fn reset(&mut self, draft: String) {
-        self.replace_run(None);
-        self.setup.draft = draft;
-        self.editing = true;
-        self.focus_editor = true;
-        self.pinned_term = None;
-        self.stage = 0;
-    }
-
     fn replace_run(&mut self, run: Option<Run>) {
         self.run = run;
         self.snapshot = None;
@@ -683,43 +713,6 @@ impl Studio {
                 step <= stage && (step >= 2 || !self.running())
             }
             _ => step <= 1,
-        }
-    }
-
-    pub(super) fn start(&mut self) {
-        if self.running() {
-            return;
-        }
-        let problems = self.setup.problems();
-        if !problems.is_empty() {
-            self.stage = if crate::preservation::is_blank(&self.setup.draft) {
-                0
-            } else {
-                1
-            };
-            self.start_problem = None;
-            self.notify(problems[0].clone(), Severity::Warning);
-            return;
-        }
-        let Some(client) = self.client.clone() else {
-            self.start_problem = Some("The editing API is unavailable.".into());
-            self.stage = 1;
-            return;
-        };
-        let request = StartRun {
-            text: self.setup.draft.clone(),
-            team: Some(self.setup.team.clone()),
-            backup: self.setup.fallback.clone(),
-        };
-        match Run::start(client, request) {
-            Ok(run) => {
-                self.replace_run(Some(run));
-                self.tour = None;
-            }
-            Err(error) => {
-                self.start_problem = Some(error);
-                self.stage = 1;
-            }
         }
     }
 
@@ -769,14 +762,16 @@ impl Studio {
         egui::Panel::top("feedback")
             .frame(egui::Frame::new().fill(fill).inner_margin(6))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     dismiss = ui
                         .button("Dismiss")
                         .accessible_name("Dismiss message")
                         .clicked();
                     egui::ScrollArea::vertical()
                         .id_salt("feedback-text")
-                        .max_height(62.0)
+                        .animated(false)
+                        .max_height((ui.ctx().content_rect().height() * 0.42).clamp(72.0, 120.0))
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             theme::status(
                                 ui,
@@ -807,8 +802,11 @@ pub(super) fn read_draft(path: &Path) -> Result<String, String> {
             "This file is not plain text. Export it as UTF-8 plain text and open the exported file."
                 .into(),
         ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(
+            "This file could not be found. Open it from its current location.".into(),
+        ),
         Err(error) => Err(format!(
-            "Cannot open this file. {}.",
+            "Cannot open this file. {}. Check that you can read the file, then open it again.",
             crate::os_reason(&error)
         )),
     }
@@ -880,7 +878,7 @@ mod tests {
         assert!(
             read_draft(&folder.path().join("missing.txt"))
                 .unwrap_err()
-                .contains("Cannot open")
+                .contains("Open it from its current location")
         );
     }
 

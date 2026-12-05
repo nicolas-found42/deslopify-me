@@ -3,6 +3,7 @@
 mod client;
 mod helpers;
 mod progress;
+mod starts;
 
 pub use client::{Client, ClientError};
 pub use helpers::{HelperTest, ProviderReadiness};
@@ -125,6 +126,7 @@ struct Service {
     authorization: String,
     defaults: RunDefaults,
     runs: Mutex<HashMap<String, Entry>>,
+    starts: starts::StartRequests,
 }
 
 impl Drop for Service {
@@ -144,8 +146,13 @@ impl Drop for Service {
 
 fn router(service: Arc<Service>) -> Router {
     Router::new()
-        .route("/v1/runs", post(create_run))
-        .route("/v1/runs/{id}", get(run_status).delete(forget_run))
+        .route("/v1/runs", post(starts::create_run))
+        .route(
+            "/v1/runs/{id}",
+            get(run_status)
+                .delete(forget_run)
+                .put(starts::create_identified_run),
+        )
         .route("/v1/runs/{id}/stop", post(stop_run))
         .route("/v1/runs/{id}/result", get(run_result))
         .route("/v1/runs/{id}/events", get(run_events))
@@ -176,42 +183,6 @@ async fn authorize(State(service): State<Arc<Service>>, request: Request, next: 
         return error(StatusCode::UNAUTHORIZED, "A valid API token is required.").into_response();
     }
     next.run(request).await
-}
-
-async fn create_run(
-    State(service): State<Arc<Service>>,
-    Json(input): Json<StartRun>,
-) -> ApiResult<(StatusCode, Json<RunCreated>)> {
-    blocking("Could not start the run.", move || {
-        if input.team.is_none() && input.backup.is_some() {
-            return Err(error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Supply a team to specify a backup helper.",
-            ));
-        }
-        let (settings, folder) = if let Some((settings, folder)) = &service.defaults.study {
-            (settings.clone(), Some(folder.as_path()))
-        } else {
-            let mut settings = input
-                .team
-                .as_deref()
-                .map_or_else(runner::load_settings, |team| {
-                    runner::editing_settings(team, input.backup.as_ref())
-                });
-            settings["profile"] = json!(EDITING_PROFILE);
-            (settings, None)
-        };
-        let run = runner::start(&settings, &input.text, folder)
-            .map_err(|message| error(StatusCode::UNPROCESSABLE_ENTITY, message))?;
-        let id = Uuid::new_v4().to_string();
-        service
-            .runs
-            .lock()
-            .expect("run store")
-            .insert(id.clone(), Entry { run, result: None });
-        Ok((StatusCode::CREATED, Json(RunCreated { id })))
-    })
-    .await
 }
 
 async fn run_status(
@@ -370,6 +341,7 @@ fn serve(
         authorization: format!("Bearer {token}"),
         defaults,
         runs: Mutex::new(HashMap::new()),
+        starts: Default::default(),
     });
     let result = runtime.block_on(serve_router(listener, router(service), shutdown));
     runtime.shutdown_background();
@@ -539,6 +511,7 @@ mod tests {
             authorization: format!("Bearer {token}"),
             defaults: RunDefaults::default(),
             runs: Mutex::new(HashMap::from([(id.clone(), Entry { run, result: None })])),
+            starts: Default::default(),
         }));
         let listener = listen(0).unwrap();
         let client = Client::new(

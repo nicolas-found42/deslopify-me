@@ -138,66 +138,98 @@ pub struct Tracker {
     done: Vec<Attempt>,
     current: Vec<Attempt>,
     round: usize,
+    next_id: usize,
+    accepted_total: Option<usize>,
     verifying_seen: bool,
 }
 
 impl Tracker {
     pub fn observe(&mut self, snapshot: &RunProgress) {
-        self.verifying_seen |= snapshot.phase.starts_with("verifying");
         let round = snapshot.iteration.max(1);
-        let parts = parts(snapshot);
-        let became_best = |candidate: &AttemptProgress| {
-            candidate.status == "scored"
-                && !candidate.text.is_empty()
-                && parts
-                    .iter()
-                    .any(|part| part.name == candidate.unit && part.text == candidate.text)
-        };
-        if round != self.round {
-            // Prefer the engine's record of how the last round ended over our last look.
-            for attempt in &mut self.current {
-                if let Some(ended) = snapshot
-                    .prev_cands
-                    .iter()
-                    .find(|candidate| candidate.k == attempt.candidate.k)
-                {
-                    attempt.candidate = ended.clone();
-                    attempt.became_best |= became_best(ended);
-                }
+        if round < self.round {
+            return;
+        }
+        self.verifying_seen |= snapshot.phase.starts_with("verifying");
+        let accepted = snapshot.accepted_attempts.as_ref();
+        self.accepted_total = accepted.map(|attempts| attempts.total);
+
+        // A snapshot only carries full candidates for its own round and the one before it.
+        if round > self.round {
+            let previous_round = round - 1;
+            if self.round < previous_round {
+                self.finish_round();
             }
-            for mut attempt in self.current.drain(..) {
-                if attempt.candidate.status == "queued" {
-                    continue;
+            if !snapshot.prev_cands.is_empty() {
+                self.observe_round(
+                    previous_round,
+                    &snapshot.prev_cands,
+                    &snapshot.units,
+                    accepted,
+                );
+            }
+            self.finish_round();
+        }
+        self.observe_round(round, &snapshot.cands, &snapshot.units, accepted);
+    }
+
+    fn observe_round(
+        &mut self,
+        round: usize,
+        candidates: &[AttemptProgress],
+        parts: &[crate::api::PartProgress],
+        accepted: Option<&crate::engine::AcceptedAttempts>,
+    ) {
+        let mut previous: std::collections::HashMap<_, _> = self
+            .current
+            .drain(..)
+            .filter(|attempt| attempt.round == round)
+            .map(|attempt| (attempt.candidate.k, attempt))
+            .collect();
+        self.round = round;
+        for candidate in candidates {
+            let previous = previous.remove(&candidate.k);
+            let id = match &previous {
+                Some(attempt) => attempt.id,
+                None => {
+                    let id = self.next_id;
+                    self.next_id += 1;
+                    id
                 }
-                // Seen last while still working: the round ended without it.
+            };
+            let became_best = match accepted {
+                Some(accepted) => accepted.keys.contains(&crate::engine::AttemptKey {
+                    round,
+                    candidate: candidate.k,
+                }),
+                None => {
+                    previous.is_some_and(|attempt| attempt.became_best)
+                        || (candidate.status == "scored"
+                            && !candidate.text.is_empty()
+                            && parts.iter().any(|part| {
+                                part.name == candidate.unit && part.text == candidate.text
+                            }))
+                }
+            };
+            self.current.push(Attempt {
+                id,
+                round,
+                candidate: candidate.clone(),
+                became_best,
+            });
+        }
+    }
+
+    fn finish_round(&mut self) {
+        self.done
+            .extend(self.current.drain(..).filter_map(|mut attempt| {
+                if attempt.candidate.status == "queued" {
+                    return None;
+                }
                 if attempt.candidate.in_progress() && attempt.candidate.ended.is_none() {
                     attempt.candidate.ended = attempt.candidate.started.or(Some(0.0));
                 }
-                attempt.id = self.done.len();
-                self.done.push(attempt);
-            }
-            self.round = round;
-        }
-        let base = self.done.len();
-        let previous = std::mem::take(&mut self.current);
-        self.current = snapshot
-            .cands
-            .iter()
-            .enumerate()
-            .map(|(index, candidate)| {
-                let known = previous
-                    .iter()
-                    .find(|attempt| attempt.candidate.k == candidate.k)
-                    .map(|attempt| attempt.became_best);
-                let became_best = known.unwrap_or_else(|| became_best(candidate));
-                Attempt {
-                    id: base + index,
-                    round,
-                    candidate: candidate.clone(),
-                    became_best,
-                }
-            })
-            .collect();
+                Some(attempt)
+            }));
     }
 
     /// Every attempt so far, oldest first, without the ones still queued.
@@ -217,9 +249,11 @@ impl Tracker {
     }
 
     pub fn improvements(&self) -> usize {
-        self.attempts()
-            .filter(|attempt| attempt.became_best)
-            .count()
+        self.accepted_total.unwrap_or_else(|| {
+            self.attempts()
+                .filter(|attempt| attempt.became_best)
+                .count()
+        })
     }
 
     /// Whether the final check read the whole text. A stopped run records a lighter
@@ -479,7 +513,13 @@ mod tests {
             ..RunProgress::default()
         };
         let mut tracker = Tracker::default();
+        let mut in_progress = snapshot.clone();
+        in_progress.cands[0].status = "generating".into();
+        in_progress.units[0].text = "One.".into();
+        tracker.observe(&in_progress);
+        assert_eq!(tracker.improvements(), 0);
         tracker.observe(&snapshot);
+        assert_eq!(tracker.improvements(), 1);
         // The next round reuses the same candidate numbers.
         snapshot.iteration = 3;
         snapshot.cands = vec![candidate(0, "generating", "generating")];
@@ -507,6 +547,60 @@ mod tests {
         tracker.observe(&snapshot);
         let stale = tracker.attempt(3).expect("archived attempt");
         assert_eq!(ending(&stale.candidate), Some(Ending::Interrupted));
+    }
+
+    #[test]
+    fn skipped_rounds_keep_candidate_identity_and_authoritative_improvements() {
+        use crate::engine::{AcceptedAttempts, AttemptKey};
+
+        let mut tracker = Tracker::default();
+        let mut first = candidate(0, "generating", "generating");
+        first.model = "writer:first".into();
+        tracker.observe(&RunProgress {
+            iteration: 1,
+            cands: vec![first],
+            accepted_attempts: Some(AcceptedAttempts::default()),
+            ..RunProgress::default()
+        });
+
+        let mut second = candidate(0, "scored", "scoring");
+        second.model = "writer:second".into();
+        second.text = "Round two text.".into();
+        let mut third = candidate(0, "scored", "scoring");
+        third.model = "writer:third".into();
+        third.text = second.text.clone();
+        tracker.observe(&RunProgress {
+            iteration: 3,
+            prev_cands: vec![second],
+            cands: vec![third],
+            units: vec![PartProgress {
+                name: "part 1".into(),
+                text: "Round two text.".into(),
+                ..PartProgress::default()
+            }],
+            accepted_attempts: Some(AcceptedAttempts {
+                total: 2,
+                keys: vec![AttemptKey {
+                    round: 2,
+                    candidate: 0,
+                }],
+            }),
+            ..RunProgress::default()
+        });
+
+        let attempts: Vec<_> = tracker
+            .attempts()
+            .map(|a| (a.round, a.candidate.model.as_str(), a.became_best))
+            .collect();
+        assert_eq!(
+            attempts,
+            [
+                (1, "writer:first", false),
+                (2, "writer:second", true),
+                (3, "writer:third", false)
+            ]
+        );
+        assert_eq!(tracker.improvements(), 2);
     }
 
     #[test]

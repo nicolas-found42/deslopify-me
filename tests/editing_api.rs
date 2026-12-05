@@ -131,3 +131,57 @@ fn standalone_restart_returns_typed_not_found_for_the_old_run() {
         assert_eq!(error.status(), Some(reqwest::StatusCode::NOT_FOUND));
     }
 }
+
+#[test]
+fn keyed_starts_replay_the_same_run_across_concurrent_requests_and_after_forget() {
+    let directory = Scratch::new("keyed-start");
+    let editor = EditingApi::start(&directory.0, |_| {});
+    let key = uuid::Uuid::new_v4();
+    let original = StartRun {
+        text: "```text\nprotected only\n```\n".into(),
+        team: Some(vec![Member::from_spec("openrouter:fixture").with_price(
+            Some(0.),
+            Some(0.),
+            false,
+        )]),
+        backup: None,
+    };
+    let barrier = std::sync::Barrier::new(2);
+    let (first, second) = std::thread::scope(|scope| {
+        let start = || {
+            barrier.wait();
+            editor.client.start_with_id(key, &original).unwrap()
+        };
+        let first = scope.spawn(start);
+        let second = start();
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(first.id, second.id);
+    assert_eq!(fs::read_dir(directory.0.join("runs")).unwrap().count(), 1);
+
+    let mut other = original.clone();
+    other.text.push('\n');
+    let conflict = editor.client.start_with_id(key, &other).unwrap_err();
+    assert_eq!(conflict.status(), Some(reqwest::StatusCode::CONFLICT));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while editor.client.status(&first.id).unwrap().running {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    editor.client.forget(&first.id).unwrap();
+    assert_eq!(
+        editor.client.start_with_id(key, &original).unwrap().id,
+        first.id
+    );
+    assert_eq!(fs::read_dir(directory.0.join("runs")).unwrap().count(), 1);
+    assert_ne!(
+        editor
+            .client
+            .start_with_id(uuid::Uuid::new_v4(), &original)
+            .unwrap()
+            .id,
+        first.id
+    );
+    assert_eq!(fs::read_dir(directory.0.join("runs")).unwrap().count(), 2);
+}

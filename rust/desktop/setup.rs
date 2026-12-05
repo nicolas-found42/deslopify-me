@@ -24,7 +24,6 @@ type Lookup = Receiver<Result<Option<ModelInfo>, ClientError>>;
 type Readiness = Receiver<Result<Vec<ProviderReadiness>, ClientError>>;
 
 pub struct Setup {
-    pub draft: String,
     pub team: Vec<Member>,
     pub fallback: Option<Member>,
     pub status: HashMap<String, TestStatus>,
@@ -38,7 +37,7 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(settings: &Value, text: &str) -> Self {
+    pub fn new(settings: &Value) -> Self {
         let mut team: Vec<Member> =
             serde_json::from_value(settings["team"].clone()).unwrap_or_default();
         let mut fallback: Option<Member> =
@@ -51,7 +50,6 @@ impl Setup {
             }
         }
         Self {
-            draft: crate::normalize_newlines(text),
             team,
             fallback,
             status: HashMap::new(),
@@ -76,9 +74,9 @@ impl Setup {
     }
 
     /// The draft and team fields Studio can validate before contacting the service.
-    pub fn problems(&self) -> Vec<String> {
+    pub fn problems(&self, draft: &str) -> Vec<String> {
         let mut problems = Vec::new();
-        if crate::preservation::is_blank(&self.draft) {
+        if crate::preservation::is_blank(draft) {
             problems.push("Type, paste or open the text to improve.".into());
         }
         if self.team.is_empty() {
@@ -285,10 +283,20 @@ impl Setup {
                             self.readiness =
                                 status.into_iter().map(|p| (p.id.clone(), p)).collect();
                         }
-                        Ok(Err(error)) => self.readiness_error = Some(error.to_string()),
+                        Ok(Err(ClientError::Transport(_) | ClientError::InvalidResponse(_))) => {
+                            self.readiness_error = Some(
+                                "Could not check helper connections. Copy your draft before reopening Studio."
+                                    .into(),
+                            );
+                        }
+                        Ok(Err(error)) => {
+                            self.readiness_error = Some(format!(
+                                "{error} Copy your draft before reopening Studio with the corrected settings."
+                            ));
+                        }
                         Err(_) => {
                             self.readiness_error =
-                                Some("The provider readiness check did not finish.".into())
+                                Some("Could not check helper connections. Select Test my helpers to try again.".into())
                         }
                     }
                 }
@@ -360,7 +368,7 @@ mod tests {
     fn backup_edits_apply_to_every_copy_of_the_same_model() {
         let writer = priced("groq:writer");
         let settings = runner::editing_settings(&[writer.clone(), writer.clone()], None);
-        let mut setup = Setup::new(&settings, "Draft.");
+        let mut setup = Setup::new(&settings);
         setup.set_fallback(Some(writer.with_price(Some(1.0), Some(2.0), false)));
         assert!(setup.team.iter().all(|member| member.price_in == Some(1.0)));
         setup.set_price("groq:writer", (Some(0.0), Some(0.0), false));
@@ -378,7 +386,7 @@ mod tests {
     fn changing_a_writer_clears_its_old_test() {
         let writer = priced("groq:writer");
         let settings = runner::editing_settings(std::slice::from_ref(&writer), None);
-        let mut setup = Setup::new(&settings, "Draft.");
+        let mut setup = Setup::new(&settings);
         setup.status.insert(
             writer.spec(),
             TestStatus::Finished(HelperTest::Passed {
@@ -397,7 +405,7 @@ mod tests {
     fn removing_the_last_copy_forgets_its_status() {
         let writer = priced("groq:writer");
         let settings = runner::editing_settings(std::slice::from_ref(&writer), None);
-        let mut setup = Setup::new(&settings, "Draft.");
+        let mut setup = Setup::new(&settings);
         setup.status.insert(writer.spec(), TestStatus::Testing);
         setup.remove(0);
         assert!(setup.status.is_empty());
@@ -407,8 +415,8 @@ mod tests {
     #[test]
     fn problems_are_plain_and_list_the_missing_text_first() {
         let settings = runner::editing_settings(&[], None);
-        let setup = Setup::new(&settings, "  ");
-        let problems = setup.problems();
+        let setup = Setup::new(&settings);
+        let problems = setup.problems("  ");
         assert_eq!(problems[0], "Type, paste or open the text to improve.");
         assert!(problems.contains(&"Add at least one helper.".to_owned()));
         assert!(problems.iter().all(|problem| !problem.contains("Ctrl+N")));
@@ -421,7 +429,7 @@ mod tests {
         for incoming in [json!("general"), json!("academic"), Value::Null] {
             let mut settings = defaults.clone();
             settings["profile"] = incoming;
-            let setup = Setup::new(&settings, "Draft.");
+            let setup = Setup::new(&settings);
             let settings = setup.settings();
             assert_eq!(settings["profile"], "academic");
             assert_eq!(settings["team"][0]["model"], "writer");

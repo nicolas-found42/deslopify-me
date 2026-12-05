@@ -15,6 +15,7 @@ use serde_json::json;
 use std::{collections::HashSet, time::Duration};
 
 pub(super) struct RoundWin {
+    pub candidate: usize,
     pub summary: Value,
     pub previous_scores: Scores,
     pub change: String,
@@ -159,6 +160,10 @@ impl<A: EngineApi> Context<'_, A> {
                     String::new()
                 }
             );
+            snapshot
+                .accepted_attempts
+                .keys
+                .retain(|key| key.round + 1 == iteration);
             snapshot.prev_cands = std::mem::replace(&mut snapshot.cands, candidates);
             snapshot.spotlight = None;
         }
@@ -261,9 +266,9 @@ impl<A: EngineApi> Context<'_, A> {
         active: &[usize],
         mut scored: Vec<Vec<Candidate>>,
         throttled: bool,
-    ) -> (Option<RoundWin>, usize) {
+    ) -> (Vec<RoundWin>, usize) {
         let mut total_valid = 0;
-        let mut win = None;
+        let mut wins = Vec::new();
         for index in active {
             let island = &mut islands[*index];
             let valid = &mut scored[*index];
@@ -301,7 +306,8 @@ impl<A: EngineApi> Context<'_, A> {
                 island.change.clone_from(&winner.change);
                 let before = n_failing(&previous.scores, &self.floors);
                 let after = winner.n_fail.unwrap();
-                win = Some(RoundWin {
+                wins.push(RoundWin {
+                    candidate: winner.k,
                     summary: json!({
                         "model": winner.model, "label": winner.label, "unit": island.name,
                         "before": before, "after": after,
@@ -377,7 +383,7 @@ impl<A: EngineApi> Context<'_, A> {
             }
             island.record_best(&self.floors);
         }
-        (win, total_valid)
+        (wins, total_valid)
     }
 
     pub(super) fn round_record(
@@ -446,7 +452,7 @@ impl<A: EngineApi> Context<'_, A> {
             for island in islands.iter_mut().filter(|island| !island.done) {
                 self.settle(island, reopened, iteration).await?;
             }
-            self.publish(&islands, None)?;
+            self.publish(&islands, Vec::new())?;
             let ready_to_recheck = self.config.endless
                 && reopened
                 && islands.iter().all(|island| island.passing || island.passed)
@@ -635,9 +641,9 @@ impl<A: EngineApi> Context<'_, A> {
                     self.pause(wait).await;
                 }
             }
-            let (win, valid) = self.select_elite(&mut islands, &active, scored, mostly_throttled);
-            let accepted = win.is_some();
-            self.publish(&islands, win)?;
+            let (wins, valid) = self.select_elite(&mut islands, &active, scored, mostly_throttled);
+            let accepted = !wins.is_empty();
+            self.publish(&islands, wins)?;
             self.round_record(iteration, &islands, accepted, valid, json!({
                 "seconds": round(self.state.now() - began, 2), "tries": planned, "outcomes": outcomes,
                 "writers": writers, "dead_streak": dead, "cut": cut,

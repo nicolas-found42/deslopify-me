@@ -7,6 +7,7 @@ fn format(font: &FontId, color: Color32) -> TextFormat {
     TextFormat {
         font_id: font.clone(),
         color,
+        line_height: Some((font.size * 1.4).ceil()),
         ..Default::default()
     }
 }
@@ -50,33 +51,37 @@ enum Change {
 
 /// Larger inputs skip the word diff and show the new text plainly.
 const DIFF_CELLS: usize = 6_000_000;
+pub(super) const DIFF_UNAVAILABLE: &str = "Change marks are unavailable for text this long.";
+
+fn token_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut previous = None;
+    text.char_indices().filter_map(move |(index, ch)| {
+        let space = Some(ch.is_whitespace());
+        (std::mem::replace(&mut previous, space) != space).then_some(index)
+    })
+}
 
 fn tokens(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut space = None;
-    for (index, ch) in text.char_indices() {
-        let is_space = ch.is_whitespace();
-        if space.is_some_and(|previous| previous != is_space) {
-            out.push(&text[start..index]);
-            start = index;
-        }
-        space = Some(is_space);
+    let mut starts = token_starts(text).peekable();
+    let mut tokens = Vec::new();
+    while let Some(start) = starts.next() {
+        tokens.push(&text[start..starts.peek().copied().unwrap_or(text.len())]);
     }
-    if start < text.len() {
-        out.push(&text[start..]);
-    }
-    out
+    tokens
+}
+
+pub(super) fn diff_fits(before: &str, after: &str) -> bool {
+    let rows = token_starts(before).count() + 1;
+    let cols = token_starts(after).count() + 1;
+    rows.saturating_mul(cols) <= DIFF_CELLS
 }
 
 /// A word-level diff that keeps the original spacing and line breaks.
-fn word_diff(old: &str, new: &str) -> Option<Vec<(Change, String)>> {
+fn word_diff(old: &str, new: &str) -> Vec<(Change, String)> {
     let a = tokens(old);
     let b = tokens(new);
     let (n, m) = (a.len(), b.len());
-    if (n + 1).saturating_mul(m + 1) > DIFF_CELLS {
-        return None;
-    }
+    debug_assert!((n + 1).saturating_mul(m + 1) <= DIFF_CELLS);
     let mut table = vec![0u32; (n + 1) * (m + 1)];
     let at = |i: usize, j: usize| i * (m + 1) + j;
     for i in (0..n).rev() {
@@ -109,81 +114,80 @@ fn word_diff(old: &str, new: &str) -> Option<Vec<(Change, String)>> {
     }
     a[i..].iter().for_each(|token| push(Change::Removed, token));
     b[j..].iter().for_each(|token| push(Change::Added, token));
-    Some(out)
+    out
 }
 
-/// The visual and accessible renderings of one word comparison.
+/// Font-independent change runs. The caller checks the diff budget before constructing one.
 pub(super) struct Comparison {
-    job: LayoutJob,
-    spoken: Option<String>,
-    added: usize,
-    removed: usize,
+    changes: Vec<(Change, String)>,
+    spoken: String,
+    counts: (usize, usize),
 }
 
 impl Comparison {
-    pub(super) fn new(before: &str, after: &str, font: FontId) -> Self {
-        let mut comparison = Self {
-            job: LayoutJob::default(),
-            spoken: None,
-            added: 0,
-            removed: 0,
-        };
-        let Some(changes) = word_diff(before, after) else {
-            comparison.job = plain_job(after, font, INK);
-            return comparison;
-        };
-
+    pub(super) fn new(before: &str, after: &str) -> Self {
+        let changes = word_diff(before, after);
         let mut spoken = String::new();
+        let mut counts = (0, 0);
+        for (kind, chunk) in &changes {
+            match kind {
+                Change::Same => spoken.push_str(chunk),
+                Change::Added => {
+                    counts.0 += chunk.split_whitespace().count();
+                    spoken.push_str(&format!(" [Added: {}] ", chunk.trim()));
+                }
+                Change::Removed => {
+                    counts.1 += chunk.split_whitespace().count();
+                    spoken.push_str(&format!(" [Removed: {}] ", chunk.trim()));
+                }
+            }
+        }
+        Self {
+            changes,
+            spoken,
+            counts,
+        }
+    }
+
+    fn job(&self, font: FontId) -> LayoutJob {
+        let mut job = LayoutJob::default();
         let mut previous = Change::Same;
-        for (kind, chunk) in changes {
+        for (kind, chunk) in &self.changes {
             if matches!(
                 (previous, kind),
                 (Change::Removed, Change::Added) | (Change::Added, Change::Removed)
-            ) && !comparison.job.text.ends_with(char::is_whitespace)
+            ) && !job.text.ends_with(char::is_whitespace)
                 && !chunk.starts_with(char::is_whitespace)
             {
-                comparison.job.append(" ", 0.0, format(&font, INK));
+                job.append(" ", 0.0, format(&font, INK));
             }
-            previous = kind;
+            previous = *kind;
             let style = match kind {
-                Change::Same => {
-                    spoken.push_str(&chunk);
-                    format(&font, INK)
-                }
-                Change::Added => {
-                    comparison.added += chunk.split_whitespace().count();
-                    spoken.push_str(&format!(" [Added: {}] ", chunk.trim()));
-                    TextFormat {
-                        underline: Stroke::new(1.5, TEAL),
-                        background: TEAL_WASH,
-                        ..format(&font, TEAL)
-                    }
-                }
-                Change::Removed => {
-                    comparison.removed += chunk.split_whitespace().count();
-                    spoken.push_str(&format!(" [Removed: {}] ", chunk.trim()));
-                    TextFormat {
-                        strikethrough: Stroke::new(1.2, ROSE),
-                        ..format(&font, ROSE)
-                    }
-                }
+                Change::Same => format(&font, INK),
+                Change::Added => TextFormat {
+                    underline: Stroke::new(1.5, TEAL),
+                    background: TEAL_WASH,
+                    ..format(&font, TEAL)
+                },
+                Change::Removed => TextFormat {
+                    strikethrough: Stroke::new(1.2, ROSE),
+                    ..format(&font, ROSE)
+                },
             };
-            comparison.job.append(&chunk, 0.0, style);
+            job.append(chunk, 0.0, style);
         }
-        comparison.spoken = Some(spoken);
-        comparison
+        job
     }
 
     pub(super) fn counts(&self) -> (usize, usize) {
-        (self.added, self.removed)
+        self.counts
     }
 
-    pub(super) fn show(&self, ui: &mut egui::Ui) {
-        let response = ui.add(egui::Label::new(self.job.clone()).wrap());
+    pub(super) fn show(&self, ui: &mut egui::Ui, font: FontId) {
+        let response = ui.add(egui::Label::new(self.job(font)).wrap());
         if ui.ctx().has_accesskit_node(response.id) {
-            let label = self.spoken.as_deref().unwrap_or(&self.job.text);
             ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_label(label));
+                .accesskit_node_builder(response.id, |node| node.set_label(&self.spoken));
         }
     }
 }
@@ -197,8 +201,7 @@ mod tests {
         let changes = word_diff(
             "It is truly a robust tool.\n\nNext.",
             "It is a sturdy tool.\n\nNext.",
-        )
-        .unwrap();
+        );
         let rebuilt_new: String = changes
             .iter()
             .filter(|(kind, _)| *kind != Change::Removed)
@@ -212,35 +215,24 @@ mod tests {
         assert_eq!(rebuilt_new, "It is a sturdy tool.\n\nNext.");
         assert_eq!(rebuilt_old, "It is truly a robust tool.\n\nNext.");
         assert_eq!(
-            Comparison::new(
-                "It is truly a robust tool.",
-                "It is a sturdy tool.",
-                FontId::default()
-            )
-            .counts(),
+            Comparison::new("It is truly a robust tool.", "It is a sturdy tool.").counts(),
             (1, 2)
         );
     }
 
     #[test]
     fn visual_replacement_separates_adjacent_revision_runs() {
-        let diff = Comparison::new("old", "new", FontId::proportional(16.0));
-        assert_eq!(diff.job.text, "old new");
-        assert_eq!(
-            diff.spoken.as_deref(),
-            Some(" [Removed: old]  [Added: new] ")
-        );
+        let diff = Comparison::new("old", "new");
+        assert_eq!(diff.job(FontId::proportional(16.0)).text, "old new");
+        assert_eq!(diff.spoken, " [Removed: old]  [Added: new] ");
         assert_eq!(diff.counts(), (1, 1));
     }
 
     #[test]
-    fn huge_diffs_fall_back_to_plain_text() {
+    fn huge_diffs_are_rejected_during_admission() {
         let long = "word ".repeat(3000);
-        assert!(word_diff(&long, &long).is_none());
-        let other = long.replace("word", "verb");
-        let diff = Comparison::new(&long, &other, FontId::default());
-        assert_eq!(diff.job.text, other);
-        assert!(diff.spoken.is_none());
-        assert_eq!(diff.counts(), (0, 0));
+        assert!(!diff_fits(&long, &long));
+        assert!(diff_fits("", &long));
+        assert!(diff_fits("", ""));
     }
 }

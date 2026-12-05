@@ -2,7 +2,7 @@
 
 Deslop Studio starts a local HTTP service and uses it for every editing run. The standalone `deslop-api` executable exposes the same service for local programs. It listens only on IPv4 loopback. See [start the API](../quick-start/api.md).
 
-Every request requires `Authorization: Bearer <token>`. Use `Content-Type: application/json` on POST requests. The maximum request body is 16 MiB. Responses use JSON except for the streamed event ledger.
+Every request requires `Authorization: Bearer <token>`. Use `Content-Type: application/json` for JSON request bodies. The maximum request body is 16 MiB. Responses use JSON except for the streamed event ledger.
 
 ## Start a run
 
@@ -16,9 +16,11 @@ When `team` is omitted, the API loads the saved team. To specify a different tea
 
 A successful request returns HTTP 201 with a run ID in `id`. An invalid draft or team returns HTTP 422. A run can incur provider charges.
 
+Studio starts a run with `PUT /v1/runs/{request_id}`, using a client-generated UUID. Repeating the same request ID and body in the same service session returns the original run ID. Reusing the request ID with a different body returns HTTP 409. The request ID is distinct from the returned run ID.
+
 ## Read progress and the result
 
-- `GET /v1/runs/{id}` returns `running`, `run_folder`, and a typed progress `snapshot`. The snapshot includes the current stage and outcome, text, unit and check scores, costs, and attempts from the current and immediately preceding rounds. Its size does not grow with completed rounds. The policy checks are in `snapshot.checks`.
+- `GET /v1/runs/{id}` returns `running`, `run_folder`, and a typed progress `snapshot`. The snapshot includes the current stage and outcome, text, unit and check scores, costs, and attempts from the current and immediately preceding rounds. Its size does not grow with completed rounds. `snapshot.accepted_attempts` reports the cumulative improvement count and the accepted round and candidate IDs for the two most recent rounds. The policy checks are in `snapshot.checks`.
 - `GET /v1/runs/{id}/result` returns `text` and `error` after the work ends. Read the snapshot's `outcome_code` and `success` to see whether the text passed. The result contains the best text available when work stops. The endpoint returns HTTP 409 while the run is active.
 - `GET /v1/runs/{id}/events` streams the [event ledger](run-folder.md#events.jsonl) through the last record present when the request starts. The response uses `application/x-ndjson`. It includes earlier rounds and their recorded diagnostics. It returns HTTP 404 if the run ID is unknown or the ledger has yet to be created. The run folder keeps the ledger and other [run records](run-folder.md) after the service releases the run.
 

@@ -312,7 +312,7 @@ impl<A: EngineApi> Context<'_, A> {
         units::join_units(&bodies, &self.parts).map_err(EngineError::evaluation)
     }
 
-    fn publish(&self, islands: &[Island], win: Option<RoundWin>) -> Result<()> {
+    fn publish(&self, islands: &[Island], mut wins: Vec<RoundWin>) -> Result<()> {
         let Some((lead, leading)) = islands
             .iter()
             .enumerate()
@@ -381,7 +381,16 @@ impl<A: EngineApi> Context<'_, A> {
         snapshot.archive = archive(leading);
         let previous_text = std::mem::replace(&mut snapshot.text, text);
         snapshot.scores = scores;
-        if let Some(win) = win {
+        let round = snapshot.iteration;
+        snapshot.accepted_attempts.total += wins.len();
+        snapshot
+            .accepted_attempts
+            .keys
+            .extend(wins.iter().map(|win| crate::engine::AttemptKey {
+                round,
+                candidate: win.candidate,
+            }));
+        if let Some(win) = wins.pop() {
             snapshot.prev_text = previous_text;
             snapshot.prev_scores = win.previous_scores;
             snapshot.changed_at = Some(self.state.now());
@@ -697,7 +706,7 @@ impl<A: EngineApi> Context<'_, A> {
             island.seed_entry = Some(island.archive.best().clone());
             island.record_best(&self.floors);
         }
-        self.publish(&islands, None)?;
+        self.publish(&islands, Vec::new())?;
         {
             let mut snapshot = self.state.lock();
             snapshot.baseline = snapshot.scores.clone();

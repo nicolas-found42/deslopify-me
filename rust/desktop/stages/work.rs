@@ -60,7 +60,7 @@ impl PipelineMotion {
             let x = track.left() + track.width() * (spring.value() as f32 / 5.0).clamp(0.02, 0.98);
             let y = track.center().y + (candidate.k % 3) as f32 * 7.0 - 7.0;
             painter.circle_filled(pos2(x, y), 5.0, theme::PAPER);
-            painter.circle_filled(pos2(x, y), 3.6, theme::writer_color(&candidate.model));
+            painter.circle_filled(pos2(x, y), 3.6, INDIGO);
             self.dots.insert(candidate.k, spring);
         }
     }
@@ -194,87 +194,85 @@ impl Studio {
 
     fn pipeline_card(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
         let counts = live::pipeline(self.tracker.candidates());
-        let response = theme::card(ui, |ui| {
-            theme::heading(ui, "The attempt pipeline");
-            theme::caption(
-                ui,
-                "Each attempt moves through these checks in order. Dots identify active attempts by helper color.",
-            );
-            ui.add_space(4.0);
-
-            let names = [
-                "Helper writes",
-                "Safety check",
-                "Meaning check",
-                "Scoring",
-                "Scored",
-            ];
-            let drops = [
-                "Could not answer",
-                "Broke a rule",
-                "Meaning changed",
-                "Could not be scored",
-            ];
-            let (track, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 31.0), egui::Sense::hover());
-            let painter = ui.painter_at(track);
-            let center = track.center().y;
-            painter.rect_filled(track, 7, theme::DOCK);
-            painter.add(theme::gradient(
-                track.shrink2(vec2(8.0, 10.0)),
-                [INDIGO_WASH, TEAL_WASH, TEAL_WASH, INDIGO_WASH],
-            ));
-            for station in 1..5 {
-                let x = painter
-                    .round_to_pixel_center(track.left() + track.width() * station as f32 / 5.0);
-                painter.line_segment(
-                    [pos2(x, center - 9.0), pos2(x, center + 9.0)],
-                    Stroke::new(1.0, LINE),
+        let response =
+            theme::card(ui, |ui| {
+                theme::heading(ui, "The attempt pipeline");
+                theme::caption(
+                    ui,
+                    "Dots show active attempts. Each check lists the helpers working there.",
                 );
-            }
-            self.pipeline_motion.draw(ui, track, snapshot);
-            theme::columns(
-                ui,
-                "pipeline-stations",
-                names.len(),
-                5,
-                110.0,
-                |ui, station| {
-                    let is_scored = station == 4;
-                    let number = if is_scored {
-                        counts.scored
-                    } else {
-                        counts.active[station]
-                    };
-                    ui.label(
-                        RichText::new(number.to_string())
-                            .monospace()
-                            .size(22.0)
-                            .color(if is_scored { TEAL } else { INDIGO }),
+                ui.add_space(4.0);
+
+                let names = [
+                    "Helper writes",
+                    "Safety check",
+                    "Meaning check",
+                    "Scoring",
+                    "Scored",
+                ];
+                let drops = [
+                    "Could not answer",
+                    "Broke a rule",
+                    "Meaning changed",
+                    "Could not be scored",
+                ];
+                let (track, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 31.0), egui::Sense::hover());
+                let painter = ui.painter_at(track);
+                let center = track.center().y;
+                painter.rect_filled(track, 7, theme::DOCK);
+                painter.add(theme::gradient(
+                    track.shrink2(vec2(8.0, 10.0)),
+                    [INDIGO_WASH, TEAL_WASH, TEAL_WASH, INDIGO_WASH],
+                ));
+                for station in 1..5 {
+                    let x = painter
+                        .round_to_pixel_center(track.left() + track.width() * station as f32 / 5.0);
+                    painter.line_segment(
+                        [pos2(x, center - 9.0), pos2(x, center + 9.0)],
+                        Stroke::new(1.0, LINE),
                     );
-                    ui.label(RichText::new(names[station]).strong().color(INK));
-                    if let Some(reason) = drops.get(station) {
-                        let dropped = counts.dropped[station];
+                }
+                self.pipeline_motion.draw(ui, track, snapshot);
+                theme::columns(
+                    ui,
+                    "pipeline-stations",
+                    names.len(),
+                    5,
+                    110.0,
+                    |ui, station| {
+                        let is_scored = station == 4;
+                        let number = if is_scored {
+                            counts.scored
+                        } else {
+                            counts.active[station]
+                        };
                         ui.label(
-                            theme::small(format!("{dropped} · {reason}")).color(if dropped > 0 {
-                                ROSE
-                            } else {
-                                SOFT
-                            }),
+                            RichText::new(number.to_string())
+                                .monospace()
+                                .size(22.0)
+                                .color(if is_scored { TEAL } else { INDIGO }),
                         );
-                        for candidate in snapshot.cands.iter().filter(|candidate| {
-                            live::ending(candidate).is_none()
-                                && candidate.status != "queued"
-                                && live::station(candidate).min(3) == station
-                        }) {
-                            ui.label(providers::short(&candidate.model));
+                        ui.label(RichText::new(names[station]).strong().color(INK));
+                        if let Some(reason) = drops.get(station) {
+                            let dropped = counts.dropped[station];
+                            ui.label(
+                                theme::small(format!("{dropped} · {reason}"))
+                                    .color(if dropped > 0 { ROSE } else { SOFT }),
+                            );
+                            for candidate in snapshot.cands.iter().filter(|candidate| {
+                                live::ending(candidate).is_none()
+                                    && candidate.status != "queued"
+                                    && live::station(candidate).min(3) == station
+                            }) {
+                                ui.label(providers::short(&candidate.model));
+                            }
+                        } else {
+                            ui.label(theme::small("Ready for comparison"));
                         }
-                    } else {
-                        ui.label(theme::small("Ready for comparison"));
-                    }
-                },
-            );
-        });
+                    },
+                );
+            });
         self.tip(&response.response, "pipeline");
     }
 
@@ -382,14 +380,21 @@ impl Studio {
             }
         }
         if !candidate.text.is_empty() {
-            let comparison = self.cache.comparison(&base, &candidate.text, 14.5);
-            let (added, removed) = comparison.counts();
-            ui.label(theme::small(format!(
-                "{} added · {} removed",
-                words::count(added, "word"),
-                words::count(removed, "word")
-            )));
-            theme::card(ui, |ui| comparison.show(ui));
+            let font = theme::manuscript(14.5);
+            if let Some(comparison) = self.cache.comparison(&base, &candidate.text) {
+                let (added, removed) = comparison.counts();
+                ui.label(theme::small(format!(
+                    "{} added · {} removed",
+                    words::count(added, "word"),
+                    words::count(removed, "word")
+                )));
+                theme::card(ui, |ui| comparison.show(ui, font));
+            } else {
+                theme::caption(ui, text::DIFF_UNAVAILABLE);
+                theme::card(ui, |ui| {
+                    ui.add(egui::Label::new(text::plain_job(&candidate.text, font, INK)).wrap());
+                });
+            }
         }
     }
 
@@ -399,7 +404,7 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             theme::heading(ui, "Parts");
             self.term(ui, "best version", "best");
-            ui.checkbox(&mut self.show_changes, "show changes");
+            theme::checkbox(ui, &mut self.show_changes, "Show changes");
             if snapshot.n_frozen > 0 {
                 ui.label(theme::small(format!(
                     "{} protected {} kept exactly",
@@ -481,11 +486,16 @@ impl Studio {
                             }
                         });
                     }
-                    if self.show_changes {
-                        self.cache
-                            .comparison(&part.source, &part.text, 15.0)
-                            .show(ui);
+                    let comparison = self
+                        .show_changes
+                        .then(|| self.cache.comparison(&part.source, &part.text))
+                        .flatten();
+                    if let Some(comparison) = comparison {
+                        comparison.show(ui, theme::manuscript(15.0));
                     } else {
+                        if self.show_changes {
+                            theme::caption(ui, text::DIFF_UNAVAILABLE);
+                        }
                         let job = text::plain_job(&part.text, FontId::proportional(15.0), INK);
                         ui.add(egui::Label::new(job).wrap());
                     }

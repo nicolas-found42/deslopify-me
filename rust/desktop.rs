@@ -142,8 +142,8 @@ mod tests {
         assert!(!studio.running());
         assert!(studio.snapshot.is_none());
         assert_eq!(studio.stage, 1);
-        assert_eq!(studio.setup.draft, "An unsaved draft.");
-        assert!(studio.setup.problems().is_empty());
+        assert_eq!(studio.draft.text, "An unsaved draft.");
+        assert!(studio.setup.problems(&studio.draft.text).is_empty());
         assert!(texts(&output).contains("Your draft is ready to run again."));
         assert!(
             !output.viewport_output[&egui::ViewportId::ROOT]
@@ -221,7 +221,7 @@ mod tests {
         );
         let settings = runner::editing_settings(&[writer], None);
         let mut studio = Studio::new(&settings);
-        studio.setup.draft = text.into();
+        studio.draft.text = text.into();
         studio.tour = None;
         studio
     }
@@ -308,7 +308,7 @@ mod tests {
         let ctx = egui::Context::default();
         prepare(&ctx);
         let mut studio = studio("Keep quoted speech and the number 42.");
-        studio.editing = false;
+        studio.draft.mode = studio::DraftMode::Preview;
         for (width, density) in [
             (1480.0, 1.0),
             (760.0, 1.0),
@@ -375,7 +375,7 @@ mod tests {
         let ctx = egui::Context::default();
         prepare(&ctx);
         let mut studio = studio("Draft.");
-        let draft_id = egui::Id::unique("studio-draft");
+        let draft_id = studio.draft.widget_id("studio-draft");
         let mut frame = |events| review_frame(&ctx, &mut studio, 760.0, 1.25, events);
         frame(vec![]);
         ctx.memory_mut(|memory| memory.request_focus(draft_id));
@@ -387,7 +387,7 @@ mod tests {
         let output = frame(vec![egui::Event::Text("Continued".into())]);
         assert!(texts(&output).contains("Continued"));
         assert!(!texts(&output).contains("Find an action"));
-        assert!(studio.setup.draft.contains("Continued"));
+        assert!(studio.draft.text.contains("Continued"));
     }
 
     #[test]
@@ -437,7 +437,7 @@ mod tests {
     fn setup_stages_render_the_draft_the_split_and_the_team() {
         let mut studio =
             studio("It's important to note that the tool is robust.\n\nSecond paragraph.");
-        studio.editing = false;
+        studio.draft.mode = studio::DraftMode::Preview;
         let text_stage = texts(&frame(&mut studio, 0));
         assert!(text_stage.contains("Your text"));
         assert!(text_stage.contains("phrase"));

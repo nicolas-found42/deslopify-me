@@ -121,6 +121,16 @@ impl Headless {
             candidate.reached = "faithful?".into();
             candidate.status = if finished { "scored" } else { "faithful?" }.into();
             candidate.text = text.into();
+            if finished {
+                snapshot.accepted_attempts.total = 1;
+                snapshot
+                    .accepted_attempts
+                    .keys
+                    .push(crate::engine::AttemptKey {
+                        round: 1,
+                        candidate: candidate.k,
+                    });
+            }
             snapshot.cands = vec![candidate];
         }
         let status = RunEvent::Status(Box::new(RunStatus {
@@ -298,7 +308,7 @@ fn stage_frames_expose_controls_and_run_data_at_multiple_widths() {
         320.0, 390.0, 640.0, 740.0, 899.0, 900.0, 1239.0, 1240.0, 1480.0,
     ] {
         let mut h = Headless::new([width, 490.0], false);
-        h.studio.setup.draft = "Draft words.
+        h.studio.draft.text = "Draft words.
 "
         .repeat(12);
         let tree = h.settled();
@@ -329,6 +339,117 @@ fn stage_frames_expose_controls_and_run_data_at_multiple_widths() {
         find(&tree, Role::Label, "Removed: robust");
         find(&tree, Role::Label, "Added: sturdy");
     }
+}
+
+#[test]
+fn opening_and_clearing_a_draft_require_an_explicit_discard() {
+    let local = tempfile::tempdir().unwrap();
+    let original = local.path().join("original.txt");
+    let replacement = local.path().join("replacement.txt");
+    std::fs::write(&original, "Original text.").unwrap();
+    std::fs::write(&replacement, "Replacement text.").unwrap();
+
+    let mut h = Headless::new([320.0, 450.0], false);
+    h.studio.load_draft(&original);
+    let (edit, _) = find(&h.settled(), Role::Button, "Edit text");
+    h.act(edit, accesskit::Action::Click);
+    h.frame(vec![Event::Text(" Unsaved edit.".into())]);
+    let draft = h.studio.draft.text.clone();
+    assert!(draft.contains("Unsaved edit."));
+
+    h.studio.load_draft(&replacement);
+    let tree = h.settled();
+    assert!(
+        find(&tree, Role::Dialog, "Replace the current draft?")
+            .1
+            .is_modal()
+    );
+    assert_eq!(focus(&tree).label(), Some("Keep draft"));
+    h.key(Key::Escape, Modifiers::NONE);
+    h.settled();
+    assert_eq!(h.studio.draft.text, draft);
+
+    h.studio.load_draft(&replacement);
+    let (discard, _) = find(&h.settled(), Role::Button, "Discard edits and open");
+    h.act(discard, accesskit::Action::Click);
+    assert_eq!(h.studio.draft.text, "Replacement text.");
+
+    let (clear, _) = find(&h.settled(), Role::Button, "Clear");
+    let tree = h.act(clear, accesskit::Action::Click);
+    assert!(
+        find(&tree, Role::Dialog, "Clear the current draft?")
+            .1
+            .is_modal()
+    );
+    assert_eq!(h.studio.draft.text, "Replacement text.");
+    let (confirm, _) = find(&tree, Role::Button, "Clear draft");
+    h.act(confirm, accesskit::Action::Click);
+    assert!(h.studio.draft.text.is_empty());
+
+    h.frame(vec![Event::Text("New draft.".into())]);
+    assert_eq!(h.studio.draft.text, "New draft.");
+    h.studio.act(&h.ctx, super::studio::Action::StartFresh);
+    let tree = h.settled();
+    find(&tree, Role::Dialog, "Discard your draft and start fresh?");
+    assert_eq!(h.studio.draft.text, "New draft.");
+}
+
+#[test]
+fn confirmed_replacement_starts_a_new_undo_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("first.txt");
+    let second = directory.path().join("second.txt");
+    std::fs::write(&first, "An earlier document.").unwrap();
+    std::fs::write(&second, "An unrelated document.").unwrap();
+    let mut h = Headless::new([820.0, 640.0], false);
+
+    h.studio.load_draft(&first);
+    let (edit, _) = find(&h.settled(), Role::Button, "Edit text");
+    h.act(edit, accesskit::Action::Click);
+    h.frame(vec![Event::Text(" Unsaved text.".into())]);
+    assert!(h.studio.draft.text.contains("Unsaved text."));
+    h.studio.load_draft(&second);
+    let (discard, _) = find(&h.settled(), Role::Button, "Discard edits and open");
+    h.act(discard, accesskit::Action::Click);
+    let (edit, _) = find(&h.settled(), Role::Button, "Edit text");
+    h.act(edit, accesskit::Action::Click);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.studio.draft.text, "An unrelated document.");
+}
+
+#[test]
+fn draft_tab_order_reaches_next_before_the_explain_sidebar() {
+    let mut h = Headless::new([1360.0, 640.0], false);
+    h.studio.draft.text = "The original text is ready to edit.".into();
+    h.settled();
+    for _ in 0..12 {
+        h.key(Key::Tab, Modifiers::NONE);
+        let tree = h.settled();
+        let label = focus(&tree).label();
+        assert_ne!(label, Some("Helper"));
+        if label == Some("Draft text") {
+            h.key(Key::Tab, Modifiers::NONE);
+            assert!(matches_node(
+                focus(&h.settled()),
+                Role::Button,
+                "Next: choose your helpers"
+            ));
+            return;
+        }
+    }
+    panic!("Tab never reached the editor");
+}
+
+#[test]
+fn narrow_file_error_keeps_its_recovery_in_bounds() {
+    let local = tempfile::tempdir().unwrap();
+    let path = local.path().join("invalid.txt");
+    std::fs::write(&path, [0xff]).unwrap();
+    let mut h = Headless::new([320.0, 230.0], false);
+    h.studio.load_draft(&path);
+    let tree = h.settled();
+    let (_, alert) = find(&tree, Role::Alert, "Export it as UTF-8");
+    within_width(alert, 320.0);
 }
 
 #[test]
@@ -401,7 +522,7 @@ fn story_attempt_opens_from_result_and_returns_focus_at_both_layouts() {
                 .0;
             tree = h.act(action, accesskit::Action::Click);
         }
-        let (row, _) = find(&tree, Role::Button, "Attempt 1:");
+        let (row, _) = find(&tree, Role::Button, "View changes for attempt 1");
         h.act(row, accesskit::Action::Focus);
         let tree = h.act(row, accesskit::Action::Click);
         assert!(find(&tree, Role::Dialog, "Attempt 1").1.is_modal());
@@ -552,7 +673,7 @@ fn closing_dialog_after_layout_change_has_a_named_focus_fallback() {
     h.settled();
     h.key(Key::Escape, Modifiers::NONE);
     let tree = h.settled();
-    assert!(matches_node(focus(&tree), Role::Button, "Find an action"));
+    assert!(matches_node(focus(&tree), Role::Button, "Actions"));
 }
 
 #[test]
@@ -614,7 +735,7 @@ fn unrelated_enter_does_not_submit_price_during_focus_transfer() {
     h.studio.stage = 1;
     let tree = h.settled();
     let (opener, _) = find(&tree, Role::Button, "Change price for first-fixture");
-    let (commands, _) = find(&tree, Role::Button, "Find an action");
+    let (commands, _) = find(&tree, Role::Button, "Actions");
     h.act(opener, accesskit::Action::Click);
     h.frame(vec![Event::Text("invalid fixture price".into())]);
     h.frame(vec![

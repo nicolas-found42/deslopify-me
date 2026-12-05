@@ -1,4 +1,4 @@
-use super::{ACTIONS, Action, Dialog, Severity, Studio};
+use super::{ACTIONS, Action, Dialog, DraftMode, DraftReplacement, Severity, Studio};
 use crate::{
     api::StopMode,
     desktop::{
@@ -15,10 +15,58 @@ impl Studio {
             Dialog::Picker => self.picker_dialog(ctx, opening),
             Dialog::Palette => self.palette_dialog(ctx, opening),
             Dialog::Quit => self.quit_dialog(ctx, opening),
+            Dialog::ReplaceDraft => self.replace_draft_dialog(ctx, opening),
             Dialog::Tour => self.tour_dialog(ctx, opening),
             Dialog::Explanation => self.explanation_dialog(ctx, opening),
             Dialog::Attempt => self.attempt_dialog(ctx, opening),
             Dialog::Dock => self.dock_dialog(ctx, opening),
+        }
+    }
+
+    fn replace_draft_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(replacement) = &self.draft_replacement else {
+            return;
+        };
+        let (title, detail, action) = match replacement {
+            DraftReplacement::File { name, .. } => (
+                "Replace the current draft?",
+                format!("Opening {name} discards the unsaved edits in this draft."),
+                "Discard edits and open",
+            ),
+            DraftReplacement::Clear => (
+                "Clear the current draft?",
+                "This removes all text from the editor.".into(),
+                "Clear draft",
+            ),
+            DraftReplacement::Fresh => (
+                "Discard your draft and start fresh?",
+                "Starting fresh discards this unsaved draft.".into(),
+                "Discard draft",
+            ),
+            DraftReplacement::Result(_) => (
+                "Replace your draft with the result?",
+                "Using the result discards the unsaved edits in this draft.".into(),
+                "Discard edits and use result",
+            ),
+        };
+        let modal = theme::dialog(ctx, "replace-draft", title, 460.0, |ui| {
+            theme::caption(ui, detail);
+            ui.horizontal_wrapped(|ui| {
+                let keep = ui.button("Keep draft");
+                if opening {
+                    keep.request_focus();
+                }
+                let discard = ui.add(theme::primary(action, ROSE));
+                (keep.clicked(), discard.clicked())
+            })
+            .inner
+        });
+        let (keep, discard) = modal.inner;
+        if discard && let Some(replacement) = self.draft_replacement.take() {
+            self.return_focus = None;
+            self.replace_draft(replacement);
+        } else if keep || modal.should_close() {
+            self.draft_replacement = None;
         }
     }
 
@@ -211,20 +259,26 @@ impl Studio {
                 }
                 if next.clicked() {
                     self.tour = if last { None } else { Some(step + 1) };
-                    self.focus_editor = last && self.return_focus.is_none();
+                    if last && self.return_focus.is_none() {
+                        self.draft.mode = DraftMode::FocusEditor;
+                    }
                 }
                 if step > 0 && ui.button("Back").clicked() {
                     self.tour = Some(step - 1);
                 }
                 if ui.button("Skip the tour").clicked() {
                     self.tour = None;
-                    self.focus_editor = self.return_focus.is_none();
+                    if self.return_focus.is_none() {
+                        self.draft.mode = DraftMode::FocusEditor;
+                    }
                 }
             });
         });
         if modal.should_close() {
             self.tour = None;
-            self.focus_editor = self.return_focus.is_none();
+            if self.return_focus.is_none() {
+                self.draft.mode = DraftMode::FocusEditor;
+            }
         }
     }
 

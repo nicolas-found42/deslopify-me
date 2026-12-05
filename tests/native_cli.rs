@@ -538,6 +538,17 @@ fn capture(root: &Path, case: Case) -> PathBuf {
         .unwrap_or_else(|error| panic!("{}: {error}", case.name));
     assert!(result.error.is_none(), "{}: {:?}", case.name, result.error);
     assert_eq!(result.text, case.output);
+    if case.name == "writer-edit" {
+        let accepted = status.snapshot.accepted_attempts.as_ref().unwrap();
+        assert_eq!(accepted.total, 1);
+        assert_eq!(
+            accepted.keys,
+            [deslopify_me::engine::AttemptKey {
+                round: 1,
+                candidate: 0
+            }]
+        );
+    }
     assert_writer_prompts(&case, &requests.writer);
     if case.name == "writer-local" {
         assert!(

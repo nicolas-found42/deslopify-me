@@ -164,7 +164,12 @@ impl Studio {
         };
         let Some(result) = self.result_text() else {
             theme::title(ui, "Your result");
-            theme::caption(ui, "Waiting for the editing API to return the result.");
+            theme::status(
+                ui,
+                "Waiting for the editing service to return the result…",
+                SOFT,
+                false,
+            );
             return;
         };
         theme::title(ui, "Your result");
@@ -209,7 +214,66 @@ impl Studio {
             ui.add(egui::Label::new(RichText::new(error).color(ROSE)).wrap());
         }
         ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let copy = ui.add(theme::primary("Copy result", INDIGO));
+            if copy.clicked() {
+                self.act(ui.ctx(), Action::CopyResult);
+            }
+            if ui
+                .button(RichText::new("Save as a file…").size(15.0))
+                .clicked()
+            {
+                self.act(ui.ctx(), Action::SaveResult);
+            }
+            if ui
+                .button(RichText::new("Edit this and run again").size(15.0))
+                .clicked()
+            {
+                self.act(ui.ctx(), Action::EditAndRerun);
+            }
+            if ui.button(RichText::new("Start fresh").size(15.0)).clicked() {
+                self.act(ui.ctx(), Action::StartFresh);
+            }
+        });
         let source = &snapshot.source_text;
+        let change_marks = self.cache.can_mark_changes(source, &result);
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            theme::heading(ui, "Before and after");
+            if change_marks {
+                theme::checkbox(ui, &mut self.show_changes, "Mark changes");
+            }
+        });
+        if !change_marks {
+            theme::caption(ui, text::DIFF_UNAVAILABLE);
+        }
+        let spans: Vec<_> = live::spotted(source, STUDIO_PROFILE)
+            .into_iter()
+            .map(|phrase| (phrase.start, phrase.end))
+            .collect();
+        theme::columns(ui, "before-after", 2, 2, 330.0, |ui, index| {
+            theme::sheet(ui, |ui| {
+                if index == 0 {
+                    theme::eyebrow(ui, "BEFORE · spotted phrases highlighted");
+                    ui.add(
+                        egui::Label::new(text::marked_job(source, &spans, theme::manuscript(19.0)))
+                            .wrap(),
+                    );
+                } else {
+                    theme::eyebrow(ui, "AFTER");
+                    if let Some(comparison) = self
+                        .show_changes
+                        .then(|| self.cache.comparison(source, &result))
+                        .flatten()
+                    {
+                        comparison.show(ui, theme::manuscript(19.0));
+                    } else {
+                        let job = text::plain_job(&result, theme::manuscript(19.0), INK);
+                        ui.add(egui::Label::new(job).wrap());
+                    }
+                }
+            });
+        });
         let before = crate::preservation::word_count(source);
         let after = crate::preservation::word_count(&result);
         let rejected = self
@@ -277,27 +341,6 @@ impl Studio {
             });
         });
         ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            let copy = ui.add(theme::primary("Copy result", INDIGO));
-            if copy.clicked() {
-                self.act(ui.ctx(), Action::CopyResult);
-            }
-            if ui
-                .button(RichText::new("Save as a file…").size(15.0))
-                .clicked()
-            {
-                self.act(ui.ctx(), Action::SaveResult);
-            }
-            if ui
-                .button(RichText::new("Edit this and run again").size(15.0))
-                .clicked()
-            {
-                self.act(ui.ctx(), Action::EditAndRerun);
-            }
-            if ui.button(RichText::new("Start fresh").size(15.0)).clicked() {
-                self.act(ui.ctx(), Action::StartFresh);
-            }
-        });
         if let Some(folder) = self.run.as_ref().and_then(|run| run.out_dir.as_ref()) {
             let folder = folder.display().to_string();
             ui.horizontal_wrapped(|ui| {
@@ -307,34 +350,6 @@ impl Studio {
                 }
             });
         }
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            theme::heading(ui, "Before and after");
-            ui.checkbox(&mut self.show_changes, "mark changes in the result");
-        });
-        let spans: Vec<_> = live::spotted(source, STUDIO_PROFILE)
-            .into_iter()
-            .map(|phrase| (phrase.start, phrase.end))
-            .collect();
-        theme::columns(ui, "before-after", 2, 2, 330.0, |ui, index| {
-            theme::sheet(ui, |ui| {
-                if index == 0 {
-                    theme::eyebrow(ui, "BEFORE · spotted phrases highlighted");
-                    ui.add(
-                        egui::Label::new(text::marked_job(source, &spans, theme::manuscript(19.0)))
-                            .wrap(),
-                    );
-                } else {
-                    theme::eyebrow(ui, "AFTER");
-                    if self.show_changes {
-                        self.cache.comparison(source, &result, 19.0).show(ui);
-                    } else {
-                        let job = text::plain_job(&result, theme::manuscript(19.0), INK);
-                        ui.add(egui::Label::new(job).wrap());
-                    }
-                }
-            });
-        });
         ui.add_space(8.0);
         let removed = self.cache.removed(source, &result).to_vec();
         theme::card(ui, |ui| {

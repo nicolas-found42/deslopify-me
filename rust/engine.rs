@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 use std::{borrow::Cow, collections::BTreeSet, fmt, io, sync::Arc};
 
 pub use live::LiveEngineApi;
-pub use state::{Candidate, RunState, Snapshot, WriterStats};
+pub use state::{AcceptedAttempts, AttemptKey, Candidate, RunState, Snapshot, WriterStats};
 
 pub use archive::closeness_lex;
 pub(crate) use archive::{Mt19937, changed_ranges};

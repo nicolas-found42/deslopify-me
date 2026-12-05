@@ -346,6 +346,13 @@ pub fn style(ctx: &egui::Context) {
     });
 }
 
+pub fn visible_scrollbars(ui: &mut egui::Ui) {
+    ui.style_mut().spacing.scroll = egui::style::ScrollStyle {
+        foreground_color: true,
+        ..egui::style::ScrollStyle::solid()
+    };
+}
+
 pub(super) fn zoom_limit(unscaled_size: egui::Vec2) -> f32 {
     (unscaled_size / egui::Vec2::from(super::MIN_LAYOUT_SIZE))
         .min_elem()
@@ -437,7 +444,7 @@ fn heading_at(ui: &mut egui::Ui, text: &str, points: f32, level: u8) {
 
 pub fn status(ui: &mut egui::Ui, text: impl Into<String>, ink: Color32, urgent: bool) {
     let text = text.into();
-    let response = ui.label(RichText::new(&text).color(ink));
+    let response = ui.add(egui::Label::new(RichText::new(&text).color(ink)).wrap());
     live_status(&response, text, urgent);
 }
 
@@ -480,6 +487,7 @@ pub fn dialog_with_spotlight<T>(
     let modal = egui::Modal::new(id).area(area);
     let body = |ui: &mut egui::Ui| {
         ui.set_width((screen.width() - 32.0).clamp(40.0, max_width));
+        visible_scrollbars(ui);
         egui::ScrollArea::vertical()
             .animated(false)
             .max_height((screen.height() - 30.0).max(44.0))
@@ -609,9 +617,12 @@ pub fn columns(
         (((ui.available_width() + gap) / (min_width + gap)) as usize).clamp(1, max_columns);
     let group = egui::Id::unique(("studio-cards", group));
     let mut render = |ui: &mut egui::Ui, index| {
-        ui.scope_builder(egui::UiBuilder::new().scope_id(group.with(index)), |ui| {
-            cell(ui, index)
-        });
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .scope_id(group.with(index))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+            |ui| cell(ui, index),
+        );
     };
     for start in (0..count).step_by(columns) {
         let cells = columns.min(count - start);
@@ -626,6 +637,14 @@ pub fn columns(
         }
         ui.add_space(6.0);
     }
+}
+
+pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, SOFT);
+        ui.checkbox(checked, text)
+    })
+    .inner
 }
 
 pub fn caption(ui: &mut egui::Ui, text: impl Into<String>) {

@@ -1,10 +1,13 @@
 //! Background HTTP requests for a Studio run. Rendering consumes cached messages.
 
-use crate::api::{Client, RunResult, RunStatus, StartRun, StopMode};
+use crate::api::{Client, ClientError, RunResult, RunStatus, StartRun, StopMode};
 use reqwest::StatusCode;
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender},
+    },
     thread,
     time::Duration,
 };
@@ -13,9 +16,52 @@ pub(super) enum Event {
     Started(String),
     Status(Box<RunStatus>),
     Finished(RunResult),
-    StartFailed(String),
+    StartFailed(StartFailure),
     Lost,
     RequestFailed(String),
+}
+
+pub(super) const START_CONNECTION_HELP: &str = "Could not reach the editing service. Select Start to retry. If it still fails, copy your draft before reopening Studio.";
+
+pub(super) enum StartFailure {
+    Rejected(String),
+    Unconfirmed(String),
+}
+
+impl From<ClientError> for StartFailure {
+    fn from(error: ClientError) -> Self {
+        match error {
+            ClientError::Transport(_) | ClientError::InvalidResponse(_) => Self::Unconfirmed(
+                "Could not confirm the run. Select Retry start to use the original draft and helpers.".into(),
+            ),
+            ClientError::Http { status, .. } if status == StatusCode::UNAUTHORIZED => {
+                Self::Rejected("The editing service rejected the connection. Copy your draft, check the API token, then reopen Studio.".into())
+            }
+            ClientError::Http { status, .. } if status == StatusCode::METHOD_NOT_ALLOWED => {
+                Self::Rejected("This editing service needs an update. Copy your draft before updating it and reopening Studio.".into())
+            }
+            ClientError::Http { status, message } if status.is_server_error() => {
+                Self::Unconfirmed(format!("{message} Select Retry start to use the original draft and helpers."))
+            }
+            _ => Self::Rejected(error.to_string()),
+        }
+    }
+}
+
+pub(super) struct Submission {
+    id: uuid::Uuid,
+    pub input: StartRun,
+    pub draft_revision: u64,
+}
+
+impl Submission {
+    pub(super) fn new(input: StartRun, draft_revision: u64) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            input,
+            draft_revision,
+        }
+    }
 }
 
 pub(super) struct Run {
@@ -45,25 +91,29 @@ impl Run {
         }
     }
 
-    pub(super) fn start(client: Client, input: StartRun) -> Result<Self, String> {
+    pub(super) fn start(client: Client, submission: Arc<Submission>) -> Result<Self, String> {
         let (commands, requests) = mpsc::channel();
         let (send, events) = mpsc::sync_channel(8);
         let worker = client.clone();
         thread::Builder::new()
             .name("studio-api".into())
-            .spawn(move || match worker.start(&input) {
-                Ok(created) => {
-                    let id = created.id;
-                    if !watch(&worker, &id, &requests, &send) {
-                        let _ = worker.stop(&id, StopMode::Now);
-                        let _ = worker.forget(&id);
+            .spawn(
+                move || match worker.start_with_id(submission.id, &submission.input) {
+                    Ok(created) => {
+                        let id = created.id;
+                        if !watch(&worker, &id, &requests, &send) {
+                            let _ = worker.stop(&id, StopMode::Now);
+                            let _ = worker.forget(&id);
+                        }
                     }
-                }
-                Err(error) => {
-                    let _ = send.send(Event::StartFailed(error.to_string()));
-                }
-            })
-            .map_err(|error| format!("Could not start the editing API client: {error}"))?;
+                    Err(error) => {
+                        let _ = send.send(Event::StartFailed(error.into()));
+                    }
+                },
+            )
+            .map_err(|error| {
+                format!("Could not start the editing connection. Select Start to retry. ({error})")
+            })?;
         Ok(Self {
             client,
             commands,
