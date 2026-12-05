@@ -4,13 +4,12 @@ Paste a short text into the desktop app, watch the helpers work, and copy or sav
 
 ## Install
 
-Install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install). From a terminal, build and install the six native commands.
+Install Git and [Rust with Cargo](https://www.rust-lang.org/tools/install). From a terminal, build and install Studio and its API.
 
 ```sh
 git clone https://github.com/nicolas-found42/deslopify-me
 cd deslopify-me
-cargo install --locked --path .
-deslop --help
+cargo install --locked --path . --bin deslop --bin deslop-api
 ```
 
 Cargo normally installs the executables in `~/.cargo/bin`. Run `deslop` from your working directory to keep the new run folders there.
@@ -25,11 +24,9 @@ Use the same terminal for the next command. If you open another terminal later, 
 
 ## Open the app
 
-```sh
-deslop
-```
+Open the `deslop` executable.
 
-The **deslop studio** window opens. Five steps run across the top: **Your text**, **Your helpers**, **Watch it work**, **Final check** and **Your result**. The **Explain this** panel on the left describes whatever you point at, and the glossary below it explains each term. On the first launch a short tour points at each part of the window. Press [**F1**](../reference/keys.md#app-tour) to take it again, or [**⌘K**](../reference/keys.md#app-cmd+k) to find any action by name. On Windows and Linux, Ctrl takes the place of ⌘.
+The **deslop studio** window opens and starts its local [editing API](../reference/api.md). Five steps run across the top: **Your text**, **Your helpers**, **Watch it work**, **Final check** and **Your result**. The **Explain this** panel on the left describes whatever you point at, and the glossary below it explains each term. On the first launch a short tour points at each part of the window. Press [**F1**](../reference/keys.md#app-tour) to take it again, or [**⌘K**](../reference/keys.md#app-cmd+k) to find any action by name. On Windows and Linux, Ctrl takes the place of ⌘.
 
 ![Step 1 with the draft, its spotted phrases and how it will be split into parts](../assets/app-text.png)
 
@@ -43,7 +40,9 @@ Providers can charge for these requests. The app shows the cost it records. It k
 2. Choose **Next: choose your helpers**. Helpers are the app's name for [writers](../learn/writer-team.md). Choose **Add a helper** ([**⌘N**](../reference/keys.md#app-cmd+n)) and tick one or more models from providers you use.
 3. Read **Ready to start?**. Fix anything it lists, then choose **Start** or press [**⌘↩**](../reference/keys.md#app-cmd+enter).
 
-![Step 2 with a helper, the backup helper, the kind of text, the checker and Ready to start?](../assets/app-helpers.png)
+Studio uses the academic profile for every draft. It asks helpers to preserve qualifications, attribution, and technical terms.
+
+![Step 2 with a helper, the backup helper, the checker and Ready to start?](../assets/app-helpers.png)
 
 ## Watch it work
 

@@ -28,6 +28,7 @@ macro_rules! struct_defaults {
 }
 pub(crate) use struct_defaults;
 
+pub mod api;
 pub mod arguments;
 pub mod battery;
 pub mod bench;

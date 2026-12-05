@@ -717,14 +717,26 @@ mod tests {
         );
     }
 
+    fn example_parser() -> Parser {
+        let mut parser: Parser = serde_json::from_value(json!({
+            "prog": "example",
+            "actions": [
+                {"options": ["-o", "--output"], "type": "Path", "help": ["write the result here instead of stdout"]},
+                {"options": ["--price"], "metavar": "SPEC=IN,OUT"}
+            ],
+        })).unwrap();
+        parser.complete_grammar();
+        parser
+    }
+
     #[test]
     fn help_preserves_aliases_custom_value_names_and_child_summaries() {
-        let help = parser("deslop", &[]).help(1000, false);
+        let help = example_parser().help(1000, false);
         assert!(help.lines().next().unwrap().contains("[-o OUTPUT]"));
         assert!(
             help.lines()
-                .any(|line| line
-                    == "  -o, --output OUTPUT   write the result here instead of stdout")
+                .any(|line| line.starts_with("  -o, --output OUTPUT")
+                    && line.ends_with("write the result here instead of stdout"))
         );
         assert!(help.contains("[--price SPEC=IN,OUT]"));
 
@@ -769,12 +781,12 @@ mod tests {
     #[test]
     fn short_options_resolve_missing_values_before_help() {
         let args = ["-ho", "--"].map(str::to_owned);
-        let parser = parser("deslop", &args);
-        let tokens = tokenize(parser, &args);
+        let parser = example_parser();
+        let tokens = tokenize(&parser, &args);
         let Token::Option(options) = &tokens[0] else {
             panic!("expected an option cluster")
         };
-        let result = consume_option(parser, &args, &tokens, 0, options[0], &mut Vec::new());
+        let result = consume_option(&parser, &args, &tokens, 0, options[0], &mut Vec::new());
         assert!(
             matches!(result, Err(Outcome::Error(message)) if message == "argument -o/--output: expected one argument")
         );

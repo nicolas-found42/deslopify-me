@@ -1,4 +1,4 @@
-//! Receipt replay from unmodified artifacts saved by the real native CLI.
+//! Receipt replay from unmodified artifacts saved by the native editing runtime.
 
 use std::{fs, path::Path};
 
@@ -82,11 +82,11 @@ fn real_native_cli_receipts() {
     let root = std::path::PathBuf::from(
         std::env::var_os("DESLOP_NATIVE_RECEIPT_TEST_DIR").expect("fixture directory"),
     );
-    verify_native_cli_receipts(&root);
+    verify_native_receipts(|name| root.join(name).join("run"));
 }
 
 /// Replay the loopback scenarios and reject altered copies of their receipts.
-pub fn verify_native_cli_receipts(root: &Path) {
+pub fn verify_native_receipts(run_for: impl Fn(&str) -> std::path::PathBuf) {
     for (name, expected_status, expected_scope, edited) in [
         ("clean-source", "PASS", "full", false),
         ("writer-edit", "PASS", "full", true),
@@ -94,7 +94,7 @@ pub fn verify_native_cli_receipts(root: &Path) {
         ("large-integer-counts", "PASS", "full", false),
         ("mixed-markdown-edit", "PASS", "document", true),
     ] {
-        let run = root.join(name).join("run");
+        let run = run_for(name);
         let eval = read(&run.join("evaluation.json"));
         assert_eq!(eval["returned_text"]["status"], expected_status, "{name}");
         let binding = &eval["metadata"]["native_final_score_receipt"];
@@ -114,8 +114,8 @@ pub fn verify_native_cli_receipts(root: &Path) {
         );
     }
 
-    rejects_event_versions(&root.join("clean-source/run"));
-    let multi = root.join("mixed-markdown-edit/run");
+    rejects_event_versions(&run_for("clean-source"));
+    let multi = run_for("mixed-markdown-edit");
     rejects(&multi, Path::new("evaluation.json"), |eval| {
         eval["metadata"]["native_final_score_receipt"]["local_scores"]["voice"] = json!(0.032);
     });

@@ -3,16 +3,21 @@
 use super::{
     live::{self, Tracker},
     picker::{Choice, Picker},
+    run::{Event as RunEvent, Run},
     setup::Setup,
     theme::{self, AMBER, BG, CARD, INDIGO, INDIGO_WASH, INK, LINE, ROSE, SOFT, TEAL},
     words,
 };
-use crate::{engine::Snapshot, runner};
+use crate::{
+    api::{Client, StartRun, StopMode},
+    engine::Snapshot,
+    runner,
+};
 use eframe::egui::{self, Color32, Rect, Response, RichText, Stroke, pos2, vec2};
 use serde_json::Value;
 use std::{
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -51,6 +56,7 @@ pub(super) enum Action {
     StartFresh,
     OpenRunFolder,
     Tour,
+    ToggleMotion,
     Step(usize),
 }
 
@@ -68,6 +74,7 @@ const ACTIONS: &[(Action, &str, &str)] = &[
     (Action::StartFresh, "Start fresh with new text", ""),
     (Action::OpenRunFolder, "Open the run folder", ""),
     (Action::Tour, "Take the tour", "F1"),
+    (Action::ToggleMotion, "Toggle reduced motion", ""),
     (Action::Step(0), "Go to step 1 · Your text", "⌘1"),
     (Action::Step(1), "Go to step 2 · Your helpers", "⌘2"),
     (Action::Step(2), "Go to step 3 · Watch it work", "⌘3"),
@@ -75,15 +82,32 @@ const ACTIONS: &[(Action, &str, &str)] = &[
     (Action::Step(4), "Go to step 5 · Your result", "⌘5"),
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Explain,
+    Story,
+}
+
+#[derive(Default)]
+struct Palette {
+    query: String,
+    selected: usize,
+    opened: bool,
+    navigated: bool,
+    return_focus: Option<egui::Id>,
+}
+
+const WIDE_WORKSPACE: f32 = 1260.0;
+
 pub struct Studio {
     pub(super) setup: Setup,
-    pub(super) options: Value,
-    pub(super) run: Option<runner::Run>,
-    pub(super) delivery: Option<Result<bool, String>>,
+    client: Option<Client>,
+    pub(super) run: Option<Run>,
     pub(super) snapshot: Option<Snapshot>,
     pub(super) tracker: Tracker,
     pub(super) stage: usize,
     followed: Option<usize>,
+    pinned_term: Option<&'static str>,
     hover: Option<&'static str>,
     pub(super) shown: &'static str,
     pub(super) tour: Option<usize>,
@@ -94,70 +118,77 @@ pub struct Studio {
     pub(super) selected: Option<usize>,
     pub(super) focus_part: Option<String>,
     pub(super) picker: Option<Picker>,
-    palette: Option<String>,
+    palette: Option<Palette>,
+    dock: Option<Dock>,
+    show_explain: bool,
+    show_story: Option<bool>,
     pub(super) price_edit: Option<(String, String, Option<String>)>,
     pub(super) start_problem: Option<String>,
     notices: Vec<Notice>,
     pub(super) cache: super::stages::Cache,
+    pub(super) pipeline_motion: super::stages::PipelineMotion,
     confirm_quit: bool,
     quitting: bool,
 }
 
 impl Studio {
-    pub fn new(settings: &Value, text: &str, options: Value) -> Self {
-        let setup = Setup::new(settings, text);
+    pub fn new(settings: &Value) -> Self {
+        let setup = Setup::new(settings, "");
         let first_time = setup.team.is_empty();
-        let mut studio = Self {
+        Self {
             setup,
-            options,
+            client: None,
             run: None,
-            delivery: None,
             snapshot: None,
             tracker: Tracker::default(),
             stage: 0,
             followed: None,
+            pinned_term: None,
             hover: None,
             shown: words::STAGE_KEYS[0],
             tour: first_time.then_some(0),
             regions: [Rect::NOTHING; 4],
             filter: StoryFilter::All,
-            editing: text.is_empty(),
+            editing: true,
             show_changes: true,
             selected: None,
             focus_part: None,
             picker: None,
             palette: None,
+            dock: None,
+            show_explain: true,
+            show_story: None,
             price_edit: None,
             start_problem: None,
             notices: Vec::new(),
             cache: Default::default(),
+            pipeline_motion: Default::default(),
             confirm_quit: false,
             quitting: false,
-        };
-        if !text.is_empty() {
-            studio.start();
         }
-        studio
     }
 
-    /// The run, once the window closes, for the command line to report on.
-    pub fn into_run(self) -> (Option<runner::Run>, Option<Result<bool, String>>) {
-        (self.run, self.delivery)
+    pub(super) fn with_client(settings: &Value, client: Client) -> Self {
+        Self {
+            client: Some(client),
+            ..Self::new(settings)
+        }
     }
 
     pub(super) fn running(&self) -> bool {
-        self.run.as_ref().is_some_and(runner::Run::alive)
+        self.run.as_ref().is_some_and(|run| run.result.is_none())
     }
 
     pub(super) fn finished(&self) -> bool {
-        self.run.is_some() && self.delivery.is_some()
+        self.run.as_ref().is_some_and(|run| run.result.is_some())
     }
 
     pub(super) fn result_text(&self) -> Option<String> {
         self.run
+            .as_ref()?
+            .result
             .as_ref()
-            .filter(|_| self.finished())
-            .map(runner::Run::output)
+            .map(|result| result.text.clone())
     }
 
     pub(super) fn notify(&mut self, text: impl Into<String>, severity: Severity) {
@@ -170,7 +201,7 @@ impl Studio {
 
     /// Mark a widget as explainable: hovering it fills the Explain panel.
     pub(super) fn tip(&mut self, response: &Response, key: &'static str) {
-        if response.hovered() {
+        if response.hovered() || response.has_focus() {
             self.hover = Some(key);
         }
     }
@@ -179,8 +210,16 @@ impl Studio {
     pub(super) fn term(&mut self, ui: &mut egui::Ui, text: &str, key: &'static str) {
         let response = ui.add(
             egui::Label::new(RichText::new(format!("{text} ⓘ")).color(INDIGO).underline())
-                .sense(egui::Sense::hover()),
+                .sense(egui::Sense::click()),
         );
+        if response.clicked() {
+            self.pinned_term = if self.pinned_term == Some(key) {
+                None
+            } else {
+                Some(key)
+            };
+            self.open_explanation(ui.ctx());
+        }
         self.tip(&response, key);
     }
 
@@ -194,26 +233,46 @@ impl Studio {
         self.shown = self
             .hover
             .take()
+            .or(self.pinned_term)
             .unwrap_or(words::STAGE_KEYS[self.stage.min(4)]);
 
-        self.journey(ui);
-        self.story(ui);
-        self.explainer(ui);
+        let wide = ui.available_width() >= WIDE_WORKSPACE;
+        let tour_region = self
+            .tour
+            .and_then(|step| words::TOUR.get(step))
+            .map(|entry| entry.2);
+        self.regions.fill(Rect::NOTHING);
+        self.journey(ui, wide);
+        if wide {
+            if self.show_story.unwrap_or(self.snapshot.is_some()) || tour_region == Some(3) {
+                self.story(ui);
+            }
+            if self.show_explain || tour_region == Some(1) {
+                self.explainer(ui);
+            }
+        } else if self.tour.is_none() {
+            self.dock_dialog(&ctx);
+        }
         let central = egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(18))
+            .frame(egui::Frame::new().fill(BG).inner_margin(24))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("stage", self.stage))
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        match self.stage {
-                            0 => self.text_stage(ui),
-                            1 => self.helpers_stage(ui),
-                            2 => self.work_stage(ui),
-                            3 => self.final_stage(ui),
-                            _ => self.result_stage(ui),
-                        }
-                        ui.add_space(60.0);
+                        ui.vertical_centered(|ui| {
+                            ui.set_max_width(ui.available_width().min(1100.0));
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                match self.stage {
+                                    0 => self.text_stage(ui),
+                                    1 => self.helpers_stage(ui),
+                                    2 => self.work_stage(ui),
+                                    3 => self.final_stage(ui),
+                                    _ => self.result_stage(ui),
+                                }
+                                ui.add_space(36.0);
+                            });
+                        });
                     });
             });
         self.regions[2] = central.response.rect;
@@ -221,6 +280,15 @@ impl Studio {
         self.toasts(&ctx);
         self.tour_overlay(&ctx);
         self.close_guard(&ctx);
+        // The panel displays hover information collected in the previous pass.
+        if self
+            .hover
+            .or(self.pinned_term)
+            .unwrap_or(words::STAGE_KEYS[self.stage.min(4)])
+            != self.shown
+        {
+            ctx.request_repaint();
+        }
         let busy = self.running()
             || self.setup.busy()
             || self.picker.as_ref().is_some_and(Picker::loading)
@@ -236,51 +304,94 @@ impl Studio {
             picker.poll();
         }
         self.notices.retain(|notice| notice.until > Instant::now());
-        let Some(run) = &mut self.run else {
-            return;
-        };
-        let snapshot = run.state.snapshot();
-        self.tracker.observe(&snapshot);
-        if self.delivery.is_none() && !run.alive() {
-            let delivery = run
-                .finish()
-                .and_then(|_| runner::deliver(run, &self.options));
-            if let Err(error) = &delivery {
-                let error = error.clone();
-                self.delivery = Some(delivery);
-                self.notify(error, Severity::Error);
-            } else {
-                self.delivery = Some(delivery);
-            }
-            if self.options["no_hold"] == true {
-                self.quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        while let Some(event) = self.run.as_ref().and_then(|run| run.events.try_recv().ok()) {
+            match event {
+                RunEvent::Started(id) => {
+                    if let Some(run) = &mut self.run {
+                        run.id = Some(id);
+                    }
+                    self.save_team();
+                }
+                RunEvent::Status(status) => {
+                    if let Some(run) = &mut self.run {
+                        run.out_dir = Some(status.run_folder);
+                    }
+                    let snapshot = status.snapshot;
+                    self.tracker.observe(&snapshot);
+                    let stage = live::run_stage(&snapshot);
+                    if self.followed != Some(stage) {
+                        self.followed = Some(stage);
+                        self.stage = stage;
+                        self.tour = None;
+                    }
+                    self.snapshot = Some(snapshot);
+                }
+                RunEvent::Finished(result) => {
+                    if let Some(error) = &result.error {
+                        self.notify(error.clone(), Severity::Error);
+                    }
+                    if let Some(run) = &mut self.run {
+                        run.result = Some(result);
+                    }
+                    if self.quitting {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                RunEvent::StartFailed(error) => {
+                    self.run = None;
+                    self.start_problem = Some(error);
+                    self.stage = 1;
+                    if self.quitting {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                RunEvent::RequestFailed(error) => {
+                    if self.quitting {
+                        self.quitting = false;
+                        self.confirm_quit = true;
+                    }
+                    self.notify(error, Severity::Error);
+                }
             }
         }
-        let snapshot = self
-            .run
-            .as_ref()
-            .map(|run| run.state.snapshot())
-            .unwrap_or(snapshot);
-        let stage = live::run_stage(&snapshot);
-        if self.followed != Some(stage) {
-            self.followed = Some(stage);
-            self.stage = stage;
-            self.tour = None;
+    }
+
+    fn open_palette(&mut self, ctx: &egui::Context) {
+        self.dock = None;
+        self.palette = Some(Palette {
+            return_focus: ctx.memory(|memory| memory.focused()),
+            ..Palette::default()
+        });
+    }
+
+    fn dismiss_palette(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.palette.take().and_then(|palette| palette.return_focus) {
+            ctx.memory_mut(|memory| memory.request_focus(id));
         }
-        self.snapshot = Some(snapshot);
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
         let command = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
-        let mut chosen = None;
-        if command(egui::Key::K) {
-            self.palette = if self.palette.is_some() {
-                None
-            } else {
-                Some(String::new())
-            };
+        if self.confirm_quit || self.picker.is_some() || self.price_edit.is_some() {
+            return;
         }
+        if self.tour.is_some() {
+            return;
+        }
+        if command(egui::Key::K) {
+            if self.palette.is_some() {
+                self.dismiss_palette(ctx);
+            } else {
+                self.open_palette(ctx);
+            }
+            return;
+        }
+        if self.palette.is_some()
+            || (self.dock.is_some() && ctx.content_rect().width() < WIDE_WORKSPACE)
+        {
+            return;
+        }
+        let mut chosen = None;
         for (key, action) in [
             (egui::Key::O, Action::OpenFile),
             (egui::Key::N, Action::AddHelpers),
@@ -337,7 +448,6 @@ impl Studio {
                 self.stage = 0;
                 self.followed = None;
                 self.run = None;
-                self.delivery = None;
                 self.snapshot = None;
                 self.start_problem = None;
                 let name = path.file_name().map_or_else(
@@ -385,8 +495,12 @@ impl Studio {
             }
             Action::Start => self.start(),
             Action::StopAfterRound => {
-                if let Some(run) = self.run.as_ref().filter(|run| run.alive()) {
-                    run.state.request_stop();
+                if self.running()
+                    && self
+                        .run
+                        .as_ref()
+                        .is_some_and(|run| run.stop(StopMode::AfterRound))
+                {
                     self.notify(
                         "The run will stop when this round ends and keep the best version.",
                         Severity::Info,
@@ -394,8 +508,7 @@ impl Studio {
                 }
             }
             Action::StopNow => {
-                if let Some(run) = self.run.as_ref().filter(|run| run.alive()) {
-                    run.state.request_abort();
+                if self.running() && self.run.as_ref().is_some_and(|run| run.stop(StopMode::Now)) {
                     self.notify(
                         "Stopping now. The best version so far is kept.",
                         Severity::Info,
@@ -426,15 +539,27 @@ impl Studio {
                 }
             }
             Action::OpenRunFolder => {
-                if let Some(run) = &self.run {
+                if let Some(folder) = self.run.as_ref().and_then(|run| run.out_dir.as_ref()) {
                     ctx.open_url(egui::OpenUrl::new_tab(format!(
                         "file://{}",
-                        run.out_dir.display()
+                        folder.display()
                     )));
                 }
             }
             Action::Tour => {
                 self.tour = Some(0);
+            }
+            Action::ToggleMotion => {
+                let enabled = !theme::reduced_motion(ctx);
+                theme::set_reduced_motion(ctx, enabled);
+                self.notify(
+                    if enabled {
+                        "Reduced motion on."
+                    } else {
+                        "Reduced motion off."
+                    },
+                    Severity::Info,
+                );
             }
             Action::Step(step) => {
                 if self.reachable(step) {
@@ -447,9 +572,10 @@ impl Studio {
     fn reset(&mut self, draft: String) {
         self.setup.draft = draft;
         self.run = None;
-        self.delivery = None;
         self.snapshot = None;
         self.tracker.reset();
+        self.pipeline_motion = Default::default();
+        self.pinned_term = None;
         self.followed = None;
         self.selected = None;
         self.focus_part = None;
@@ -481,33 +607,30 @@ impl Studio {
             self.notify(problems[0].clone(), Severity::Warning);
             return;
         }
-        let directory = if self.run.is_none() && self.delivery.is_none() {
-            self.options["out_dir"].as_str().map(crate::arguments::path)
-        } else {
-            None
+        let Some(client) = self.client.clone() else {
+            self.start_problem = Some("The editing API is unavailable.".into());
+            self.stage = 1;
+            return;
         };
-        let settings = self.setup.settings();
-        match runner::start(&settings, &self.setup.draft, directory.as_deref()) {
+        let request = StartRun {
+            text: self.setup.draft.clone(),
+            team: Some(self.setup.team.clone()),
+            backup: self.setup.fallback.clone(),
+        };
+        match Run::start(client, request) {
             Ok(run) => {
-                if !self.setup.save() {
-                    self.notify(
-                        "Could not save your helpers for next time. They apply to this session.",
-                        Severity::Warning,
-                    );
-                }
-                self.options["out_dir"] = Value::Null;
                 self.run = Some(run);
-                self.delivery = None;
                 self.snapshot = None;
                 self.tracker.reset();
+                self.pipeline_motion = Default::default();
                 self.followed = None;
                 self.selected = None;
                 self.focus_part = None;
                 self.start_problem = None;
                 self.tour = None;
             }
-            Err(message) => {
-                self.start_problem = Some(message);
+            Err(error) => {
+                self.start_problem = Some(error);
                 self.stage = 1;
             }
         }
@@ -525,8 +648,8 @@ impl Studio {
         else {
             return;
         };
-        let folder = self.run.as_ref().map(|run| run.out_dir.clone());
-        match save_text(&path, &text, folder.as_deref()) {
+        let folder = self.run.as_ref().and_then(|run| run.out_dir.as_deref());
+        match save_text(&path, &text, folder) {
             Ok(()) => self.notify(format!("Saved {}.", path.display()), Severity::Info),
             Err(message) => self.notify(message, Severity::Error),
         }
@@ -534,74 +657,153 @@ impl Studio {
 
     // ---- top: the journey ------------------------------------------------------------
 
-    fn journey(&mut self, ui: &mut egui::Ui) {
+    fn journey(&mut self, ui: &mut egui::Ui, wide: bool) {
         let panel = egui::Panel::top("journey")
             .frame(
                 egui::Frame::new()
-                    .fill(CARD)
-                    .inner_margin(egui::Margin::symmetric(16, 10))
-                    .stroke(Stroke::new(1.0, LINE)),
+                    .fill(theme::CHROME)
+                    .inner_margin(egui::Margin::symmetric(20, 10)),
             )
             .show(ui, |ui| {
+                let background = ui.painter().add(egui::Shape::Noop);
+                let origin = ui.min_rect().min;
                 ui.horizontal(|ui| {
+                    theme::studio_mark(ui);
                     ui.label(
                         RichText::new("deslop studio")
-                            .size(19.0)
-                            .strong()
-                            .color(INDIGO),
+                            .font(theme::manuscript(27.0))
+                            .color(theme::ON_CHROME),
                     );
-                    ui.add_space(12.0);
-                    let subtitles = self.subtitles();
-                    for step in 0..5 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::chrome_button(ui, "Tour", false)
+                            .on_hover_text("Take the tour · F1")
+                            .clicked()
+                        {
+                            self.tour = Some(0);
+                        }
+                        if theme::chrome_button(
+                            ui,
+                            &format!("Actions  {}", words::keys("⌘K")),
+                            self.palette.is_some(),
+                        )
+                        .clicked()
+                        {
+                            self.open_palette(ui.ctx());
+                        }
+                        if theme::chrome_button(
+                            ui,
+                            "Live story",
+                            if wide {
+                                self.show_story.unwrap_or(self.snapshot.is_some())
+                            } else {
+                                self.dock == Some(Dock::Story)
+                            },
+                        )
+                        .clicked()
+                        {
+                            if wide {
+                                self.show_story =
+                                    Some(!self.show_story.unwrap_or(self.snapshot.is_some()));
+                            } else {
+                                self.toggle_dock(Dock::Story);
+                            }
+                        }
+                        if theme::chrome_button(
+                            ui,
+                            "Explain",
+                            if wide {
+                                self.show_explain
+                            } else {
+                                self.dock == Some(Dock::Explain)
+                            },
+                        )
+                        .clicked()
+                        {
+                            if wide {
+                                self.show_explain = !self.show_explain;
+                            } else {
+                                self.toggle_dock(Dock::Explain);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                let subtitles = self.subtitles();
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0;
+                    for (step, subtitle) in subtitles.iter().enumerate() {
                         let current = step == self.stage;
                         let done = self.step_done(step);
                         let warn =
                             step == 1 && !self.setup.problems().is_empty() && self.run.is_none();
-                        let (fill, ink) = if current {
-                            (INDIGO, Color32::WHITE)
-                        } else if done {
-                            (theme::TEAL_WASH, TEAL)
+                        let marker = if done && !current {
+                            "✓".into()
                         } else {
-                            (BG, SOFT)
+                            format!("{:02}", step + 1)
                         };
-                        let mark = if done && !current {
-                            "✓".to_owned()
-                        } else {
-                            (step + 1).to_string()
-                        };
-                        let text = RichText::new(format!(
-                            "{mark}  {}\n{}",
+                        let response = theme::chapter(
+                            ui,
+                            width,
                             words::STAGE_NAMES[step],
-                            subtitles[step]
-                        ))
-                        .color(if warn && !current { AMBER } else { ink });
-                        let button = egui::Button::new(text)
-                            .fill(fill)
-                            .min_size(vec2(148.0, 44.0));
-                        let response = ui.add_enabled(self.reachable(step), button);
+                            subtitle,
+                            theme::Chapter {
+                                marker: &marker,
+                                current,
+                                warning: warn,
+                                reachable: self.reachable(step),
+                            },
+                        );
                         self.tip(&response, words::STAGE_KEYS[step]);
                         if response.clicked() {
                             self.stage = step;
                         }
-                        if step < 4 {
-                            ui.label(RichText::new("→").color(SOFT));
-                        }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(words::keys("⌘K"))
-                            .on_hover_text("Find any action")
-                            .clicked()
-                        {
-                            self.palette = Some(String::new());
-                        }
-                        if ui.button("Take the tour").clicked() {
-                            self.tour = Some(0);
-                        }
-                    });
                 });
+                let rect = Rect::from_min_max(origin, ui.min_rect().max).expand2(vec2(20.0, 10.0));
+                ui.painter().set(
+                    background,
+                    theme::gradient(
+                        rect,
+                        [
+                            theme::CHROME,
+                            theme::CHROME,
+                            theme::CHROME_EDGE,
+                            theme::CHROME,
+                        ],
+                    ),
+                );
             });
         self.regions[0] = panel.response.rect;
+    }
+
+    fn toggle_dock(&mut self, dock: Dock) {
+        self.dock = (self.dock != Some(dock)).then_some(dock);
+    }
+
+    fn open_explanation(&mut self, ctx: &egui::Context) {
+        if ctx.content_rect().width() >= WIDE_WORKSPACE {
+            self.show_explain = true;
+        } else {
+            self.dock = Some(Dock::Explain);
+        }
+    }
+
+    fn dock_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dock) = self.dock else { return };
+        let modal = egui::Modal::new(egui::Id::unique("studio-dock")).show(ctx, |ui| {
+            ui.set_width(350.0_f32.min(ctx.content_rect().width() - 40.0));
+            let close = ui.button("Close").clicked();
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 120.0).max(160.0))
+                .show(ui, |ui| match dock {
+                    Dock::Explain => self.explainer_content(ui),
+                    Dock::Story => self.story_content(ui),
+                });
+            close
+        });
+        if modal.inner || modal.should_close() {
+            self.dock = None;
+        }
     }
 
     fn step_done(&self, step: usize) -> bool {
@@ -666,93 +868,132 @@ impl Studio {
 
     fn explainer(&mut self, ui: &mut egui::Ui) {
         let panel = egui::Panel::left("explain")
-            .exact_size(286.0)
-            .frame(egui::Frame::new().fill(BG).inner_margin(14))
+            .exact_size(238.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::DOCK)
+                    .inner_margin(14)
+                    .stroke(Stroke::new(1.0, LINE)),
+            )
+            .show(ui, |ui| self.explainer_content(ui));
+        self.regions[1] = panel.response.rect;
+    }
+
+    fn explainer_content(&mut self, ui: &mut egui::Ui) {
+        theme::eyebrow(ui, "EXPLAIN THIS");
+        if let Some(entry) = words::explanation(self.shown) {
+            egui::Frame::new()
+                .fill(INDIGO_WASH)
+                .corner_radius(12)
+                .inner_margin(14)
+                .show(ui, |ui| Self::explanation_card(ui, entry));
+        }
+        ui.add_space(10.0);
+        theme::eyebrow(ui, "GLOSSARY");
+        egui::ScrollArea::vertical()
+            .id_salt("glossary")
             .show(ui, |ui| {
-                theme::eyebrow(ui, "EXPLAIN THIS");
-                if let Some(entry) = words::explanation(self.shown) {
-                    egui::Frame::new()
-                        .fill(INDIGO_WASH)
-                        .corner_radius(12)
-                        .inner_margin(14)
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(RichText::new(entry.title).size(17.0).strong().color(INDIGO));
-                            ui.add(egui::Label::new(RichText::new(entry.what).color(INK)).wrap());
-                            ui.add_space(4.0);
-                            theme::eyebrow(ui, "Why it matters");
-                            ui.add(egui::Label::new(RichText::new(entry.why).color(SOFT)).wrap());
-                        });
+                for entry in words::EXPLAIN.iter().skip(5) {
+                    let selected = self.shown == entry.key;
+                    let response = ui.selectable_label(
+                        selected,
+                        RichText::new(entry.title).color(if selected { INDIGO } else { INK }),
+                    );
+                    self.tip(&response, entry.key);
+                    if response.clicked() {
+                        self.pinned_term = if self.pinned_term == Some(entry.key) {
+                            None
+                        } else {
+                            Some(entry.key)
+                        };
+                    }
                 }
                 ui.add_space(10.0);
-                theme::eyebrow(ui, "GLOSSARY");
-                egui::ScrollArea::vertical()
-                    .id_salt("glossary")
-                    .show(ui, |ui| {
-                        for entry in words::EXPLAIN.iter().skip(5) {
-                            let selected = self.shown == entry.key;
-                            let response = ui.selectable_label(
-                                selected,
-                                RichText::new(entry.title).color(if selected {
-                                    INDIGO
-                                } else {
-                                    INK
-                                }),
-                            );
-                            self.tip(&response, entry.key);
-                        }
-                        ui.add_space(10.0);
-                        theme::eyebrow(ui, "SHORTCUTS");
-                        for (action, name, keys) in
-                            ACTIONS.iter().filter(|(_, _, keys)| !keys.is_empty())
-                        {
-                            if matches!(action, Action::Step(step) if *step > 0) {
-                                continue;
-                            }
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(words::keys(keys)).strong().color(INDIGO));
-                                ui.label(theme::small(
-                                    name.replace("Go to step 1 · Your text", "Go to a step (1–5)"),
-                                ));
-                            });
-                        }
+                theme::eyebrow(ui, "SHORTCUTS");
+                for (action, name, keys) in ACTIONS.iter().filter(|(_, _, keys)| !keys.is_empty()) {
+                    if matches!(action, Action::Step(step) if *step > 0) {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(words::keys(keys)).strong().color(INDIGO));
+                        ui.label(theme::small(
+                            name.replace("Go to step 1 · Your text", "Go to a step (1–5)"),
+                        ));
                     });
+                }
             });
-        self.regions[1] = panel.response.rect;
+    }
+
+    fn explanation_card(ui: &mut egui::Ui, entry: &words::Explanation) {
+        let width = ui.available_width();
+        ui.set_width(width);
+        let layout = |entry: &words::Explanation| {
+            [
+                RichText::new(entry.title).size(17.0).strong().color(INDIGO),
+                RichText::new(entry.what).color(INK),
+                theme::small("Why it matters").strong(),
+                RichText::new(entry.why).color(SOFT),
+            ]
+            .map(|text| {
+                egui::WidgetText::from(text).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    width,
+                    egui::FontSelection::Default,
+                )
+            })
+        };
+        let rows = layout(entry);
+        // Reserve room for the tallest explanation so hover cannot move its
+        // own glossary row. Use the current fonts and wrap width.
+        let tallest = words::EXPLAIN
+            .iter()
+            .map(|entry| layout(entry).iter().map(|row| row.size().y).sum())
+            .fold(0.0_f32, f32::max);
+        let section_gap = 4.0;
+        ui.set_min_height(tallest + 3.0 * ui.spacing().item_spacing.y + section_gap);
+        let [title, what, why_title, why] = rows;
+        ui.label(title);
+        ui.label(what);
+        ui.add_space(section_gap);
+        ui.label(why_title);
+        ui.label(why);
     }
 
     // ---- right: the live story ---------------------------------------------------------
 
     fn story(&mut self, ui: &mut egui::Ui) {
         let panel = egui::Panel::right("story")
-            .exact_size(336.0)
+            .exact_size(300.0)
             .frame(
                 egui::Frame::new()
                     .fill(CARD)
                     .inner_margin(14)
                     .stroke(Stroke::new(1.0, LINE)),
             )
-            .show(ui, |ui| {
-                let heading = ui.add(
-                    egui::Label::new(RichText::new("Live story").size(17.0).strong().color(INK))
-                        .sense(egui::Sense::hover()),
-                );
-                self.tip(&heading, "story");
-                ui.horizontal(|ui| {
-                    for (filter, name) in [
-                        (StoryFilter::All, "Everything"),
-                        (StoryFilter::Improvements, "Improvements"),
-                        (StoryFilter::Problems, "Problems"),
-                    ] {
-                        if ui.selectable_label(self.filter == filter, name).clicked() {
-                            self.filter = filter;
-                        }
-                    }
-                });
-                ui.separator();
-                self.story_entries(ui);
-            });
+            .show(ui, |ui| self.story_content(ui));
         self.regions[3] = panel.response.rect;
+    }
+
+    fn story_content(&mut self, ui: &mut egui::Ui) {
+        let heading = ui.add(
+            egui::Label::new(RichText::new("Live story").size(17.0).strong().color(INK))
+                .sense(egui::Sense::hover()),
+        );
+        self.tip(&heading, "story");
+        ui.horizontal_wrapped(|ui| {
+            for (filter, name) in [
+                (StoryFilter::All, "All"),
+                (StoryFilter::Improvements, "Improvements"),
+                (StoryFilter::Problems, "Problems"),
+            ] {
+                if ui.selectable_label(self.filter == filter, name).clicked() {
+                    self.filter = filter;
+                }
+            }
+        });
+        ui.separator();
+        self.story_entries(ui);
     }
 
     fn story_entries(&mut self, ui: &mut egui::Ui) {
@@ -844,7 +1085,7 @@ impl Studio {
                                 );
                                 ui.label(RichText::new(icon).strong().color(ink));
                                 ui.add(
-                                    egui::Label::new(RichText::new(body).color(INK).size(13.0))
+                                    egui::Label::new(RichText::new(&body).color(INK).size(13.0))
                                         .wrap(),
                                 );
                             });
@@ -852,6 +1093,24 @@ impl Studio {
                         .response
                         .interact(egui::Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, selected, &body)
+                    });
+                    if response.has_focus() || response.hovered() {
+                        ui.painter().rect_stroke(
+                            response.rect,
+                            8,
+                            Stroke::new(
+                                if response.has_focus() { 2.0 } else { 1.0 },
+                                if response.has_focus() {
+                                    theme::FOCUS
+                                } else {
+                                    LINE
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     if response.clicked() {
                         select = Some((attempt.id, candidate.unit.clone()));
                     }
@@ -888,43 +1147,104 @@ impl Studio {
                 }
             }
         }
-        if let Some(query) = &mut self.palette {
+        let reachable: [bool; 5] = std::array::from_fn(|step| self.reachable(step));
+        let running = self.running();
+        let finished = self.finished();
+        let has_run = self.run.is_some();
+        if let Some(palette) = &mut self.palette {
             let mut chosen = None;
             let modal = egui::Modal::new(egui::Id::unique("palette")).show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.label(
-                    RichText::new("Find an action")
-                        .size(18.0)
-                        .strong()
-                        .color(INK),
-                );
+                ui.set_width(460.0_f32.min(ctx.content_rect().width() - 40.0));
+                theme::title(ui, "Find an action");
+                let input_id = ui.scope_id().with("palette-search");
+                let focused = ui.memory(|memory| memory.has_focus(input_id));
+                let key = |key| {
+                    focused && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+                };
+                let up = key(egui::Key::ArrowUp);
+                let down = key(egui::Key::ArrowDown);
+                let enter = key(egui::Key::Enter);
                 let field = ui.add(
-                    egui::TextEdit::singleline(query)
+                    egui::TextEdit::singleline(&mut palette.query)
+                        .id(input_id)
                         .hint_text("Type what you want to do")
                         .desired_width(f32::INFINITY),
                 );
-                field.request_focus();
-                let needle = query.to_lowercase();
+                if !palette.opened {
+                    field.request_focus();
+                    palette.opened = true;
+                }
+                if field.changed() {
+                    palette.selected = 0;
+                    palette.navigated = false;
+                }
+                let needle = palette.query.to_lowercase();
                 let matching: Vec<_> = ACTIONS
                     .iter()
-                    .filter(|(_, name, _)| name.to_lowercase().contains(&needle))
+                    .filter(|(action, name, _)| {
+                        let available = match action {
+                            Action::Step(step) => reachable[*step],
+                            Action::StopAfterRound | Action::StopNow => running,
+                            Action::CopyResult | Action::SaveResult | Action::EditAndRerun => {
+                                finished
+                            }
+                            Action::OpenRunFolder => has_run,
+                            Action::OpenFile
+                            | Action::AddHelpers
+                            | Action::ChooseBackup
+                            | Action::StartFresh => !running,
+                            _ => true,
+                        };
+                        available && name.to_lowercase().contains(&needle)
+                    })
                     .collect();
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    chosen = matching.first().map(|(action, _, _)| *action);
+                if matching.is_empty() {
+                    theme::caption(ui, "No matching actions.");
+                    return;
                 }
-                for (action, name, keys) in matching {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(false, *name).clicked() {
-                            chosen = Some(*action);
+                let had_selection = palette.navigated || !needle.trim().is_empty();
+                if up || down {
+                    palette.selected = if had_selection {
+                        (palette.selected + matching.len() + usize::from(down) - usize::from(up))
+                            % matching.len()
+                    } else if up {
+                        matching.len() - 1
+                    } else {
+                        0
+                    };
+                    palette.navigated = true;
+                } else {
+                    palette.selected = palette.selected.min(matching.len() - 1);
+                }
+                let has_selection = palette.navigated || !needle.trim().is_empty();
+                if enter && has_selection {
+                    chosen = Some(matching[palette.selected].0);
+                }
+                theme::caption(ui, "↑ ↓ to select · Enter to run · Esc to close");
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 205.0).max(120.0))
+                    .show(ui, |ui| {
+                        for (index, (action, name, keys)) in matching.into_iter().enumerate() {
+                            let selected = has_selection && index == palette.selected;
+                            let row = ui.horizontal(|ui| {
+                                if ui.selectable_label(selected, *name).clicked() {
+                                    chosen = Some(*action);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(theme::small(words::keys(keys)));
+                                    },
+                                );
+                            });
+                            if selected && (up || down || field.changed()) {
+                                row.response.scroll_to_me(None);
+                            }
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(words::keys(keys)).color(SOFT));
-                        });
                     });
-                }
             });
             if modal.should_close() {
-                self.palette = None;
+                self.dismiss_palette(ctx);
             }
             if let Some(action) = chosen {
                 self.palette = None;
@@ -941,12 +1261,11 @@ impl Studio {
                         self.confirm_quit = false;
                     }
                     if ui.add(theme::primary("Stop and quit", ROSE)).clicked() {
-                        if let Some(run) = &self.run {
-                            run.state.request_abort();
+                        if self.run.as_ref().is_some_and(|run| run.stop(StopMode::Now)) {
+                            self.confirm_quit = false;
+                            self.quitting = true;
+                            self.notify("Stopping the run before closing Studio…", Severity::Info);
                         }
-                        self.confirm_quit = false;
-                        self.quitting = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
             });
@@ -966,9 +1285,9 @@ impl Studio {
     }
 
     fn close_guard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && self.running() && !self.quitting {
+        if ctx.input(|i| i.viewport().close_requested()) && self.running() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_quit = true;
+            self.confirm_quit = !self.quitting;
         }
     }
 
@@ -1015,39 +1334,23 @@ impl Studio {
             self.tour = None;
             return;
         };
-        let target = self.regions[region];
+        let screen = ctx.content_rect();
+        let preferred = self.regions[region];
+        let target = if preferred == Rect::NOTHING {
+            self.regions[0]
+        } else {
+            preferred
+        };
         if target == Rect::NOTHING {
             ctx.request_repaint();
             return;
         }
-        let screen = ctx.content_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::unique("tour-dim"),
-        ));
-        let dim = Color32::from_black_alpha(120);
-        for rect in [
-            Rect::from_min_max(screen.min, pos2(screen.max.x, target.min.y)),
-            Rect::from_min_max(pos2(screen.min.x, target.max.y), screen.max),
-            Rect::from_min_max(
-                pos2(screen.min.x, target.min.y),
-                pos2(target.min.x, target.max.y),
-            ),
-            Rect::from_min_max(
-                pos2(target.max.x, target.min.y),
-                pos2(screen.max.x, target.max.y),
-            ),
-        ] {
-            painter.rect_filled(rect, 0, dim);
-        }
-        painter.rect_stroke(
-            target.shrink(2.0),
-            12,
-            Stroke::new(3.0, Color32::from_rgb(255, 196, 60)),
-            egui::StrokeKind::Inside,
-        );
-        let width = 360.0;
-        let anchor = if target.height() < 140.0 {
+        let width = 360.0_f32.min(screen.width() - 24.0);
+        let anchor = if preferred == Rect::NOTHING
+            || target.width() > screen.width() * 0.74 && target.height() >= 140.0
+        {
+            pos2(screen.center().x - width * 0.5, screen.top() + 142.0)
+        } else if target.height() < 140.0 {
             pos2(
                 (target.center().x - width / 2.0)
                     .clamp(screen.min.x + 12.0, screen.max.x - width - 12.0),
@@ -1058,10 +1361,40 @@ impl Studio {
         } else {
             target.left_top() + vec2(-width - 40.0, 40.0)
         };
-        egui::Area::new(egui::Id::unique("tour"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(anchor)
+        let id = egui::Id::unique("tour");
+        let area = egui::Area::new(id)
+            .kind(egui::UiKind::Modal)
+            .sense(egui::Sense::hover())
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor);
+        let dialog = egui::Modal::new(id)
+            .area(area)
+            .backdrop_color(Color32::TRANSPARENT)
+            .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
+                let painter = ctx.layer_painter(ui.layer_id());
+                let dim = Color32::from_black_alpha(120);
+                for rect in [
+                    Rect::from_min_max(screen.min, pos2(screen.max.x, target.min.y)),
+                    Rect::from_min_max(pos2(screen.min.x, target.max.y), screen.max),
+                    Rect::from_min_max(
+                        pos2(screen.min.x, target.min.y),
+                        pos2(target.min.x, target.max.y),
+                    ),
+                    Rect::from_min_max(
+                        pos2(target.max.x, target.min.y),
+                        pos2(screen.max.x, target.max.y),
+                    ),
+                ] {
+                    painter.rect_filled(rect, 0, dim);
+                }
+                painter.rect_stroke(
+                    target.shrink(2.0),
+                    12,
+                    Stroke::new(3.0, Color32::from_rgb(255, 196, 60)),
+                    egui::StrokeKind::Inside,
+                );
+
                 egui::Frame::new()
                     .fill(CARD)
                     .corner_radius(14)
@@ -1103,7 +1436,7 @@ impl Studio {
                         });
                     });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if dialog.should_close() {
             self.tour = None;
         }
     }
@@ -1133,31 +1466,15 @@ pub(super) fn read_draft(path: &Path) -> Result<String, String> {
 /// Write the result, refusing to overwrite the run's own records.
 pub(super) fn save_text(path: &Path, text: &str, run_folder: Option<&Path>) -> Result<(), String> {
     let failure = |reason: String| format!("Could not save {}. {reason}", path.display());
-    let resolved = resolve(path);
-    if let (Some(folder), Some(resolved)) = (run_folder, resolved.as_ref()) {
-        let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-        let reserved = resolved.starts_with(folder.join("requests"))
-            || (resolved.parent() == Some(folder.as_path())
-                && resolved
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(runner::reserved_run_name));
-        if reserved {
-            return Err(failure(
-                "Choose a different place to keep the run records.".into(),
-            ));
-        }
+    if let Some(folder) = run_folder
+        && runner::reserved_output_path(path, folder)
+            .map_err(|error| failure(crate::os_reason(&error)))?
+    {
+        return Err(failure(
+            "Choose a different place to keep the run records.".into(),
+        ));
     }
     replace_file(path, text).map_err(|error| failure(crate::os_reason(&error)))
-}
-
-fn resolve(path: &Path) -> Option<PathBuf> {
-    std::fs::canonicalize(path).ok().or_else(|| {
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())?;
-        Some(std::fs::canonicalize(parent).ok()?.join(path.file_name()?))
-    })
 }
 
 fn replace_file(path: &Path, content: &str) -> io::Result<()> {

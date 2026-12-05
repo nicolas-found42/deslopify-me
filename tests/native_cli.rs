@@ -17,6 +17,11 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+#[path = "support/editing_api.rs"]
+mod editing_api;
+use deslopify_me::{api::StartRun, providers::Member};
+use editing_api::EditingApi;
+
 const KEY: &str = "synthetic-loopback-token";
 const WRITER: &str = "parity/writer";
 const JUDGE: &str = "typesafe/jev-1.14-20261014";
@@ -490,32 +495,12 @@ fn assert_receipts(run: &Path, base: &str, mut sent: Vec<Value>) {
     assert!(sent.is_empty(), "not every HTTP request was persisted");
 }
 
-fn capture(root: &Path, case: Case) {
+fn capture(root: &Path, case: Case) -> PathBuf {
     let cwd = root.join(case.name);
     let home = cwd.join("home");
     fs::create_dir_all(&home).unwrap();
     fs::write(cwd.join("input.txt"), &case.source).unwrap();
     let mut server = Server::start(case.clone());
-    let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
-    isolated(&mut command, &home, &server.base);
-    let two_slots = format!("{WRITER},{WRITER}");
-    let writers = if case.name == "writer-local" {
-        &two_slots
-    } else {
-        WRITER
-    };
-    command
-        .env("OPENROUTER_API_KEY", KEY)
-        .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
-        .args([
-            "input.txt",
-            "--out-dir",
-            "run",
-            "--writers",
-            writers,
-            "--price",
-            "parity/writer=0.05,0.08",
-        ]);
     if case.name == "large-integer-counts" {
         let config = home.join("deslopify-me");
         fs::create_dir_all(&config).unwrap();
@@ -528,21 +513,30 @@ fn capture(root: &Path, case: Case) {
         )
         .unwrap();
     }
-    let status = wait(&mut command, &cwd);
+    let editor = EditingApi::start(&cwd, |command| {
+        isolated(command, &home, &server.base);
+        command
+            .env("DESLOP_API_TOKEN", editing_api::TOKEN)
+            .env("DESLOP_API_PORT", "0")
+            .env("OPENROUTER_API_KEY", KEY)
+            .env("DESLOP_TEST_OPENROUTER_BASE", &server.base);
+    });
+    let writer = Member::from_spec(WRITER).with_price(Some(0.05), Some(0.08), false);
+    let team = if case.name == "writer-local" {
+        vec![writer.clone(), writer]
+    } else {
+        vec![writer]
+    };
+    let (status, result) = editor.run(&StartRun {
+        text: case.source.clone(),
+        team: Some(team),
+        backup: None,
+    });
     let requests = server
         .finish()
         .unwrap_or_else(|error| panic!("{}: {error}", case.name));
-    assert_eq!(
-        status,
-        0,
-        "{}: {}",
-        case.name,
-        fs::read_to_string(cwd.join("stderr")).unwrap()
-    );
-    assert_eq!(
-        fs::read(cwd.join("stdout")).unwrap(),
-        case.output.as_bytes()
-    );
+    assert!(result.error.is_none(), "{}: {:?}", case.name, result.error);
+    assert_eq!(result.text, case.output);
     assert_writer_prompts(&case, &requests.writer);
     if case.name == "writer-local" {
         assert!(
@@ -561,10 +555,10 @@ fn capture(root: &Path, case: Case) {
             requests.writer.len(),
             usize::from(case.edit),
             "{}",
-            fs::read_to_string(cwd.join("stderr")).unwrap()
+            status.snapshot.outcome
         );
     }
-    let run = cwd.join("run");
+    let run = status.run_folder;
     assert_eq!(
         fs::read(run.join("input.txt")).unwrap(),
         case.source.as_bytes()
@@ -634,7 +628,7 @@ fn capture(root: &Path, case: Case) {
     fs::create_dir(&prepare).unwrap();
     let manifest = cwd.join("cases.jsonl");
     fs::write(&manifest, format!("{}\n", json!({
-        "id":case.name,"family_id":case.name,"split":"calibration","genre":"news","run_dir":"run"
+        "id":case.name,"family_id":case.name,"split":"calibration","genre":"news","run_dir":run
     }))).unwrap();
     let mut calibrate = Command::new(env!("CARGO_BIN_EXE_deslop-calibrate"));
     isolated(&mut calibrate, &home, &server.base);
@@ -660,6 +654,7 @@ fn capture(root: &Path, case: Case) {
         "{}: synthetic {outcome} and diagnostic artifacts verified",
         case.name
     );
+    run
 }
 
 fn assert_writer_prompts(case: &Case, requests: &[Value]) {
@@ -688,17 +683,30 @@ fn assert_writer_prompts(case: &Case, requests: &[Value]) {
         .expect("expected writer prompt scope");
     let system = messages[0]["content"].as_str().unwrap();
     let user = messages[1]["content"].as_str().unwrap();
+    let academic_prefix = format!("{}\n", deslopify_me::preservation::ACADEMIC_INSTRUCTIONS);
+    let general_body = user.strip_prefix(&academic_prefix).unwrap_or(user);
+    if !local {
+        assert_ne!(
+            user, general_body,
+            "full rewrite must include academic instructions"
+        );
+    }
     assert!(!system.contains("SENTENCE CHECK"));
+    let (base_system, academic) = system
+        .split_once("\n\nThese academic rules take precedence over general style preferences:\n")
+        .expect("academic profile on API requests");
+    assert_eq!(academic, deslopify_me::preservation::ACADEMIC_INSTRUCTIONS);
     assert_eq!(
-        text_hash(system),
+        text_hash(base_system),
         "06cd982f3b17b9190c27b7f394aad5376dff3275e805c5faf22410e9687827f1"
     );
-    assert_eq!(text_hash(user), expected_digest, "{user}");
+    assert_eq!(text_hash(general_body), expected_digest, "{user}");
 }
 
 #[test]
-fn native_cli_loopback() {
-    let scratch = Scratch::new("native-cli");
+fn native_api_loopback() {
+    let scratch = Scratch::new("native-api");
+    let mut runs = std::collections::HashMap::new();
     for case in [
         Case::clean("clean-source"),
         Case {
@@ -722,9 +730,9 @@ fn native_cli_loopback() {
             ..Case::clean("mixed-markdown-edit")
         },
     ] {
-        capture(&scratch.0, case);
+        runs.insert(case.name, capture(&scratch.0, case));
     }
-    deslopify_me::native_receipt_integration::verify_native_cli_receipts(&scratch.0);
+    deslopify_me::native_receipt_integration::verify_native_receipts(|name| runs[name].clone());
 }
 
 #[test]
@@ -758,7 +766,7 @@ fn native_local_writer_loopback() {
 }
 
 #[test]
-fn saved_team_and_reasoning_effort_drive_a_file_run() {
+fn saved_team_and_reasoning_effort_drive_an_api_run() {
     let work = Scratch::new("saved-team");
     let config = work.0.join("deslopify-me");
     fs::create_dir_all(&config).unwrap();
@@ -777,35 +785,33 @@ fn saved_team_and_reasoning_effort_drive_a_file_run() {
         edit: true,
         ..Case::clean("saved-team")
     });
-    let mut command = Command::new(env!("CARGO_BIN_EXE_deslop"));
-    isolated(&mut command, &work.0, &server.base);
-    let status = command
-        .current_dir(&work.0)
-        .env("OPENROUTER_API_KEY", KEY)
-        .env("DESLOP_TEST_OPENROUTER_BASE", &server.base)
-        .args(["draft.txt", "--out-dir", "run", "-o", "result.txt"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
+    let editor = EditingApi::start(&work.0, |command| {
+        isolated(command, &work.0, &server.base);
+        command
+            .env("DESLOP_API_TOKEN", editing_api::TOKEN)
+            .env("DESLOP_API_PORT", "0")
+            .env("OPENROUTER_API_KEY", KEY)
+            .env("DESLOP_TEST_OPENROUTER_BASE", &server.base);
+    });
+    let (status, result) = editor.run(&StartRun {
+        text: DIRTY.into(),
+        team: None,
+        backup: None,
+    });
+    assert!(result.error.is_none(), "{:?}", result.error);
     let requests = server.finish().unwrap();
     assert_eq!(requests.writer.len(), 1);
     assert_eq!(requests.writer[0]["reasoning"]["effort"], "high");
     assert_eq!(requests.writer[0]["provider"]["require_parameters"], true);
-    let events = fs::read_to_string(work.0.join("run/events.jsonl")).unwrap();
+    let events = fs::read_to_string(status.run_folder.join("events.jsonl")).unwrap();
     let start: Value = serde_json::from_str(events.lines().next().unwrap()).unwrap();
     assert_eq!(start["kind"], "run_start");
     assert_eq!(
         start["writer_reasoning_effort"][format!("openrouter:{WRITER}")],
         "high"
     );
-    assert_eq!(
-        fs::read_to_string(work.0.join("result.txt")).unwrap(),
-        CLEAN
-    );
-    // A file run reads the saved team but never rewrites it.
+    assert_eq!(result.text, CLEAN);
+    // Starting through the API reads the saved team without rewriting it.
     assert_eq!(read_json(config.join("settings.json")), saved);
 }
 

@@ -168,7 +168,7 @@ pub const TOUR: &[(&str, &str, usize)] = &[
     ),
     (
         "Explain this",
-        "Hover anything underlined or marked ⓘ and this panel explains it in plain words. The glossary lists every term.",
+        "Open Explain or select an underlined term for its definition. Hovering or focusing a glossary item previews its definition.",
         1,
     ),
     (
@@ -183,7 +183,7 @@ pub const TOUR: &[(&str, &str, usize)] = &[
     ),
     (
         "Need anything?",
-        "The ⌘K button finds any action by name. You can restart this tour from the top bar at any time.",
+        "Open Actions with ⌘K, type a name and use the arrow keys to choose. Open Tour from the top bar to return here.",
         0,
     ),
 ];

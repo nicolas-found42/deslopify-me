@@ -7,7 +7,6 @@ use chrono::Local;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -126,95 +125,6 @@ pub fn duration(input: &str) -> Result<f64, String> {
     } else {
         Err("a time limit cannot be negative".into())
     }
-}
-
-/// Resolve settings from the default-filled result of `cli::parse`.
-/// Values equal to parser defaults and null values leave saved settings intact.
-pub fn settings_from_args(args: &Value, _interactive: bool) -> Result<Value, String> {
-    settings_from_explicit_args(&nondefault_args(args))
-}
-
-fn nondefault_args(args: &Value) -> Value {
-    let defaults = cli::parse("deslop", &[]).expect("default command arguments");
-    Value::Object(
-        args.as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, value)| {
-                !value.is_null()
-                    && defaults.get(key.as_str()) != Some(*value)
-                    && !(key.as_str() == "escalate"
-                        && value.as_str().is_some_and(|spec| spec.trim().is_empty()))
-            })
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    )
-}
-
-pub(crate) fn settings_from_explicit_args(args: &Value) -> Result<Value, String> {
-    let settings = load_settings();
-    apply_args(settings, args)
-}
-
-fn apply_args(mut s: Value, args: &Value) -> Result<Value, String> {
-    let (saved_team, saved_fallback) = normalized_members(&s);
-    let saved_reasoning: HashMap<_, _> = saved_team
-        .iter()
-        .chain(saved_fallback.as_ref())
-        .map(|member| (member.spec(), member))
-        .collect();
-    let preserve_reasoning = |mut member: Member| {
-        if let Some(saved) = saved_reasoning.get(&member.spec()) {
-            member.reasoning_effort = saved.reasoning_effort;
-            if member.reasoning_capabilities.is_none() {
-                member.reasoning_capabilities = saved.reasoning_capabilities.clone();
-            }
-        }
-        member
-    };
-    let mut overrides = HashMap::new();
-    for price in crate::json::strings(&args["price"]) {
-        let (name, amount) = price
-            .rsplit_once('=')
-            .filter(|(s, _)| !s.is_empty())
-            .ok_or_else(|| format!("--price {}: write SPEC=IN,OUT", cli::repr_arg(price)))?;
-        overrides.insert(providers::canonical(name), providers::parse_price(amount)?);
-    }
-    let apply_price = |member: Member| match overrides.get(&member.spec()) {
-        Some(&(input, output, unmetered)) => member.with_price(input, output, unmetered),
-        None => member,
-    };
-    if let Some(writers) = args["writers"].as_str() {
-        let names = providers::writer_specs(writers);
-        s["team"] = json!(
-            providers::resolve_members(&names, &overrides)
-                .into_iter()
-                .map(preserve_reasoning)
-                .collect::<Vec<_>>()
-        );
-    } else if !overrides.is_empty() {
-        s["team"] = json!(team(&s).into_iter().map(apply_price).collect::<Vec<_>>());
-    }
-    if let Some(spec) = args["escalate"].as_str() {
-        let spec = spec.trim();
-        s["escalate"] = if spec.is_empty() {
-            Value::Null
-        } else {
-            json!(
-                providers::resolve_members(&[spec.into()], &overrides)
-                    .into_iter()
-                    .next()
-                    .map(preserve_reasoning)
-            )
-        };
-    } else if !overrides.is_empty() {
-        s["escalate"] = json!(escalation(&s).map(apply_price));
-    }
-    let mut settings = editing_settings(&team(&s), escalation(&s).as_ref());
-    if args["profile"].is_string() {
-        settings["profile"] = args["profile"].clone();
-    }
-    Ok(settings)
 }
 
 fn team(s: &Value) -> Vec<Member> {
@@ -417,10 +327,9 @@ fn reserve(text: &str, out_dir: Option<&Path>) -> Result<PathBuf, String> {
     let root = crate::workspace().join("runs");
     let error = |folder: &Path, e: io::Error| {
         format!(
-            "Cannot write run files in {}. {}. Run {} again with --out-dir followed by a folder you can write to.",
+            "Cannot write run files in {}. {}.",
             crate::arguments::display(folder),
-            crate::os_reason(&e),
-            crate::command_name()
+            crate::os_reason(&e)
         )
     };
     let dir = if let Some(path) = out_dir {
@@ -431,7 +340,7 @@ fn reserve(text: &str, out_dir: Option<&Path>) -> Result<PathBuf, String> {
     };
     let in_use = || {
         format!(
-            "The folder {} already has run files. Use --out-dir with a different folder to keep the earlier run.",
+            "The folder {} already has run files. Use a different folder to keep the earlier run.",
             crate::arguments::display(&dir)
         )
     };
@@ -466,6 +375,26 @@ pub struct Run {
     result: Option<Result<String, String>>,
 }
 impl Run {
+    #[cfg(test)]
+    pub(crate) fn control_fixture(state: engine::RunState, out_dir: PathBuf) -> Self {
+        let worker_state = state.clone();
+        let worker = thread::spawn(move || {
+            while !worker_state.abort_requested() {
+                thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let mut snapshot = worker_state.lock();
+            snapshot.status = "stopped".into();
+            snapshot.text = "Best text.".into();
+            Ok(snapshot.text.clone())
+        });
+        Self {
+            state,
+            out_dir,
+            handle: Some(worker),
+            result: None,
+        }
+    }
+
     pub fn alive(&self) -> bool {
         self.handle.as_ref().is_some_and(|h| !h.is_finished())
     }
@@ -512,18 +441,7 @@ fn validate_run(settings: &Value, text: &str) -> Result<engine::Config, String> 
     config(settings, params).map_err(|e| format!("Invalid acceptance policy: {e}"))
 }
 
-pub(crate) fn reserve_unencodable_input(
-    settings: &Value,
-    text: &str,
-    out_dir: Option<&Path>,
-) -> Result<(), String> {
-    validate_run(settings, text)?;
-    // Reserve the run and its empty input file without starting a worker.
-    reserve("", out_dir)?;
-    Ok(())
-}
-
-pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run, String> {
+pub(crate) fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run, String> {
     let cfg = validate_run(settings, text)?;
     let dir = reserve(text, out_dir)?;
     let state = engine::RunState::new(cfg.state_metadata(), Some(dir.clone()), text);
@@ -593,7 +511,7 @@ pub fn start(settings: &Value, text: &str, out_dir: Option<&Path>) -> Result<Run
     })
 }
 
-fn reserved_output_path(path: &Path, run_dir: &Path) -> io::Result<bool> {
+pub(crate) fn reserved_output_path(path: &Path, run_dir: &Path) -> io::Result<bool> {
     let run_dir = run_dir.canonicalize()?;
     let target = match path.canonicalize() {
         Ok(target) => target,
@@ -633,42 +551,6 @@ fn reserved_output_path(path: &Path, run_dir: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-pub fn deliver(run: &Run, options: &Value) -> Result<bool, String> {
-    let snap = run.state.snapshot();
-    let output = run.output();
-    if run.alive() || !matches!(snap.status.as_str(), "done" | "stopped") || output.is_empty() {
-        return Ok(false);
-    }
-    if let Some(path) = options["output"].as_str() {
-        let target = crate::arguments::path(path);
-        let write_error = |error| {
-            format!(
-                "Cannot write output to {}: {}",
-                crate::arguments::backslash_replace(path),
-                crate::os_reason(&error)
-            )
-        };
-        if reserved_output_path(&target, &run.out_dir).map_err(write_error)? {
-            return Err(format!(
-                "Cannot write output to {}: this is a reserved run record. Choose a different output path.",
-                crate::arguments::backslash_replace(path)
-            ));
-        }
-        fs::write(target, output.as_bytes()).map_err(write_error)?;
-    }
-    if options["copy"] == true {
-        crate::output::print_stderr(format_args!(
-            "{}",
-            if crate::clipboard::write(&output) {
-                "copied to the clipboard"
-            } else {
-                "no clipboard tool found; result not copied"
-            }
-        ));
-    }
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,32 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn price_overrides_keep_the_saved_team_and_fallback() {
-        let writer = Member::from_spec("groq:custom-writer");
-        let fallback = Member::from_spec("groq:custom-fallback");
-        let mut saved = editing_settings(&[], None);
-        saved["team"] = json!([writer.clone(), writer.clone()]);
-        saved["escalate"] = json!(fallback);
-
-        let args = [
-            "--price",
-            "groq:custom-writer=skip",
-            "--price=groq:custom-fallback=free",
-        ]
-        .map(str::to_owned);
-        let args = cli::parse_explicit("deslop", &args).unwrap();
-        let settings = apply_args(saved, &args).unwrap();
-
-        let writer = writer.with_price(None, None, true);
-        assert_eq!(team(&settings), vec![writer.clone(), writer]);
-        assert_eq!(
-            escalation(&settings),
-            Some(fallback.with_price(Some(0.0), Some(0.0), false))
-        );
-    }
-
-    #[test]
-    fn saved_reasoning_survives_reload_and_named_writer_overrides() {
+    fn saved_reasoning_survives_reload() {
         use providers::ReasoningEffort::{High, Low, Off};
 
         let mut writer = Member::from_spec("deepseek/deepseek-v4-flash");
@@ -747,25 +604,7 @@ mod tests {
             [Some(Low), Some(Low), Some(Off)]
         );
         assert_eq!(fallback.as_ref().unwrap().reasoning_effort, Some(Low));
-        let settings = editing_settings(&members, fallback.as_ref());
-        let args = cli::parse_explicit(
-            "deslop",
-            &[
-                "--writers=deepseek/deepseek-v4-flash,unsaved-model",
-                "--escalate=qwen/qwen3.7-flash",
-            ]
-            .map(str::to_owned),
-        )
-        .unwrap();
-        let restored = apply_args(settings, &args).unwrap();
-        assert_eq!(
-            team(&restored)
-                .iter()
-                .map(|m| m.reasoning_effort)
-                .collect::<Vec<_>>(),
-            [Some(Low), None]
-        );
-        assert_eq!(escalation(&restored).unwrap().reasoning_effort, Some(Off));
+        let restored = editing_settings(&members, fallback.as_ref());
         assert_eq!(restored["team"][0]["reasoning_capabilities"], capability);
         let metadata = config(&restored, battery::installed().to_vec())
             .unwrap()

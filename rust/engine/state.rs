@@ -1,6 +1,6 @@
 use super::{EngineError, Scores, report::file_failure, round};
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
     collections::VecDeque,
@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Candidate {
     pub k: usize,
     pub focus: String,
@@ -72,7 +72,7 @@ impl Candidate {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WriterStats {
     pub tries: usize,
     pub valid: usize,
@@ -104,7 +104,7 @@ impl WriterStats {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Snapshot {
     pub cfg: Value,
     pub started: f64,
@@ -156,10 +156,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn logs_since(
-        &self,
-        cursor: &mut usize,
-    ) -> impl Iterator<Item = &(f64, String, String)> {
+    pub fn logs_since(&self, cursor: &mut usize) -> impl Iterator<Item = &(f64, String, String)> {
         let skip = cursor.saturating_sub(self.log_start);
         *cursor = self.log_start + self.logq.len();
         self.logq.iter().skip(skip)

@@ -28,7 +28,7 @@ The document held only protected material and is returned unchanged; no paramete
 | 1 | any other outcome, or a run that ended in an error |
 | 2 | the run could not start: an empty input, an unreadable file, an invalid option, or a writer without a price |
 
-[`--check-against`](cli.md#--check-against) has its own statuses.
+The [offline check endpoint](api.md#check-an-edit) returns an exact-preservation report.
 
 ## Run status
 

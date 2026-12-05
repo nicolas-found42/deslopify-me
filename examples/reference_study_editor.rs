@@ -1,10 +1,19 @@
 //! Local adapter for running the same study settings against either editor revision.
 
+#[cfg(feature = "parity-fixtures")]
 use chrono::Utc;
-use deslopify_me::{providers, runner};
+#[cfg(feature = "parity-fixtures")]
+use deslopify_me::{
+    api::{LocalServer, StartRun},
+    providers, runner,
+};
+#[cfg(feature = "parity-fixtures")]
 use serde_json::{Value, json};
+#[cfg(feature = "parity-fixtures")]
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::Path, time::Instant};
+use std::{env, path::Path};
+#[cfg(feature = "parity-fixtures")]
+use std::{fs, time::Instant};
 
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -26,6 +35,7 @@ fn main() {
     }
 }
 
+#[cfg(feature = "parity-fixtures")]
 fn run(config: &Path, input: &Path, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let study: Value = serde_json::from_slice(&fs::read(config)?)?;
     let source = fs::read_to_string(input)?;
@@ -99,9 +109,22 @@ fn run(config: &Path, input: &Path, out: &Path) -> Result<(), Box<dyn std::error
     let binary_sha256 = format!("{:x}", Sha256::digest(fs::read(env::current_exe()?)?));
     let started_at = Utc::now().to_rfc3339();
     let started = Instant::now();
-    let mut running = runner::start(&settings, &source, Some(out))?;
-    let finished = running.finish();
-    let snapshot = running.state.snapshot();
+    let service = LocalServer::for_study(settings, out.to_path_buf())?;
+    let client = service.client();
+    let created = client.start(&StartRun {
+        text: source.clone(),
+        team: None,
+        backup: None,
+    })?;
+    let snapshot = loop {
+        let status = client.status(&created.id)?;
+        if !status.running {
+            break status.snapshot;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    };
+    let finished = client.result(&created.id)?;
+    let error = finished.error;
     let output_path = out.join("best.txt");
     let output_sha256 = output_path
         .is_file()
@@ -126,12 +149,19 @@ fn run(config: &Path, input: &Path, out: &Path) -> Result<(), Box<dyn std::error
         "cost_usd": snapshot.cost_jev + snapshot.cost_gen,
         "terminal_status": snapshot.status,
         "accepted": snapshot.success,
-        "error": finished.as_ref().err(),
+        "error": error,
     });
     fs::write(
         out.join("reference-study-terminal.json"),
         serde_json::to_vec_pretty(&receipt)?,
     )?;
-    finished?;
+    if let Some(error) = error {
+        return Err(error.into());
+    }
     Ok(())
+}
+
+#[cfg(not(feature = "parity-fixtures"))]
+fn run(_: &Path, _: &Path, _: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    Err("Use the parity-fixtures build with the study's capped loopback recorder.".into())
 }
