@@ -5,6 +5,8 @@ use crate::preservation::{
     IndexedText, ProtectedText, is_blank, is_space, lines, trim, word_count,
 };
 
+pub(crate) const DEFAULT_UNIT_WORDS: usize = 220;
+
 pub const SEGMENTER_VERSION: &str = "3.0";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]

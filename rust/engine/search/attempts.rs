@@ -1,3 +1,5 @@
+mod targeting;
+
 use super::*;
 use crate::chains;
 use crate::json::str_field;
@@ -20,6 +22,24 @@ impl Attempt<'_> {
             self.slot.parent,
             &island.name,
         )
+    }
+}
+
+enum EditSource {
+    Writer(Option<Value>),
+    Computed {
+        text: String,
+        change: String,
+        target: Option<(Value, String)>,
+    },
+}
+
+impl EditSource {
+    fn target(&self) -> Option<&Value> {
+        match self {
+            Self::Writer(target) => target.as_ref(),
+            Self::Computed { target, .. } => target.as_ref().map(|(finding, _)| finding),
+        }
     }
 }
 
@@ -174,19 +194,6 @@ fn timing(state: &RunState, model: &str, reply: &Reply) {
             writer.gen_s += (timing.latency - timing.ttft).max(0.0);
         }
     }
-}
-
-fn char_slice(text: &str, start: usize, end: usize) -> Option<&str> {
-    if start > end {
-        return None;
-    }
-    let boundary = |pos| {
-        text.char_indices()
-            .map(|(i, _)| i)
-            .chain(std::iter::once(text.len()))
-            .nth(pos)
-    };
-    text.get(boundary(start)?..boundary(end)?)
 }
 
 fn span_bounds(value: &Value) -> Option<(usize, usize)> {
@@ -359,83 +366,21 @@ impl<A: EngineApi> Context<'_, A> {
         let island = task.island;
         let slot = &task.attempt.slot;
         let parent = &task.attempt.entries[slot.parent];
-        let mut other = slot.other.map(|n| task.attempt.entries[n].text.as_str());
-        let mut focus = if slot.label == CROSS && other.is_none() {
-            ALL_SMALL.to_owned()
-        } else {
-            slot.focus.into()
-        };
         task.result.candidate.base.clone_from(&parent.text);
-        if slot.label == CONTRAST {
-            let targets = self.fixable_targets(island, parent).await?;
-            let labels = targets
-                .iter()
-                .map(|id| {
-                    let p = self.parameter(id);
-                    format!("{} ({})", p.label, p.fix)
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut sibling: Option<(&str, f64)> = None;
-            for entry in task
-                .attempt
-                .entries
-                .iter()
-                .filter(|entry| entry.text != parent.text)
-            {
-                let value: f64 = targets.iter().map(|id| entry.scores[id]).sum();
-                if sibling.is_none_or(|(_, best)| value > best) {
-                    sibling = Some((&entry.text, value));
-                }
-            }
-            if let Some((text, _)) = sibling.filter(|_| !targets.is_empty()) {
-                focus = format!(
-                    "The SECOND TEXT does better on: {labels} Borrow how it handles these, and change nothing else."
-                );
-                other = Some(text);
-            } else {
-                focus = if labels.is_empty() {
-                    ALL_SMALL.to_owned()
-                } else {
-                    format!("Fix these failing items with the smallest edits: {labels}")
-                };
-                other = None;
-            }
-        }
-        let mut target = None;
-        let mut code = None;
-        let mut sentence = None;
-        if matches!(slot.label, chains::LOCAL | chains::SELECT) {
-            let findings = self.flagged(island, parent).await?;
-            if !findings.is_empty() {
-                let start = task.attempt.key % findings.len();
-                if slot.label == chains::LOCAL {
-                    target = Some(findings[start].clone());
-                } else if let Some((new, change, found, rewritten)) = self
-                    .select_variant(
-                        island,
-                        parent,
-                        findings
-                            .iter()
-                            .cycle()
-                            .skip(start)
-                            .take(findings.len().min(2)),
-                    )
+        let other = slot.other.map(|n| task.attempt.entries[n].text.as_str());
+        let (focus, other) = match slot.label {
+            CONTRAST => {
+                self.contrast_focus(island, parent, task.attempt.entries)
                     .await?
-                {
-                    code = Some((new, change));
-                    target = Some(found);
-                    sentence = Some(rewritten);
-                }
             }
-        } else if slot.label == chains::RECOMBINE {
-            code = self.recombine(island, parent, task.attempt.entries).await?;
-        }
-        if matches!(slot.label, chains::SELECT | chains::RECOMBINE) && code.is_none() {
+            CROSS if other.is_none() => (ALL_SMALL.to_owned(), other),
+            _ => (slot.focus.to_owned(), other),
+        };
+        let Some(source) = self.edit_source(&task.attempt, island, parent).await? else {
             task.rejected("skipped", "no_variant", "no variant to try");
             return Ok(());
-        }
-        if let Some(found) = &target {
+        };
+        if let Some(found) = source.target() {
             set_fields(
                 &mut task.record,
                 json!({
@@ -445,14 +390,15 @@ impl<A: EngineApi> Context<'_, A> {
         }
         let diagnosed = self.diagnostics(island, parent).await?;
         let allow = self.allow(&island.source);
-        let writer_prompt = match target.as_ref().filter(|_| slot.label == chains::LOCAL) {
-            Some(found) => local_prompt(
+        let writer_prompt = if let EditSource::Writer(Some(found)) = &source {
+            local_prompt(
                 &parent.text,
                 found,
                 self.parameter(str_field(found, "parameter_id")),
                 &allow,
-            ),
-            None => prompt(
+            )
+        } else {
+            prompt(
                 parent,
                 self.config,
                 island,
@@ -460,7 +406,7 @@ impl<A: EngineApi> Context<'_, A> {
                 other,
                 &self.context_for(island, None)?,
                 &diagnosed,
-            ),
+            )
         };
         let original_failures: Vec<_> = failing(&parent.scores, &self.floors).collect();
         set_fields(
@@ -472,46 +418,55 @@ impl<A: EngineApi> Context<'_, A> {
         );
         task.lap("prepare");
 
-        let code_made = code.is_some();
-        let (mut new, mut change) = match code {
-            Some(pair) => {
+        let repairable = matches!(source, EditSource::Writer(None));
+        let (mut new, mut change, targeted) = match source {
+            EditSource::Computed {
+                text,
+                change,
+                target,
+            } => {
                 task.lap("queue");
-                pair
+                (text, change, target)
             }
-            None => match self.generate(task, &writer_prompt, true).await {
-                Ok(Some(reply)) => {
-                    task.lap("writer");
-                    task.record.insert("writer_cost".into(), json!(reply.cost));
-                    if let Some(mut timing) = reply.timing {
-                        timing.ttft = round(timing.ttft, 2);
-                        timing.latency = round(timing.latency, 2);
-                        task.record.insert("writer".into(), json!(timing));
+            EditSource::Writer(target) => {
+                let reply = match self.generate(task, &writer_prompt, true).await {
+                    Ok(Some(reply)) => reply,
+                    Ok(None) => {
+                        task.rejected("skipped", "skipped", "writer skipped after repeated errors");
+                        return Ok(());
                     }
-                    (reply.text, reply.change)
+                    Err(error) if error.kind != "CostUnavailable" => {
+                        self.writer_failure(task, &error, tag);
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                };
+                task.lap("writer");
+                task.record.insert("writer_cost".into(), json!(reply.cost));
+                if let Some(mut timing) = reply.timing {
+                    timing.ttft = round(timing.ttft, 2);
+                    timing.latency = round(timing.latency, 2);
+                    task.record.insert("writer".into(), json!(timing));
                 }
-                Ok(None) => {
-                    task.rejected("skipped", "skipped", "writer skipped after repeated errors");
-                    return Ok(());
+                match target {
+                    Some(found) => {
+                        let sentence = reply.text.trim();
+                        let sentence = if sentence
+                            .trim_matches(['"', '\'', ' ', '.'])
+                            .eq_ignore_ascii_case(chains::DELETE)
+                        {
+                            ""
+                        } else {
+                            sentence
+                        };
+                        let (start, end) = span_bounds(&found).expect("bound diagnostic span");
+                        let text = chains::splice(&parent.text, start, end, sentence);
+                        (text, reply.change, Some((found, sentence.to_owned())))
+                    }
+                    None => (reply.text, reply.change, None),
                 }
-                Err(error) if error.kind != "CostUnavailable" => {
-                    self.writer_failure(task, &error, tag);
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            },
-        };
-        if let Some(found) = target.as_ref().filter(|_| slot.label == chains::LOCAL) {
-            let mut local = new.trim().to_owned();
-            if local
-                .trim_matches(['"', '\'', ' ', '.'])
-                .eq_ignore_ascii_case(chains::DELETE)
-            {
-                local.clear();
             }
-            let (start, end) = span_bounds(found).expect("bound diagnostic span");
-            new = chains::splice(&parent.text, start, end, &local);
-            sentence = Some(local);
-        }
+        };
         new = spec::restore_sentence_case(
             &spec::restore_edges(&new, &island.source.text),
             &island.source.text,
@@ -528,7 +483,7 @@ impl<A: EngineApi> Context<'_, A> {
         self.state.count("written", 1);
         task.status("checking");
         let mut problems = preservation::check(&new, &island.source);
-        if !problems.is_empty() && self.config.repair && target.is_none() && !code_made {
+        if !problems.is_empty() && self.config.repair && repairable {
             task.status("repairing");
             match self
                 .generate(task, &repair(&writer_prompt, &new, &problems), false)
@@ -603,7 +558,7 @@ impl<A: EngineApi> Context<'_, A> {
             }
             return Ok(());
         }
-        if let Some((target, sentence)) = target.as_ref().zip(sentence.as_deref()) {
+        if let Some((target, sentence)) = &targeted {
             let (state, questions) = chains::screen_questions(
                 str_field(target, "text"),
                 sentence,
@@ -831,353 +786,5 @@ impl<A: EngineApi> Context<'_, A> {
             }),
         );
         Ok(())
-    }
-
-    fn failing_judgments<'a>(&'a self, entry: &'a Entry) -> impl Iterator<Item = String> + 'a {
-        failing(&entry.scores, &self.floors)
-            .filter(|id| self.parameter(id).is_judged())
-            .map(str::to_owned)
-    }
-
-    async fn diagnostics(&self, island: &Island, entry: &Entry) -> Result<Vec<Value>> {
-        if !self.api.supports_diagnosis() {
-            return Ok(Vec::new());
-        }
-        let failing: Vec<_> = self.failing_judgments(entry).collect();
-        if failing.is_empty() {
-            return Ok(Vec::new());
-        }
-        let context = self.context_for(island, None)?;
-        let key = (
-            island.key.clone(),
-            text_hash(&entry.text),
-            canonical_digest(&context),
-        );
-        let task = locked(&self.diagnosis)
-            .entry(key.clone())
-            .or_default()
-            .clone();
-        let result = task.get_or_init(|| async {
-            // Start shared diagnosis after the ready attempts have registered as waiters.
-            yield_to_round().await;
-            let allow = self.allow(&island.source);
-            let value = self.jev_call("diagnose", "search", json!({
-                "unit": island.key, "candidate_hash": key.1, "parameters": failing.len(),
-            }), async {
-                self.api.diagnose(ScoreRequest {
-                    text: &entry.text, original: &island.source.text, profile: &self.config.profile,
-                    allow: &allow, context: &context, stage: "search", shuffle_seed: None,
-                }, &failing).await.map(|value| value.unwrap_or_default())
-            }).await?;
-            for item in &value {
-                let bounded = span_bounds(item).and_then(|(start, end)|
-                    (start < end).then(|| char_slice(&entry.text, start, end)).flatten());
-                if bounded.is_none() || bounded != item["text"].as_str() {
-                    return Err(EngineError::evaluation("Diagnostic evidence is not bound to an exact candidate span"));
-                }
-            }
-            self.state.event("diagnostic_evidence", json!({
-                "candidate_hash": key.1, "policy_hash": self.policy, "context_hash": key.2, "findings": value
-            }));
-            Ok(value)
-        }).await;
-        match result {
-            Ok(value) => Ok(value.clone()),
-            Err(error) if error.kind == "CostUnavailable" => Err(error.clone()),
-            Err(error) => {
-                let mut cache = locked(&self.diagnosis);
-                if cache.get(&key).is_some_and(|old| Arc::ptr_eq(old, &task)) {
-                    cache.remove(&key);
-                    self.state.log(
-                        format!(
-                            "  span diagnosis failed ({}); writing without it",
-                            error.kind
-                        ),
-                        "yellow",
-                    );
-                    self.state.event("diagnostic_error", json!({
-                        "candidate_hash": key.1, "context_hash": key.2, "error": error.reason(200)
-                    }));
-                }
-                Ok(Vec::new())
-            }
-        }
-    }
-
-    async fn fixable_targets(&self, island: &Island, entry: &Entry) -> Result<Vec<String>> {
-        let mut failing: Vec<_> = self.failing_judgments(entry).collect();
-        if !self.api.supports_fixability() {
-            failing.sort_by(|a, b| {
-                (self.floors[b] - entry.scores[b]).total_cmp(&(self.floors[a] - entry.scores[a]))
-            });
-            failing.truncate(3);
-            return Ok(failing);
-        }
-        let key = (island.key.clone(), entry.text.clone());
-        let task = locked(&self.fixes).entry(key.clone()).or_default().clone();
-        let result = task
-            .get_or_init(|| async {
-                yield_to_round().await;
-                let context = self.context_for(island, None)?;
-                let allow = self.allow(&island.source);
-                let data = self
-                    .jev_call(
-                        "fixability",
-                        "search",
-                        json!({
-                            "unit": island.key, "candidate_hash": text_hash(&entry.text)
-                        }),
-                        async {
-                            let editable = preservation::editable_view(&entry.text);
-                            self.api
-                                .fixability(
-                                    ScoreRequest {
-                                        text: &editable,
-                                        original: &island.source.text,
-                                        profile: &self.config.profile,
-                                        allow: &allow,
-                                        context: &context,
-                                        stage: "search",
-                                        shuffle_seed: None,
-                                    },
-                                    &failing,
-                                )
-                                .await
-                                .map(|value| value.unwrap_or_default())
-                        },
-                    )
-                    .await?;
-                let priority = |id: &str| {
-                    (self.floors[id] - entry.scores[id]) * data.get(id).copied().unwrap_or(0.5)
-                };
-                failing.sort_by(|a, b| priority(b).total_cmp(&priority(a)));
-                failing.truncate(3);
-                Ok(failing)
-            })
-            .await;
-        if result.is_err() {
-            let mut cache = locked(&self.fixes);
-            if cache.get(&key).is_some_and(|old| Arc::ptr_eq(old, &task)) {
-                cache.remove(&key);
-            }
-        }
-        result.clone()
-    }
-
-    async fn flagged(&self, island: &Island, entry: &Entry) -> Result<Vec<Value>> {
-        let belief = |value: &Value| value["violation_probability"].as_f64().unwrap_or_default();
-        let mut spans = IndexMap::new();
-        for evidence in self.diagnostics(island, entry).await? {
-            let key = span_bounds(&evidence).expect("bound diagnostic span");
-            if spans
-                .get(&key)
-                .is_none_or(|prior| belief(&evidence) > belief(prior))
-            {
-                spans.insert(key, evidence);
-            }
-        }
-        let mut ordered: Vec<_> = spans.into_values().collect();
-        ordered.sort_by(|a, b| belief(b).total_cmp(&belief(a)));
-        Ok(ordered)
-    }
-
-    async fn chain(
-        &self,
-        name: &str,
-        island: &Island,
-        state: &Value,
-        questions: &Map<String, Value>,
-    ) -> Result<Option<Map<String, Value>>> {
-        if !self.api.supports_chains() {
-            return Ok(None);
-        }
-        self.jev_call(
-            name,
-            "search",
-            json!({"unit": island.key, "questions": questions.len()}),
-            self.api.chain(state, questions),
-        )
-        .await
-        .map(Some)
-    }
-
-    async fn select_variant(
-        &self,
-        island: &Island,
-        parent: &Entry,
-        targets: impl Iterator<Item = &Value>,
-    ) -> Result<Option<(String, String, Value, String)>> {
-        let allow = self
-            .config
-            .allow
-            .union(&island.source.allow())
-            .cloned()
-            .collect();
-        for target in targets {
-            let sentence = str_field(target, "text");
-            let options = chains::variants(sentence, &allow);
-            if options.is_empty() {
-                continue;
-            }
-            let (state, questions) = chains::select_questions(sentence, &options);
-            let Some(answers) = self.chain("select", island, &state, &questions).await? else {
-                return Ok(None);
-            };
-            let mut keep = Vec::new();
-            for name in options.keys() {
-                if chains::noul(&answers, &format!("keeps__{name}"))? >= chains::KEEPS_CLAIMS_MIN {
-                    keep.push(name);
-                }
-            }
-            if keep.is_empty() {
-                continue;
-            }
-            let names = options.keys().cloned().collect::<Vec<_>>();
-            let plain = chains::choice(&answers, "plainest", &names)?;
-            let name = keep
-                .into_iter()
-                .rev()
-                .max_by(|a, b| plain[*a].total_cmp(&plain[*b]))
-                .unwrap();
-            let (start, end) = span_bounds(target).expect("bound diagnostic span");
-            let rewritten = &options[name];
-            return Ok(Some((
-                chains::splice(&parent.text, start, end, rewritten),
-                format!(
-                    "Picked the {} version of a sentence flagged for {}.",
-                    name.replace('_', " "),
-                    self.parameter(str_field(target, "parameter_id")).label
-                ),
-                target.clone(),
-                rewritten.clone(),
-            )));
-        }
-        Ok(None)
-    }
-
-    async fn recombine(
-        &self,
-        island: &Island,
-        parent: &Entry,
-        entries: &[Entry],
-    ) -> Result<Option<(String, String)>> {
-        let other: Vec<_> = entries
-            .iter()
-            .filter(|entry| entry.text != parent.text)
-            .map(|entry| entry.text.clone())
-            .collect();
-        let mut alternatives = chains::alternatives(&parent.text, &other, &self.config.profile);
-        alternatives.truncate(12);
-        let failing: Vec<_> = self.failing_judgments(parent).take(6).collect();
-        if alternatives.is_empty() || failing.is_empty() {
-            return Ok(None);
-        }
-        let spans = spec::sentence_spans(&parent.text, true);
-        let indices: BTreeSet<_> = alternatives
-            .iter()
-            .map(|alternative| alternative.index)
-            .collect();
-        let mut sentences: IndexMap<_, _> = indices
-            .into_iter()
-            .map(|index| (format!("current_{index}"), spans[index].text.clone()))
-            .collect();
-        sentences.extend(
-            alternatives
-                .iter()
-                .enumerate()
-                .map(|(index, alternative)| (format!("version_{index}"), alternative.text.clone())),
-        );
-        let defects = failing
-            .iter()
-            .map(|id| (id.clone(), chains::defect_of(self.parameter(id))))
-            .collect();
-        let (state, questions) = chains::sentence_defect_questions(&sentences, &defects);
-        let Some(answers) = self.chain("recombine", island, &state, &questions).await? else {
-            return Ok(None);
-        };
-        let mut load = HashMap::new();
-        for name in sentences.keys() {
-            let mut sum = 0.0;
-            for id in defects.keys() {
-                sum += chains::noul(&answers, &format!("{name}__{id}"))?;
-            }
-            load.insert(name.clone(), sum);
-        }
-        let mut best = IndexMap::new();
-        for (index, alternative) in alternatives.iter().enumerate() {
-            let gain =
-                load[&format!("current_{}", alternative.index)] - load[&format!("version_{index}")];
-            let current = best.entry(alternative.index).or_insert((0.0, alternative));
-            if gain >= chains::RECOMBINE_GAIN && gain > current.0 {
-                *current = (gain, alternative);
-            }
-        }
-        let mut picked: Vec<_> = best
-            .into_values()
-            .filter_map(|(gain, alternative)| (gain > 0.0).then_some(alternative))
-            .collect();
-        picked.sort_by_key(|item| std::cmp::Reverse(item.start));
-        if picked.is_empty() {
-            return Ok(None);
-        }
-        let mut text = parent.text.clone();
-        for version in &picked {
-            text = chains::splice(&text, version.start, version.end, &version.text);
-        }
-        Ok(Some((
-            text,
-            format!(
-                "Recombined {} sentence{} from other archive texts that Jev flagged for fewer defects.",
-                picked.len(),
-                if picked.len() == 1 { "" } else { "s" }
-            ),
-        )))
-    }
-
-    async fn lost_clauses(
-        &self,
-        island: &Island,
-        passage: &str,
-        rewritten: &str,
-    ) -> Result<Vec<String>> {
-        let mut taken = BTreeSet::new();
-        let mut remaining: IndexMap<_, _> = chains::clauses(passage)
-            .into_iter()
-            .map(|clause| (chains::slug(&clause, &mut taken), clause))
-            .collect();
-        let mut lost = Vec::new();
-        for _ in 0..chains::MAX_LOST_CLAUSES {
-            if remaining.is_empty() {
-                break;
-            }
-            let (state, mut questions) =
-                chains::lost_clause_questions(passage, rewritten, &remaining);
-            if remaining.len() == 1 {
-                questions.shift_remove("which_missing");
-            }
-            let Some(answers) = self
-                .chain("lost_clause", island, &state, &questions)
-                .await?
-            else {
-                break;
-            };
-            if chains::noul(&answers, "any_missing")? < chains::MISSING_MIN {
-                break;
-            }
-            let choice = if remaining.len() == 1 {
-                0
-            } else {
-                let keys: Vec<_> = remaining.keys().cloned().collect();
-                let probs = chains::choice(&answers, "which_missing", &keys)?;
-                keys.iter()
-                    .enumerate()
-                    .rev()
-                    .max_by(|(_, a), (_, b)| probs[*a].total_cmp(&probs[*b]))
-                    .unwrap()
-                    .0
-            };
-            lost.push(remaining.shift_remove_index(choice).unwrap().1);
-        }
-        Ok(lost)
     }
 }

@@ -20,7 +20,7 @@ pub(crate) fn editing_settings(team: &[Member], fallback: Option<&Member>) -> Va
         "profile": "general", "audience": "source", "judge": battery::DEFAULT_JUDGE,
         "budget":0.0, "k":team.len().max(1), "patience":6, "tolerance":0, "polish":0,
         "max_iters":0, "time_limit":0.0, "target_grade":null, "threshold":null,
-        "unit_words":220, "temp":"0.2,0.5", "allow":"", "escalate":fallback,
+        "unit_words":crate::units::DEFAULT_UNIT_WORDS, "temp":"0.2,0.5", "allow":"", "escalate":fallback,
         "battery":crate::arguments::display(&crate::battery_path()), "system":null, "endless":true,
     })
 }

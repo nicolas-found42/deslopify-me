@@ -1,18 +1,26 @@
 //! Plan and run the concurrent tries before applying their results to the passage archives.
 
 use super::{
-    Candidate, Context, EngineApi, EngineError, Island, Mt19937, Result, Value,
+    Breaker, Candidate, Context, EngineApi, EngineError, Finish, Island, Mt19937, Result, Scores,
+    Value,
     attempts::{Attempt, Round},
-    locked, mean, model_names, n_failing, prefix,
+    duration_text, failing, locked, mean, model_names, n_failing, prefix,
     prompts::{self, Slot, plan_slots},
+    round, text_hash,
 };
 use crate::engine::{objective, short};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use indexmap::IndexMap;
 use serde_json::json;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
-pub(super) struct PlayedRound {
+pub(super) struct RoundWin {
+    pub summary: Value,
+    pub previous_scores: Scores,
+    pub change: String,
+}
+
+struct PlayedRound {
     pub scored: Vec<Vec<Candidate>>,
     pub outcomes: IndexMap<String, usize>,
     pub reached: usize,
@@ -124,7 +132,7 @@ impl<A: EngineApi> Context<'_, A> {
         }
     }
 
-    pub(super) async fn play_round(
+    async fn play_round(
         &self,
         islands: &[Island],
         active: &[usize],
@@ -247,16 +255,15 @@ impl<A: EngineApi> Context<'_, A> {
         })
     }
 
-    pub(super) fn select_elite(
+    fn select_elite(
         &self,
         islands: &mut [Island],
         active: &[usize],
         mut scored: Vec<Vec<Candidate>>,
         throttled: bool,
-    ) -> (bool, usize, Value) {
-        let mut accepted = false;
+    ) -> (Option<RoundWin>, usize) {
         let mut total_valid = 0;
-        let mut win = json!({});
+        let mut win = None;
         for index in active {
             let island = &mut islands[*index];
             let valid = &mut scored[*index];
@@ -289,20 +296,21 @@ impl<A: EngineApi> Context<'_, A> {
                     .expect("new best matches scored candidate");
                 island.wins += 1;
                 island.stagnant = 0;
-                accepted = true;
                 island.prev_text.clone_from(&previous.text);
                 island.changed_at = Some(self.state.now());
                 island.change.clone_from(&winner.change);
                 let before = n_failing(&previous.scores, &self.floors);
                 let after = winner.n_fail.unwrap();
-                win = json!({"model": winner.model, "label": winner.label, "unit": island.name, "before": before, "after": after});
-                {
-                    let mut snapshot = self.state.lock();
-                    if let Some(stats) = snapshot.model_stats.get_mut(&winner.model) {
-                        stats.wins += 1;
-                    }
-                    snapshot.prev_scores = previous.scores;
-                    snapshot.change.clone_from(&winner.change);
+                win = Some(RoundWin {
+                    summary: json!({
+                        "model": winner.model, "label": winner.label, "unit": island.name,
+                        "before": before, "after": after,
+                    }),
+                    previous_scores: previous.scores,
+                    change: winner.change.clone(),
+                });
+                if let Some(stats) = self.state.lock().model_stats.get_mut(&winner.model) {
+                    stats.wins += 1;
                 }
                 self.state.log(
                     format!(
@@ -369,6 +377,273 @@ impl<A: EngineApi> Context<'_, A> {
             }
             island.record_best(&self.floors);
         }
-        (accepted, total_valid, win)
+        (win, total_valid)
+    }
+
+    pub(super) fn round_record(
+        &self,
+        iteration: usize,
+        islands: &[Island],
+        accepted: bool,
+        valid: usize,
+        detail: Value,
+    ) {
+        let units: IndexMap<_, _> = islands
+            .iter()
+            .map(|island| {
+                (
+                    &island.key,
+                    n_failing(&island.archive.best().scores, &self.floors),
+                )
+            })
+            .collect();
+        let avg = crate::math::sum_with_finite_correction(
+            islands
+                .iter()
+                .map(|island| mean(&island.archive.best().scores)),
+        ) / islands.len() as f64;
+        let record = json!({
+            "iteration": iteration, "n_fail": units.values().sum::<usize>(),
+            "mean": round(avg, 4), "accepted": accepted, "valid": valid, "units": units,
+        });
+        self.state.lock().rounds.push(record.clone());
+        let mut event = record.as_object().unwrap().clone();
+        if let Value::Object(detail) = detail {
+            event.extend(detail);
+        }
+        let best_failing: IndexMap<_, _> = islands
+            .iter()
+            .map(|island| {
+                let mut failed: Vec<_> =
+                    failing(&island.archive.best().scores, &self.floors).collect();
+                failed.sort();
+                (&island.key, failed)
+            })
+            .collect();
+        event.insert("best_failing".into(), json!(best_failing));
+        self.state.event("round", Value::Object(event));
+    }
+
+    pub(super) async fn rounds(
+        &self,
+        mut islands: Vec<Island>,
+        models: Vec<String>,
+    ) -> Result<String> {
+        let mut rng = Mt19937::new(self.config.seed);
+        let mut failed_finals = HashSet::new();
+        let mut iteration = 0;
+        let mut dead = 0;
+        loop {
+            if self.state.stop_requested() || self.state.abort_requested() {
+                let outcome = if self.state.abort_requested() {
+                    "Stopped by you (in-flight tries dropped)."
+                } else {
+                    "Stopped by you."
+                };
+                return self.finish(&islands, Finish::Stopped(outcome.into())).await;
+            }
+            let reopened = !failed_finals.is_empty();
+            for island in islands.iter_mut().filter(|island| !island.done) {
+                self.settle(island, reopened, iteration).await?;
+            }
+            self.publish(&islands, None)?;
+            let ready_to_recheck = self.config.endless
+                && reopened
+                && islands.iter().all(|island| island.passing || island.passed)
+                && !failed_finals.contains(&text_hash(&self.assemble(&islands)?));
+            let all_done = islands.iter().all(|island| island.done);
+            if ready_to_recheck || (all_done && islands.iter().all(|island| island.passed)) {
+                let text = self.finish(&islands, Finish::Verify).await?;
+                if !self.config.endless
+                    || self.state.lock().success
+                    || self.state.stop_requested()
+                    || self.state.abort_requested()
+                {
+                    return Ok(text);
+                }
+                self.reopen(&mut islands, &mut failed_finals)?;
+                continue;
+            }
+            if all_done {
+                let reasons = islands
+                    .iter()
+                    .map(|island| format!("{}{}", island.label(), island.why))
+                    .collect::<Vec<_>>();
+                return self
+                    .finish(
+                        &islands,
+                        Finish::Stopped(format!("STOPPED: {}.", reasons.join("; "))),
+                    )
+                    .await;
+            }
+            let limit = if self.out_of_time() {
+                Some(format!(
+                    "STOPPED: reached the {} time limit.",
+                    duration_text(self.config.time_limit.unwrap_or(0.0))
+                ))
+            } else if self.out_of_budget() {
+                let state = self.state.lock();
+                Some(format!(
+                    "STOPPED: reached the ${:.2} budget (spent ${:.4}).",
+                    self.config.budget.unwrap_or(0.0),
+                    state.cost_jev + state.cost_gen
+                ))
+            } else {
+                self.config
+                    .max_iters
+                    .filter(|limit| iteration >= *limit)
+                    .map(|limit| {
+                        let limit = self.config.count_text("max_iters", limit);
+                        format!("STOPPED: reached the {limit}-round limit.")
+                    })
+            };
+            if let Some(outcome) = limit {
+                if self.config.polish == 0
+                    && islands.iter().all(|island| {
+                        if island.done {
+                            island.passed
+                        } else {
+                            island.passing
+                        }
+                    })
+                {
+                    return self.finish(&islands, Finish::Verify).await;
+                }
+                return self.finish(&islands, Finish::Stopped(outcome)).await;
+            }
+            for island in islands.iter_mut().filter(|island| {
+                !self.config.endless
+                    && !island.done
+                    && !island.passing
+                    && island.stagnant >= self.config.patience
+            }) {
+                island.done = true;
+                island.why = format!(
+                    "no new best in {} rounds",
+                    self.config.count_text("patience", self.config.patience)
+                );
+                self.state.log(
+                    format!("{}stopping: {}", island.label(), island.why),
+                    "yellow",
+                );
+            }
+            let active: Vec<_> = islands
+                .iter()
+                .enumerate()
+                .filter(|(_, island)| !island.done)
+                .map(|(n, _)| n)
+                .collect();
+            if active.is_empty() {
+                continue;
+            }
+            let writers: Vec<_> = {
+                let breaker = locked(&self.breaker);
+                models
+                    .iter()
+                    .filter(|model| !breaker.tripped.contains(*model))
+                    .cloned()
+                    .collect()
+            };
+            if writers.is_empty() {
+                if self.config.endless {
+                    self.state.log(format!("all writers were skipped after errors; trying them again in {:.0}s (stop the run to end it)",
+                        self.config.max_rate_wait), "yellow");
+                    self.state.lock().phase = "waiting to retry the writers".into();
+                    self.pause(self.config.max_rate_wait).await;
+                    *locked(&self.breaker) = Breaker::default();
+                    for name in &models {
+                        if let Some(stats) = self.state.lock().model_stats.get_mut(name) {
+                            stats.tripped = false;
+                        }
+                    }
+                    continue;
+                }
+                let issues = {
+                    let breaker = locked(&self.breaker);
+                    breaker
+                        .skipped
+                        .iter()
+                        .map(|(name, issue)| format!(" {}: {issue}.", short(name)))
+                        .collect::<String>()
+                };
+                self.state
+                    .event("writers_exhausted", json!({"iteration": iteration}));
+                return self
+                    .finish(
+                        &islands,
+                        Finish::Stopped(format!(
+                            "STOPPED: all writers were skipped after repeated errors.{issues}"
+                        )),
+                    )
+                    .await;
+            }
+            iteration += 1;
+            let PlayedRound {
+                scored,
+                outcomes,
+                reached,
+                retry,
+                planned,
+                cut,
+                began,
+            } = self
+                .play_round(&islands, &active, &writers, iteration, &mut rng)
+                .await?;
+            let throttled = outcomes.get("writer_transient").copied().unwrap_or(0);
+            let mostly_throttled = !cut && throttled * 2 > planned;
+            if !cut {
+                dead = if reached == 0 { dead + 1 } else { 0 };
+            }
+            if mostly_throttled || (reached == 0 && !cut) {
+                let terminal =
+                    reached == 0 && dead >= self.config.dead_rounds && !self.config.endless;
+                let mut wait = (self.config.backoff * dead.max(1) as f64)
+                    .max(retry.unwrap_or(0.0))
+                    .min(self.config.max_rate_wait);
+                if let Some(limit) = self.config.time_limit {
+                    wait = wait.min(limit - self.state.elapsed()).max(0.0);
+                }
+                self.state.event(if reached == 0 { "writers_unreachable" } else { "writers_throttled" },
+                    json!({"iteration": iteration, "streak": dead, "limit": self.config.dead_rounds,
+                        "throttled": throttled, "tries": planned, "retry_after": retry, "wait": round(wait, 2),
+                        "terminal": terminal}));
+                if reached == 0 {
+                    self.state.log(
+                        format!(
+                            "no writer call got through in round {iteration} ({dead}/{})",
+                            self.config.dead_rounds
+                        ),
+                        "yellow",
+                    );
+                    if terminal {
+                        return self.finish(&islands, Finish::Stopped(format!(
+                            "STOPPED: the writers could not be reached in {} rounds in a row.", self.config.dead_rounds))).await;
+                    }
+                } else {
+                    self.state.log(format!("round {iteration}: {throttled} of {} writer calls throttled; not counted toward patience", planned), "yellow");
+                }
+                if wait > 0.0 {
+                    self.state.lock().phase =
+                        format!("waiting {wait:.0}s for the writers' rate limit");
+                    let provider = retry.map_or_else(String::new, |delay| {
+                        format!(" (the provider asked for {delay:.0}s)")
+                    });
+                    self.state.log(
+                        format!("waiting {wait:.0}s before the next round{provider}"),
+                        "yellow",
+                    );
+                    self.pause(wait).await;
+                }
+            }
+            let (win, valid) = self.select_elite(&mut islands, &active, scored, mostly_throttled);
+            let accepted = win.is_some();
+            self.publish(&islands, win)?;
+            self.round_record(iteration, &islands, accepted, valid, json!({
+                "seconds": round(self.state.now() - began, 2), "tries": planned, "outcomes": outcomes,
+                "writers": writers, "dead_streak": dead, "cut": cut,
+            }));
+            self.state.lock().phase = format!("round {iteration} done");
+            self.state.check_events()?;
+        }
     }
 }

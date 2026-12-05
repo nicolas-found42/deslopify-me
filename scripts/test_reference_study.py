@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import reference_study as study
+from reference_study_metrics import family_interval
 
 
 def span(source, text, label, identifier):
@@ -297,9 +298,9 @@ class OfflineStudy(unittest.TestCase):
 
     def test_family_weighting(self):
         self.assertEqual(
-            study.family_interval({"one": [0, 0, 0, 0], "two": [1]}), (0.5, [0, 1])
+            family_interval({"one": [0, 0, 0, 0], "two": [1]}), (0.5, [0, 1])
         )
-        self.assertEqual(study.family_interval({"one": [1]}), (1, None))
+        self.assertEqual(family_interval({"one": [1]}), (1, None))
 
 
 if __name__ == "__main__":

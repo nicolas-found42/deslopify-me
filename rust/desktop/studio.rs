@@ -1,18 +1,21 @@
 //! The studio window: journey bar, Explain panel, live story, modals and the tour.
 
+mod dialogs;
+mod panels;
+
 use super::{
     live::{self, Tracker},
-    picker::{Choice, Picker},
+    picker::Picker,
     run::{Event as RunEvent, Run},
     setup::Setup,
-    theme::{self, AMBER, BG, CARD, INDIGO, INDIGO_WASH, INK, LINE, ROSE, SOFT},
+    theme::{self, AMBER, BG, INDIGO, INDIGO_WASH, INK, ROSE, SOFT},
     words,
 };
 use crate::{
     api::{Client, RunProgress, StartRun, StopMode},
     runner,
 };
-use eframe::egui::{self, Rect, Response, RichText, Stroke, vec2};
+use eframe::egui::{self, Rect, Response, RichText};
 use serde_json::Value;
 use std::{
     io::{self, Write},
@@ -446,12 +449,7 @@ impl Studio {
     }
 
     fn leave_run(&mut self, ctx: &egui::Context, problem: String) {
-        self.run = None;
-        self.snapshot = None;
-        self.tracker.reset();
-        self.followed = None;
-        self.selected = None;
-        self.focus_part = None;
+        self.replace_run(None);
         self.start_problem = Some(problem);
         self.stage = 1;
         self.confirm_quit = false;
@@ -521,10 +519,7 @@ impl Studio {
                 self.setup.draft = crate::normalize_newlines(&text);
                 self.editing = false;
                 self.stage = 0;
-                self.followed = None;
-                self.run = None;
-                self.snapshot = None;
-                self.start_problem = None;
+                self.replace_run(None);
                 let name = path.file_name().map_or_else(
                     || path.display().to_string(),
                     |name| name.to_string_lossy().into_owned(),
@@ -591,33 +586,27 @@ impl Studio {
                 }
             }
             Action::Start => self.start(),
-            Action::StopAfterRound => {
-                if self.running()
-                    && self
-                        .run
-                        .as_ref()
-                        .is_some_and(|run| run.stop(StopMode::AfterRound))
-                {
-                    self.notify(
+            Action::StopAfterRound | Action::StopNow => {
+                let (mode, message) = if action == Action::StopAfterRound {
+                    (
+                        StopMode::AfterRound,
                         "The run will stop when this round ends and keep the best version.",
-                        Severity::Info,
-                    );
-                }
-            }
-            Action::StopNow => {
-                if self.running() && self.run.as_ref().is_some_and(|run| run.stop(StopMode::Now)) {
-                    self.notify(
+                    )
+                } else {
+                    (
+                        StopMode::Now,
                         "Stopping now. The best version so far is kept.",
-                        Severity::Info,
-                    );
+                    )
+                };
+                if self.running() && self.run.as_ref().is_some_and(|run| run.stop(mode)) {
+                    self.notify(message, Severity::Info);
                 }
             }
             Action::CopyResult => match self.result_text() {
-                Some(text) if crate::clipboard::write(&text) => {
-                    self.notify("Result copied.", Severity::Info);
-                }
                 Some(text) => {
-                    ctx.copy_text(text);
+                    if !crate::clipboard::write(&text) {
+                        ctx.copy_text(text);
+                    }
                     self.notify("Result copied.", Severity::Info);
                 }
                 None => self.notify("The result is ready when the run ends.", Severity::Warning),
@@ -626,13 +615,11 @@ impl Studio {
             Action::EditAndRerun => {
                 if let Some(text) = self.result_text() {
                     self.reset(text);
-                    self.editing = true;
                 }
             }
             Action::StartFresh => {
                 if !self.running() {
                     self.reset(String::new());
-                    self.editing = true;
                 }
             }
             Action::OpenRunFolder => {
@@ -670,17 +657,23 @@ impl Studio {
     }
 
     fn reset(&mut self, draft: String) {
+        self.replace_run(None);
         self.setup.draft = draft;
+        self.editing = true;
         self.focus_editor = true;
-        self.run = None;
+        self.pinned_term = None;
+        self.stage = 0;
+    }
+
+    fn replace_run(&mut self, run: Option<Run>) {
+        self.run = run;
         self.snapshot = None;
         self.tracker.reset();
         self.pipeline_motion = Default::default();
-        self.pinned_term = None;
         self.followed = None;
         self.selected = None;
         self.focus_part = None;
-        self.stage = 0;
+        self.start_problem = None;
     }
 
     pub(super) fn reachable(&self, step: usize) -> bool {
@@ -720,14 +713,7 @@ impl Studio {
         };
         match Run::start(client, request) {
             Ok(run) => {
-                self.run = Some(run);
-                self.snapshot = None;
-                self.tracker.reset();
-                self.pipeline_motion = Default::default();
-                self.followed = None;
-                self.selected = None;
-                self.focus_part = None;
-                self.start_problem = None;
+                self.replace_run(Some(run));
                 self.tour = None;
             }
             Err(error) => {
@@ -753,648 +739,6 @@ impl Studio {
         match save_text(&path, &text, folder) {
             Ok(()) => self.notify(format!("Saved {}.", path.display()), Severity::Info),
             Err(message) => self.notify(message, Severity::Error),
-        }
-    }
-
-    // ---- top: the journey ------------------------------------------------------------
-
-    fn journey(&mut self, ui: &mut egui::Ui, wide: bool) -> egui::Id {
-        let panel = egui::Panel::top("journey")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::CHROME)
-                    .inner_margin(egui::Margin::symmetric(20, 10)),
-            )
-            .show(ui, |ui| {
-                let background = ui.painter().add(egui::Shape::Noop);
-                let origin = ui.min_rect().min;
-                let commands = ui
-                    .horizontal_wrapped(|ui| {
-                        theme::studio_mark(ui);
-                        ui.label(
-                            RichText::new("deslop studio")
-                                .font(theme::manuscript(27.0))
-                                .color(theme::ON_CHROME),
-                        );
-                        let commands = theme::chrome_button(
-                            ui,
-                            &format!("Actions  {}", words::keys("⌘K")),
-                            self.palette.is_some(),
-                        )
-                        .accessible_name("Find an action");
-                        if commands.clicked() {
-                            self.palette = Some(Palette::default());
-                        }
-                        if theme::chrome_button(ui, "Tour", false)
-                            .on_hover_text("Take the tour · F1")
-                            .clicked()
-                        {
-                            self.tour = Some(0);
-                        }
-                        if theme::chrome_button(ui, "Explain", wide && self.show_explain).clicked()
-                        {
-                            if wide {
-                                self.show_explain = !self.show_explain;
-                            } else {
-                                self.dock = Some(Dock::Explain);
-                            }
-                        }
-                        if theme::chrome_button(
-                            ui,
-                            "Live story",
-                            wide && self.show_story.unwrap_or(self.snapshot.is_some()),
-                        )
-                        .clicked()
-                        {
-                            if wide {
-                                self.show_story =
-                                    Some(!self.show_story.unwrap_or(self.snapshot.is_some()));
-                            } else {
-                                self.dock = Some(Dock::Story);
-                            }
-                        }
-                        commands.id
-                    })
-                    .inner;
-                ui.add_space(2.0);
-                let subtitles = self.subtitles();
-                if ui.available_width() < 900.0 {
-                    let mut chosen = false;
-                    let id = ui.make_persistent_id("compact-journey");
-                    let escape = egui::ComboBox::is_open(ui.ctx(), id)
-                        && ui.input(|input| input.key_pressed(egui::Key::Escape));
-                    let journey = egui::ComboBox::from_id_salt("compact-journey")
-                        .selected_text(format!(
-                            "{}. {}",
-                            self.stage + 1,
-                            words::STAGE_NAMES[self.stage]
-                        ))
-                        .width(ui.available_width().min(275.0))
-                        .show_ui(ui, |ui| {
-                            for (step, subtitle) in subtitles.iter().enumerate() {
-                                if ui
-                                    .add_enabled(
-                                        self.reachable(step),
-                                        egui::Button::selectable(
-                                            self.stage == step,
-                                            self.step_label(step, subtitle),
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    self.stage = step;
-                                    chosen = true;
-                                    ui.close();
-                                }
-                            }
-                        })
-                        .response
-                        .accessible_name(format!(
-                            "Journey. Step {} of 5. {}",
-                            self.stage + 1,
-                            words::STAGE_NAMES[self.stage]
-                        ));
-                    if chosen || escape {
-                        journey.request_focus();
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        let width =
-                            (ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0;
-                        for (step, subtitle) in subtitles.iter().enumerate() {
-                            let current = step == self.stage;
-                            let done = self.step_done(step);
-                            let warn = step == 1
-                                && !self.setup.problems().is_empty()
-                                && self.run.is_none();
-                            let marker = if done && !current {
-                                "✓".into()
-                            } else {
-                                format!("{:02}", step + 1)
-                            };
-                            let response = theme::chapter(
-                                ui,
-                                width,
-                                words::STAGE_NAMES[step],
-                                subtitle,
-                                theme::Chapter {
-                                    marker: &marker,
-                                    current,
-                                    warning: warn,
-                                    reachable: self.reachable(step),
-                                },
-                            );
-                            self.tip(&response, words::STAGE_KEYS[step]);
-                            if response.clicked() {
-                                self.stage = step;
-                            }
-                        }
-                    });
-                }
-                let rect = Rect::from_min_max(origin, ui.min_rect().max).expand2(vec2(20.0, 10.0));
-                ui.painter().set(
-                    background,
-                    theme::gradient(
-                        rect,
-                        [
-                            theme::CHROME,
-                            theme::CHROME,
-                            theme::CHROME_EDGE,
-                            theme::CHROME,
-                        ],
-                    ),
-                );
-                commands
-            });
-        self.tour_regions[0] = panel.response.rect;
-        panel.inner
-    }
-
-    fn step_label(&self, step: usize, subtitle: &str) -> String {
-        let state = if step == self.stage {
-            "Current · "
-        } else if self.step_done(step) {
-            "Done · "
-        } else {
-            ""
-        };
-        format!(
-            "{}. {}\n{state}{subtitle}",
-            step + 1,
-            words::STAGE_NAMES[step]
-        )
-    }
-
-    fn dock_dialog(&mut self, ctx: &egui::Context, opening: bool) {
-        let Some(dock) = self.dock else { return };
-        let title = match dock {
-            Dock::Explain => "Explain",
-            Dock::Story => "Live story",
-        };
-        if !opening && let Some(id) = self.focus_in_dock.take() {
-            ctx.memory_mut(|memory| memory.request_focus(id));
-        }
-        let modal = theme::dialog(ctx, "studio-dock", title, 350.0, |ui| {
-            let close = ui.button("Close");
-            if opening {
-                close.request_focus();
-            }
-            match dock {
-                Dock::Explain => self.explainer_content(ui),
-                Dock::Story => self.story_content(ui),
-            }
-            close.clicked()
-        });
-        if modal.inner || modal.should_close() {
-            self.dock = None;
-            self.focus_in_dock = None;
-        }
-    }
-
-    fn step_done(&self, step: usize) -> bool {
-        let finished = self.finished();
-        match step {
-            0 => {
-                !crate::preservation::is_blank(&self.setup.draft)
-                    && (self.stage > 0 || self.run.is_some())
-            }
-            1 => self.run.is_some(),
-            2 => self
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| live::run_stage(snapshot) > step),
-            3 => self.snapshot.as_ref().is_some_and(|snapshot| {
-                live::run_stage(snapshot) > step && self.tracker.final_check_ran(snapshot)
-            }),
-            _ => finished,
-        }
-    }
-
-    fn subtitles(&self) -> [String; 5] {
-        let words_in_draft = crate::preservation::word_count(&self.setup.draft);
-        let problems = self.setup.problems().len();
-        let helpers = self.setup.team.len();
-        let snapshot = self.snapshot.as_ref();
-        [
-            words::count(words_in_draft, "word"),
-            if self.run.is_some() || problems == 0 {
-                format!(
-                    "{helpers} {}",
-                    if helpers == 1 { "helper" } else { "helpers" }
-                )
-            } else {
-                format!("{problems} to fix")
-            },
-            snapshot.map_or_else(
-                || "not started".into(),
-                |s| format!("round {}", s.iteration.max(1)),
-            ),
-            match snapshot {
-                Some(s) if live::run_stage(s) == 3 => "checking…".into(),
-                Some(s) if live::run_stage(s) == 4 && self.tracker.final_check_ran(s) => {
-                    "done".into()
-                }
-                Some(s) if live::run_stage(s) == 4 => "skipped".into(),
-                _ => "waiting".into(),
-            },
-            match snapshot {
-                Some(s) if s.is_finished() => match (s.outcome_code.as_str(), s.status.as_str()) {
-                    (_, "error") => "problem".into(),
-                    ("PASS", _) => "passed".into(),
-                    (_, "stopped") => "stopped".into(),
-                    _ => "best so far".into(),
-                },
-                _ => "—".into(),
-            },
-        ]
-    }
-
-    // ---- left: Explain this -----------------------------------------------------------
-
-    fn explainer(&mut self, ui: &mut egui::Ui) {
-        let panel = egui::Panel::left("explain")
-            .exact_size(238.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::DOCK)
-                    .inner_margin(14)
-                    .stroke(Stroke::new(1.0, LINE)),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .animated(false)
-                    .id_salt("explain-sidebar")
-                    .show(ui, |ui| {
-                        self.explainer_content(ui);
-                        theme::follow_focus(ui);
-                    });
-            });
-        self.tour_regions[1] = panel.response.rect;
-    }
-
-    fn explainer_content(&mut self, ui: &mut egui::Ui) {
-        theme::eyebrow(ui, "EXPLAIN THIS");
-        if let Some(entry) = words::explanation(self.shown) {
-            egui::Frame::new()
-                .fill(INDIGO_WASH)
-                .corner_radius(12)
-                .inner_margin(14)
-                .show(ui, |ui| Self::explanation_card(ui, entry));
-        }
-        ui.add_space(10.0);
-        self.guide(ui);
-    }
-
-    fn guide(&mut self, ui: &mut egui::Ui) {
-        theme::eyebrow(ui, "GLOSSARY");
-        for entry in words::EXPLAIN.iter().skip(5) {
-            let response = ui.button(entry.title);
-            self.tip(&response, entry.key);
-            if response.clicked() {
-                self.pinned_term = Some(entry.key);
-                self.explanation = Some(entry.key);
-                if self.dock.is_some() {
-                    self.focus_in_dock = Some(response.id);
-                }
-            }
-        }
-        ui.add_space(10.0);
-        theme::eyebrow(ui, "KEYBOARD SHORTCUTS");
-        for (action, name, keys) in ACTIONS.iter().filter(|(_, _, keys)| !keys.is_empty()) {
-            if matches!(action, Action::Step(step) if *step > 0) {
-                continue;
-            }
-            let name = name.replace("Go to step 1 · Your text", "Go to a step (1–5)");
-            ui.label(format!("{} · {name}", words::keys(keys)));
-        }
-        ui.label(words::keys("⌘+ / ⌘− / ⌘0 · Zoom in, out, or reset"));
-    }
-
-    fn explanation_card(ui: &mut egui::Ui, entry: &words::Explanation) {
-        let width = ui.available_width();
-        ui.set_width(width);
-        let layout = |entry: &words::Explanation| {
-            [
-                RichText::new(entry.title).size(17.0).strong().color(INDIGO),
-                RichText::new(entry.what).color(INK),
-                theme::small("Why it matters").strong(),
-                RichText::new(entry.why).color(SOFT),
-            ]
-            .map(|text| {
-                egui::WidgetText::from(text).into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Wrap),
-                    width,
-                    egui::FontSelection::Default,
-                )
-            })
-        };
-        let rows = layout(entry);
-        // Reserve room for the tallest explanation so hover cannot move its
-        // own glossary row. Use the current fonts and wrap width.
-        let tallest = words::EXPLAIN
-            .iter()
-            .map(|entry| layout(entry).iter().map(|row| row.size().y).sum())
-            .fold(0.0_f32, f32::max);
-        let section_gap = 4.0;
-        ui.set_min_height(tallest + 3.0 * ui.spacing().item_spacing.y + section_gap);
-        let [title, what, why_title, why] = rows;
-        ui.label(title);
-        ui.label(what);
-        ui.add_space(section_gap);
-        ui.label(why_title);
-        ui.label(why);
-    }
-
-    // ---- right: the live story ---------------------------------------------------------
-
-    fn story(&mut self, ui: &mut egui::Ui) {
-        let panel = egui::Panel::right("story")
-            .exact_size(300.0)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(CARD)
-                    .inner_margin(12)
-                    .stroke(Stroke::new(1.0, LINE)),
-            )
-            .show(ui, |ui| {
-                theme::heading(ui, "Live story");
-                self.story_content(ui);
-            });
-        self.tour_regions[3] = panel.response.rect;
-    }
-
-    fn story_content(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            for (filter, name) in [
-                (StoryFilter::All, "All"),
-                (StoryFilter::Improvements, "Improvements"),
-                (StoryFilter::Problems, "Problems"),
-            ] {
-                if ui.selectable_label(self.filter == filter, name).clicked() {
-                    self.filter = filter;
-                }
-            }
-        });
-        ui.separator();
-        self.story_entries(ui);
-    }
-
-    fn story_entries(&mut self, ui: &mut egui::Ui) {
-        let Some(snapshot) = self.snapshot.as_ref() else {
-            ui.add(
-                egui::Label::new(RichText::new(
-                    "Nothing yet. When the helpers start, each attempt appears here as a short story.",
-                ).color(SOFT))
-                .wrap(),
-            );
-            return;
-        };
-        let checks = live::checks(Some(snapshot));
-        let entries: Vec<_> = self
-            .tracker
-            .attempts()
-            .filter(|attempt| {
-                let ending = live::ending(&attempt.candidate);
-                match self.filter {
-                    StoryFilter::All => true,
-                    StoryFilter::Improvements => {
-                        ending == Some(live::Ending::Scored) && attempt.became_best
-                    }
-                    StoryFilter::Problems => matches!(
-                        ending,
-                        Some(
-                            live::Ending::WriterFailed
-                                | live::Ending::BrokeRule
-                                | live::Ending::MeaningChanged
-                        )
-                    ),
-                }
-            })
-            .collect();
-        const SHOWN: usize = 300;
-        let hidden = entries.len().saturating_sub(SHOWN);
-        let mut select = None;
-        egui::ScrollArea::vertical()
-            .animated(false)
-            .id_salt("story-list")
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if entries.is_empty() {
-                    ui.label(RichText::new("No attempts match this filter yet.").color(SOFT));
-                }
-                if hidden > 0 {
-                    ui.label(theme::small(format!(
-                        "{hidden} earlier attempts are in the run folder."
-                    )));
-                }
-                let mut last_round = 0;
-                for attempt in entries.iter().skip(hidden) {
-                    let candidate = &attempt.candidate;
-                    let round = attempt.round;
-                    if round != last_round {
-                        last_round = round;
-                        ui.add_space(4.0);
-                        theme::eyebrow(ui, &format!("ROUND {round}"));
-                    }
-                    let became_best = attempt.became_best;
-                    let fails_after = candidate
-                        .scores
-                        .as_ref()
-                        .map(|scores| live::failing(scores, &checks).len())
-                        .or(candidate.n_fail);
-                    let selected = self.selected == Some(attempt.id);
-                    let body = live::story(candidate, became_best, fails_after);
-                    let label = format!("Attempt {}: {body}", attempt.id + 1);
-                    ui.push_id(attempt.id, |ui| {
-                        let response = ui.selectable_label(selected, label);
-                        if response.clicked() {
-                            if self.dock.is_some() {
-                                self.focus_in_dock = Some(response.id);
-                            }
-                            select = Some((attempt.id, candidate.unit.clone()));
-                        }
-                    });
-                }
-                theme::follow_focus(ui);
-            });
-        if let Some((id, unit)) = select {
-            self.selected = Some(id);
-            self.focus_part = Some(unit);
-        }
-    }
-
-    // ---- modals ----------------------------------------------------------------------------
-
-    fn show_dialog(&mut self, ctx: &egui::Context, dialog: Dialog, opening: bool) {
-        match dialog {
-            Dialog::Picker => self.picker_dialog(ctx, opening),
-            Dialog::Palette => self.palette_dialog(ctx, opening),
-            Dialog::Quit => self.quit_dialog(ctx, opening),
-            Dialog::Tour => self.tour_dialog(ctx, opening),
-            Dialog::Explanation => self.explanation_dialog(ctx, opening),
-            Dialog::Attempt => self.attempt_dialog(ctx, opening),
-            Dialog::Dock => self.dock_dialog(ctx, opening),
-        }
-    }
-
-    fn picker_dialog(&mut self, ctx: &egui::Context, opening: bool) {
-        let Some(picker) = &mut self.picker else {
-            return;
-        };
-        let title = if picker.backup {
-            "Choose a backup helper"
-        } else {
-            "Add helpers"
-        };
-        let modal = theme::dialog(ctx, "picker", title, 860.0, |ui| {
-            picker.ui(ui, opening, |id| self.setup.provider(id))
-        });
-        match if modal.should_close() {
-            Choice::Cancel
-        } else {
-            modal.inner
-        } {
-            Choice::Keep => {}
-            Choice::Cancel => self.picker = None,
-            Choice::Use(models) => {
-                self.setup.add_models(&models, picker.backup);
-                self.picker = None;
-                self.save_team();
-            }
-        }
-    }
-
-    fn palette_dialog(&mut self, ctx: &egui::Context, opening: bool) {
-        let reachable: [bool; 5] = std::array::from_fn(|step| self.reachable(step));
-        let running = self.running();
-        let finished = self.finished();
-        let has_run = self.run.as_ref().is_some_and(|run| run.out_dir.is_some());
-        let Some(palette) = &mut self.palette else {
-            return;
-        };
-        let search = egui::Id::unique("studio-command-search");
-        let search_focused = ctx.memory(|memory| memory.has_focus(search));
-        let consume = |key| {
-            search_focused && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
-        };
-        let up = consume(egui::Key::ArrowUp);
-        let down = consume(egui::Key::ArrowDown);
-        let enter = consume(egui::Key::Enter);
-        let modal = theme::dialog(ctx, "palette", "Find an action", 460.0, |ui| {
-            let field = ui
-                .add(
-                    egui::TextEdit::singleline(&mut palette.query)
-                        .id(search)
-                        .hint_text("Type what you want to do")
-                        .desired_width(f32::INFINITY),
-                )
-                .accessible_name("Search commands");
-            if opening {
-                field.request_focus();
-            }
-            if field.changed() {
-                palette.selected = 0;
-                palette.navigated = false;
-            }
-            let needle = palette.query.to_lowercase();
-            let matching: Vec<_> = ACTIONS
-                .iter()
-                .filter(|(action, name, _)| {
-                    let available = match action {
-                        Action::Step(step) => reachable[*step],
-                        Action::StopAfterRound | Action::StopNow => running,
-                        Action::CopyResult | Action::SaveResult | Action::EditAndRerun => finished,
-                        Action::OpenRunFolder => has_run,
-                        Action::OpenFile
-                        | Action::AddHelpers
-                        | Action::ChooseBackup
-                        | Action::StartFresh => !running,
-                        _ => true,
-                    };
-                    available && name.to_lowercase().contains(&needle)
-                })
-                .collect();
-            let mut chosen = None;
-            if matching.is_empty() {
-                theme::status(ui, "No matching commands.", SOFT, false);
-            } else {
-                let had_selection = palette.navigated || !needle.trim().is_empty();
-                if up || down {
-                    palette.selected = if had_selection {
-                        (palette.selected + matching.len() + usize::from(down) - usize::from(up))
-                            % matching.len()
-                    } else if up {
-                        matching.len() - 1
-                    } else {
-                        0
-                    };
-                    palette.navigated = true;
-                } else {
-                    palette.selected = palette.selected.min(matching.len() - 1);
-                }
-                let has_selection = palette.navigated || !needle.trim().is_empty();
-                if has_selection && enter {
-                    chosen = Some(matching[palette.selected].0);
-                }
-                theme::caption(ui, "↑ ↓ to select · Enter to run · Esc to close");
-                for (index, (action, name, keys)) in matching.into_iter().enumerate() {
-                    let label = if keys.is_empty() {
-                        (*name).to_owned()
-                    } else {
-                        format!("{name} · {}", words::keys(keys))
-                    };
-                    let selected = has_selection && index == palette.selected;
-                    let response = ui.selectable_label(selected, label);
-                    if response.clicked() {
-                        chosen = Some(*action);
-                    }
-                    if selected && (up || down || field.changed()) {
-                        response.scroll_to_me(None);
-                    }
-                }
-            }
-            (chosen, ui.button("Close").clicked())
-        });
-        let (chosen, close) = modal.inner;
-        let shortcut = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
-        if modal.should_close() || close || shortcut {
-            self.palette = None;
-        } else if let Some(action) = chosen {
-            self.palette = None;
-            self.act(ctx, action);
-        }
-    }
-
-    fn quit_dialog(&mut self, ctx: &egui::Context, opening: bool) {
-        let modal = theme::dialog(ctx, "quit", "Stop the run and quit?", 420.0, |ui| {
-            theme::caption(
-                ui,
-                "The helpers are still working. Quitting stops them now and keeps the best version so far in the run folder.",
-            );
-            ui.horizontal_wrapped(|ui| {
-                let keep = ui.button("Keep working");
-                if opening {
-                    keep.request_focus();
-                }
-                let stop = ui.add(theme::primary("Stop and quit", ROSE));
-                (keep.clicked(), stop.clicked())
-            })
-            .inner
-        });
-        let (keep, stop) = modal.inner;
-        if stop {
-            if self.run.as_ref().is_some_and(|run| run.stop(StopMode::Now)) {
-                self.confirm_quit = false;
-                self.quitting = true;
-            } else {
-                self.notify("Could not ask the editing API to stop.", Severity::Error);
-            }
-        } else if keep || modal.should_close() {
-            self.confirm_quit = false;
         }
     }
 
@@ -1445,74 +789,6 @@ impl Studio {
             });
         if dismiss {
             self.notice = None;
-        }
-    }
-
-    fn tour_dialog(&mut self, ctx: &egui::Context, opening: bool) {
-        let Some(step) = self.tour else { return };
-        let (title, body) = words::TOUR[step];
-        let target = self.tour_regions[if step < self.tour_regions.len() {
-            step
-        } else {
-            0
-        }];
-        let target = if target.is_positive() {
-            target
-        } else {
-            self.tour_regions[0]
-        };
-        let modal = theme::dialog_with_spotlight(ctx, "tour", title, 400.0, Some(target), |ui| {
-            theme::status(
-                ui,
-                format!("Tour · {} of {}", step + 1, words::TOUR.len()),
-                SOFT,
-                false,
-            );
-            ui.label(words::keys(body));
-            ui.horizontal_wrapped(|ui| {
-                let last = step + 1 == words::TOUR.len();
-                let next = ui.add(theme::primary(
-                    if last { "Start using it" } else { "Next" },
-                    INDIGO,
-                ));
-                if opening {
-                    next.request_focus();
-                }
-                if next.clicked() {
-                    self.tour = if last { None } else { Some(step + 1) };
-                    self.focus_editor = last && self.return_focus.is_none();
-                }
-                if step > 0 && ui.button("Back").clicked() {
-                    self.tour = Some(step - 1);
-                }
-                if ui.button("Skip the tour").clicked() {
-                    self.tour = None;
-                    self.focus_editor = self.return_focus.is_none();
-                }
-            });
-        });
-        if modal.should_close() {
-            self.tour = None;
-            self.focus_editor = self.return_focus.is_none();
-        }
-    }
-
-    fn explanation_dialog(&mut self, ctx: &egui::Context, opening: bool) {
-        let Some(entry) = self.explanation.and_then(words::explanation) else {
-            return;
-        };
-        let modal = theme::dialog(ctx, "definition", entry.title, 420.0, |ui| {
-            ui.label(entry.what);
-            theme::eyebrow(ui, "Why it matters");
-            theme::caption(ui, entry.why);
-            let close = ui.button("Close");
-            if opening {
-                close.request_focus();
-            }
-            close.clicked()
-        });
-        if modal.should_close() || modal.inner {
-            self.explanation = None;
         }
     }
 }
@@ -1606,6 +882,19 @@ mod tests {
                 .unwrap_err()
                 .contains("Cannot open")
         );
+    }
+
+    #[test]
+    fn starting_fresh_discards_a_failed_runs_state() {
+        let mut studio = Studio::new(&Value::Null);
+        studio.start_problem = Some("The previous run could not start.".into());
+        studio.snapshot = Some(Arc::new(RunProgress::default()));
+
+        studio.act(&egui::Context::default(), Action::StartFresh);
+
+        assert!(studio.start_problem.is_none());
+        assert!(studio.snapshot.is_none());
+        assert_eq!(studio.stage, 0);
     }
 
     #[test]

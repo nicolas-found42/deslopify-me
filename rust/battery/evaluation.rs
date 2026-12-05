@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use super::{canonical_digest, quote_diagnostic, repr_strings, text_hash};
@@ -36,6 +37,10 @@ pub fn probability(value: &Value, label: &str) -> Result<f64, String> {
         };
         format!("{label}: expected a numeric probability, not {kind}")
     })?;
+    bounded_probability(value, label)
+}
+
+fn bounded_probability(value: f64, label: &str) -> Result<f64, String> {
     if !(0.0..=1.0).contains(&value) {
         return Err(format!("{label}: probability must be finite and in [0, 1]"));
     }
@@ -43,7 +48,7 @@ pub fn probability(value: &Value, label: &str) -> Result<f64, String> {
 }
 
 pub fn validate_scores<'a>(
-    scores: &Value,
+    scores: &'a Value,
     expected: impl IntoIterator<Item = &'a str>,
 ) -> Result<Map<String, Value>, String> {
     collect_scores(scores, expected)
@@ -51,7 +56,7 @@ pub fn validate_scores<'a>(
 
 // JSON records and numeric maps share one manifest check and one ID order.
 pub(crate) fn collect_scores<'a, V, M>(
-    scores: &Value,
+    scores: &'a Value,
     expected: impl IntoIterator<Item = &'a str>,
 ) -> Result<M, String>
 where
@@ -61,11 +66,39 @@ where
     let Some(scores) = scores.as_object() else {
         return Err("Scores must be a mapping keyed by every parameter ID".into());
     };
+    score_ids(scores.keys().map(String::as_str), expected)?
+        .into_iter()
+        .map(|id| probability(&scores[id], id).map(|value| (id.to_owned(), value.into())))
+        .collect()
+}
+
+pub(crate) fn validate_numeric_scores<'a>(
+    scores: &'a IndexMap<String, f64>,
+    expected: impl IntoIterator<Item = &'a str>,
+) -> Result<IndexMap<String, f64>, String> {
+    score_ids(scores.keys().map(String::as_str), expected)?
+        .into_iter()
+        .map(|id| {
+            let value = scores[id];
+            if !value.is_finite() {
+                return Err(format!(
+                    "{id}: expected a numeric probability, not NoneType"
+                ));
+            }
+            bounded_probability(value, id).map(|value| (id.to_owned(), value))
+        })
+        .collect()
+}
+
+fn score_ids<'a>(
+    present: impl IntoIterator<Item = &'a str>,
+    expected: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeSet<&'a str>, String> {
     let ids: BTreeSet<_> = expected.into_iter().collect();
     if ids.is_empty() {
         return Err("An empty scoring manifest cannot certify text".into());
     }
-    let present: BTreeSet<_> = scores.keys().map(String::as_str).collect();
+    let present: BTreeSet<_> = present.into_iter().collect();
     if ids != present {
         return Err(format!(
             "Score IDs differ from the manifest; missing={}, unexpected={}",
@@ -73,9 +106,7 @@ where
             repr_strings(present.difference(&ids).copied().collect())
         ));
     }
-    ids.into_iter()
-        .map(|id| probability(&scores[id], id).map(|value| (id.to_owned(), value.into())))
-        .collect()
+    Ok(ids)
 }
 
 crate::struct_defaults! {

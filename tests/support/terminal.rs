@@ -172,7 +172,10 @@ impl Terminal {
                 revents: 0,
             };
             if unsafe { libc::poll(&mut poll, 1, 10) } > 0 && poll.revents & libc::POLLIN != 0 {
-                self.master.read(&mut [0; 8192]).unwrap();
+                let _ = self
+                    .master
+                    .read(&mut [0; 8192])
+                    .expect("drain terminal output");
             }
         }
         panic!("terminal app did not quit");

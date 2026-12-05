@@ -26,7 +26,7 @@ fn minimum(audit: &Audit) -> Result<f64> {
 
 impl<A: EngineApi> Context<'_, A> {
     pub(super) async fn finish(&self, islands: &[Island], intent: Finish) -> Result<String> {
-        self.publish(islands)?;
+        self.publish(islands, None)?;
         if let Some(metadata) = self.state.lock().evaluation_metadata.as_object_mut() {
             metadata.shift_remove("native_final_score_receipt");
         }

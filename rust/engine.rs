@@ -67,7 +67,7 @@ crate::struct_defaults! {
         writer_reasoning_effort: IndexMap<String, ReasoningEffort> = IndexMap::new();
         archive_size: usize = 5;
         seed: u64 = 7;
-        unit_words: usize = 220;
+        unit_words: usize = crate::units::DEFAULT_UNIT_WORDS;
         seed_rounds: usize = 2;
         temp_range: Vec<f64> = vec![0.2, 0.5];
         contrast_share: f64 = 0.5;

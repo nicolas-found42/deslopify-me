@@ -1,8 +1,10 @@
 //! Corpus selection, execution and reports for the exploratory benchmark.
 
 pub mod corpus;
+mod evidence;
 mod holdout;
 mod progress;
+mod report;
 
 pub(crate) use progress::{observed_rows, run_active};
 
@@ -23,269 +25,17 @@ use tokio::task::JoinSet;
 use crate::battery::Param;
 use crate::cli::repr_arg as repr_string;
 use crate::engine::{self, Config, RunState, Scores, Snapshot};
-use crate::json::{str_field, strings};
+use crate::json::str_field;
 use crate::math::{round, sum_with_finite_correction};
 use crate::observe;
 use crate::providers::{self, JevClient, JevScorer, Member, ProviderError};
 use crate::{preservation, spec};
 
 pub use corpus::{Case, cases_for};
+use evidence::{add_interrupted_usage, editing_usage, recover_native_edit};
+use report::publish;
+pub use report::summarize;
 
-fn float_field(row: &Value, field: &str) -> f64 {
-    row[field].as_f64().unwrap_or(f64::NAN)
-}
-
-fn mean(rows: &[&Value], field: &str) -> f64 {
-    let values: Vec<_> = rows.iter().filter_map(|row| row[field].as_f64()).collect();
-    sum_with_finite_correction(values.iter().copied()) / values.len() as f64
-}
-
-fn precise(value: f64, decimals: usize) -> String {
-    if value.is_nan() {
-        "unavailable".into()
-    } else {
-        format!("{value:.decimals$}")
-    }
-}
-
-fn value_repr(value: &Value) -> String {
-    crate::json::repr(value, repr_string)
-}
-
-fn metric_repr(row: &Value, key: &str) -> String {
-    if let Some(value) = row[key].as_f64() {
-        return precise(value, 3);
-    }
-    let metric = &row["measurements"][key];
-    let reason = metric["reason"]
-        .as_str()
-        .unwrap_or("missing measurement")
-        .replace('_', " ");
-    format!(
-        "unavailable ({reason}, {} questions)",
-        metric["question_count"].as_u64().unwrap_or_default()
-    )
-}
-
-/// Format the benchmark summary for complete and incomplete case records.
-pub fn summarize(rows: &[Value], meta: &Value) -> String {
-    let mut lines = vec![
-        "# Deslopify exploratory benchmark".into(),
-        String::new(),
-        "Synthetic/legacy examples and alternate questions are diagnostics, not an independent human validation or threshold calibration.".into(),
-        String::new(),
-        format!("Arm `{}` · set `{}`", meta["arm"].as_str().unwrap_or("editor"), str_field(meta, "set")),
-        String::new(),
-        "| text | genre | run | passes | req in→out | mean in→out | holdout slop in→out | holdout faith | words in→out | kept | exact | edit s | holdout s | edit $ | holdout $ | left failing |".into(),
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|".into(),
-    ];
-    for row in rows {
-        let failing = strings(&row["failing"]).collect::<Vec<_>>().join(", ");
-        lines.push(format!(
-            "| {} | {} | {} {}/{} | {}{} | {}→{}/{} | {}→{} | {}→{} | {} | {}→{} | {} | {} | {} | {} | {} | {} | {} |",
-            str_field(row, "id"),
-            str_field(row, "genre"),
-            row["verdict"].as_str().unwrap_or("?"),
-            row.get("writer_ok").map(value_repr).unwrap_or_else(|| "?".into()),
-            row.get("writer_calls").map(value_repr).unwrap_or_else(|| "?".into()),
-            if row["success"] == true { "yes" } else { "no" },
-            if row["source_fallback"] == true { " (source fallback)" } else if row["unchanged"] == true { " (unchanged)" } else { "" },
-            row["req_in"], row["req_out"], row["n_req"],
-            metric_repr(row, "mean_in"), metric_repr(row, "mean_out"),
-            metric_repr(row, "holdout_slop_in"), metric_repr(row, "holdout_slop_out"),
-            metric_repr(row, "holdout_faith"), row["words_in"], row["words_out"],
-            value_repr(&row["kept"]), value_repr(&row["exact_unchanged"]), value_repr(&row["seconds"]),
-            precise(float_field(row, "holdout_seconds"), 1), precise(float_field(row, "cost"), 4),
-            precise(float_field(row, "holdout_cost"), 4),
-            if failing.is_empty() { "-" } else { &failing },
-        ));
-    }
-
-    lines.extend([
-        String::new(),
-        "**Run** shows the editing verdict and successful writer calls. Check the reasons below when a case is degraded or invalid.".into(),
-        String::new(),
-    ]);
-    let bad: Vec<_> = rows
-        .iter()
-        .filter(|row| !row["verdict"].is_null() && row["verdict"] != "valid")
-        .collect();
-    lines.extend(bad.iter().map(|row| {
-        format!(
-            "- **{}** {}: {}",
-            str_field(row, "id"),
-            str_field(row, "verdict"),
-            strings(&row["verdict_reasons"])
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    }));
-    lines.push(String::new());
-    let passes = |row: &&Value| row["success"] == true;
-    if bad.is_empty() {
-        lines.push(String::new());
-    } else {
-        let valid: Vec<_> = rows
-            .iter()
-            .filter(|row| row.get("verdict").is_none_or(|v| v == "valid"))
-            .collect();
-        lines.push(format!(
-            "**Passing (valid runs only):** {}/{}.",
-            valid.iter().copied().filter(passes).count(),
-            valid.len(),
-        ));
-    }
-
-    let all: Vec<_> = rows.iter().collect();
-    let needed: Vec<_> = rows
-        .iter()
-        .filter(|row| row["expect"] == "deslop")
-        .collect();
-    let summed =
-        |field| sum_with_finite_correction(rows.iter().filter_map(|row| row[field].as_f64()));
-    let edit_cost = summed("cost");
-    let holdout_cost = meta["holdout_cost"]
-        .as_f64()
-        .unwrap_or_else(|| summed("holdout_cost"));
-    let counts = case_counts(rows);
-    lines.push(format!(
-        "**Cases.** {} planned, {} attempted, {} answered, {} valid, {} comparable. {} passed.",
-        counts["planned"],
-        counts["attempted"],
-        counts["answered"],
-        counts["valid"],
-        counts["comparable"],
-        rows.iter().filter(passes).count(),
-    ));
-    lines.push(format!(
-        "**Recorded cost.** Editing ${}; holdout ${}; combined ${}. Mean editing time {}s.",
-        precise(edit_cost, 4),
-        precise(holdout_cost, 4),
-        precise(edit_cost + holdout_cost, 4),
-        precise(mean(&all, "seconds"), 1),
-    ));
-    lines.push(format!(
-        "**Usage and interruptions.** {} editing and {} holdout calls lack usable usage. {} editing and {} holdout attempts have uncertain provider activity.",
-        summed("edit_missing_usage_calls") as u64, summed("holdout_missing_usage_calls") as u64,
-        summed("uncertain_edit_attempts") as u64, summed("uncertain_holdout_attempts") as u64,
-    ));
-    lines.push(format!(
-        "**Texts that needed deslopifying ({}):** required parameters {} → {} of {}; mean score {} → {}; holdout slop {} → {}; holdout faithfulness {}.",
-        needed.len(),
-        precise(mean(&needed, "req_in"), 1),
-        precise(mean(&needed, "req_out"), 1),
-        needed.first().and_then(|row| row["n_req"].as_u64()).unwrap_or(0),
-        precise(mean(&needed, "mean_in"), 3),
-        precise(mean(&needed, "mean_out"), 3),
-        precise(mean(&needed, "holdout_slop_in"), 3),
-        precise(mean(&needed, "holdout_slop_out"), 3),
-        precise(mean(&needed, "holdout_faith"), 3),
-    ));
-    let signal_total = |field| {
-        rows.iter()
-            .filter_map(|row| row[field].as_object().map(Map::len))
-            .sum::<usize>()
-    };
-    lines.push(format!(
-        "**Deterministic candidate signals left:** {} (input: {}); these require contextual adjudication.",
-        signal_total("computed_out"),
-        signal_total("computed_in"),
-    ));
-    for row in rows
-        .iter()
-        .filter(|row| row["expect"] == "unchanged" || row["expect"] == "formal")
-    {
-        lines.push(format!(
-            "**{} ({}):** exact unchanged={}, trimmed unchanged={}, kept {}% of its words, holdout faithfulness {}.",
-            str_field(row, "id"),
-            str_field(row, "expect"),
-            value_repr(&row["exact_unchanged"]),
-            value_repr(&row["unchanged"]),
-            precise(float_field(row, "kept") * 100.0, 0),
-            metric_repr(row, "holdout_faith"),
-        ));
-    }
-    lines.extend([String::new(), "## Texts, in and out".into(), String::new()]);
-    for row in rows {
-        lines.extend([
-            format!("### {} ({})", str_field(row, "id"), str_field(row, "genre")),
-            String::new(),
-            "In:".into(),
-            String::new(),
-            "```text".into(),
-            str_field(row, "text_in").into(),
-            "```".into(),
-            String::new(),
-            "Out:".into(),
-            String::new(),
-            "```text".into(),
-            str_field(row, "text_out").into(),
-            "```".into(),
-            String::new(),
-        ]);
-    }
-    lines.join("\n") + "\n"
-}
-
-fn case_counts(rows: &[Value]) -> Value {
-    let attempted = rows
-        .iter()
-        .filter(|row| row["edit_attempts"].as_u64().unwrap_or_default() > 0);
-    let answered = rows.iter().filter(|row| {
-        row["measurements"]["holdout_faith"]["answered_questions"]
-            .as_u64()
-            .unwrap_or_default()
-            > 0
-    });
-    let valid = rows.iter().filter(|row| row["verdict"] == "valid");
-    let comparable = valid
-        .clone()
-        .filter(|row| row["holdout_status"] == "recorded");
-    json!({
-        "planned": rows.len(), "attempted": attempted.count(), "answered": answered.count(),
-        "valid": valid.count(), "comparable": comparable.count(),
-    })
-}
-
-fn publish(path: &Path, mut meta: Value, rows: Vec<Value>) -> Result<(), String> {
-    let sum = |key| sum_with_finite_correction(rows.iter().filter_map(|row| row[key].as_f64()));
-    let count = |key| rows.iter().filter_map(|row| row[key].as_u64()).sum::<u64>();
-    meta["counts"] = case_counts(&rows);
-    meta["edit_cost"] = json!(sum("cost"));
-    meta["holdout_cost"] = json!(sum("holdout_cost"));
-    meta["recorded_cost"] = json!(sum("cost") + sum("holdout_cost"));
-    meta["calls"] = json!({
-        "writer": count("edit_writer_calls"), "editing_judge": count("edit_judge_calls"), "holdout": count("holdout_calls"),
-        "editing_missing_usage": count("edit_missing_usage_calls"), "holdout_missing_usage": count("holdout_missing_usage_calls"),
-        "uncertain_edit_attempts": count("uncertain_edit_attempts"), "uncertain_holdout_attempts": count("uncertain_holdout_attempts"),
-    });
-    meta["questions"] = json!({
-        "editing_requested": count("edit_judge_questions"), "editing_answered": count("edit_judge_answered"),
-        "holdout_planned": rows.iter().map(|row| holdout::METRICS.iter().filter_map(|key| row["measurements"][key]["question_count"].as_u64()).sum::<u64>()).sum::<u64>(),
-        "holdout_answered": rows.iter().map(|row| holdout::METRICS.iter().filter_map(|key| row["measurements"][key]["answered_questions"].as_u64()).sum::<u64>()).sum::<u64>(),
-        "holdout_valid": rows.iter().map(|row| holdout::METRICS.iter().filter_map(|key| row["measurements"][key]["valid_questions"].as_u64()).sum::<u64>()).sum::<u64>(),
-    });
-    meta["seconds"] =
-        json!({"editing": sum("edit_observed_seconds"), "holdout": sum("holdout_seconds")});
-    meta["source_fallbacks"] = json!(
-        rows.iter()
-            .filter(|row| row["source_fallback"] == true)
-            .count()
-    );
-    progress::write_results(path, &meta, &rows).map_err(file_error)?;
-    let summary = summarize(&rows, &meta);
-    progress::save(&path.join("summary.md"), summary.as_bytes()).map_err(file_error)?;
-    let (single, summaries) = observe::build(path).map_err(file_error)?;
-    progress::save(
-        &path.join("observe.txt"),
-        observe::render_built(single, &summaries, 170).as_bytes(),
-    )
-    .map_err(file_error)?;
-    crate::output::print_line(format_args!("{summary}"))?;
-    Ok(())
-}
-
-#[derive(Debug)]
 struct Settings {
     writers: Vec<String>,
     temperatures: Vec<f64>,
@@ -551,238 +301,6 @@ fn measurement(scores: &Scores) -> Value {
     })
 }
 
-fn terminal_writer_cost(end: &Value) -> Option<f64> {
-    let total = end["cost_gen"].as_f64().filter(|cost| *cost >= 0.0)?;
-    let models = end["writers"].as_object();
-    let per_model_costs: Option<Vec<_>> = models.and_then(|models| {
-        models
-            .values()
-            .map(|stats| stats["cost"].as_f64().filter(|cost| *cost >= 0.0))
-            .collect()
-    });
-    Some(
-        per_model_costs
-            .filter(|costs| !costs.is_empty())
-            .map_or(total, sum_with_finite_correction),
-    )
-}
-
-fn editing_usage(
-    path: &Path,
-    events: &[Value],
-    health: &Value,
-    partial: bool,
-) -> io::Result<Value> {
-    let requests = path.join("requests");
-    let mut calls = 0;
-    let mut questions = 0;
-    let mut answered = 0;
-    let mut missing_judge = 0;
-    let mut recorded_judge_cost = Vec::new();
-    if requests.exists() {
-        for entry in fs::read_dir(&requests)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(prefix) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix("-request.json"))
-            else {
-                continue;
-            };
-            let read = |file: PathBuf| -> io::Result<Value> {
-                let result = fs::read(file).and_then(|bytes| Ok(serde_json::from_slice(&bytes)?));
-                if partial {
-                    Ok(result.unwrap_or(Value::Null))
-                } else {
-                    result
-                }
-            };
-            let request = read(entry.path())?;
-            let response = requests.join(format!("{prefix}-response.json"));
-            let response = if response.exists() {
-                read(response)?
-            } else {
-                Value::Null
-            };
-            calls += 1;
-            if let Some(ids) = request["questions"].as_object() {
-                questions += ids.len();
-                answered += ids
-                    .keys()
-                    .filter(|id| response["answers"].get(*id).is_some())
-                    .count();
-            }
-            if let Some(cost) = response["usage"]["cost"]
-                .as_f64()
-                .filter(|cost| *cost >= 0.0)
-            {
-                recorded_judge_cost.push(cost);
-            } else {
-                missing_judge += 1;
-            }
-        }
-    }
-    let terminal_cost = events
-        .iter()
-        .rfind(|event| event["kind"] == "run_end")
-        .and_then(terminal_writer_cost);
-    let tries = events.iter().filter(|event| event["kind"] == "try");
-    let writer_cost = |event: &Value| event["writer_cost"].as_f64().filter(|cost| *cost >= 0.0);
-    let recorded_writer_cost = terminal_cost
-        .unwrap_or_else(|| sum_with_finite_correction(tries.clone().filter_map(writer_cost)));
-    let known_writers = tries
-        .filter(|event| {
-            (terminal_cost.is_some() || writer_cost(event).is_some())
-                && event["writer"]["tokens"].is_u64()
-                && event["writer"]["prompt_tokens"].is_u64()
-        })
-        .count();
-    let writer_calls = health["writer_calls"].as_u64().unwrap_or_default();
-    let missing_writer_usage = writer_calls.saturating_sub(known_writers as u64);
-    Ok(json!({
-        "edit_writer_calls": writer_calls,
-        "edit_writer_recorded_cost": recorded_writer_cost,
-        "edit_judge_calls": calls, "edit_judge_questions": questions, "edit_judge_answered": answered,
-        "edit_judge_recorded_cost": sum_with_finite_correction(recorded_judge_cost),
-        "edit_judge_missing_usage_calls": missing_judge, "edit_writer_missing_usage_calls": missing_writer_usage,
-        "edit_missing_usage_calls": missing_judge as u64 + missing_writer_usage,
-    }))
-}
-
-fn add_interrupted_usage(row: &mut Value, attempts: &[PathBuf]) -> io::Result<()> {
-    row["edit_observed_seconds"] = row["seconds"].clone();
-    if attempts.is_empty() {
-        return Ok(());
-    }
-    let mut interrupted = Vec::new();
-    for path in attempts {
-        let events = observe::read_events(path, true)?;
-        let health = observe::summarize(&events, false);
-        let mut usage = editing_usage(path, &events, &health, true)?;
-        usage["edit_observed_seconds"] = health["wall_s"].clone();
-        usage["cost"] = json!(
-            usage["edit_judge_recorded_cost"]
-                .as_f64()
-                .unwrap_or_default()
-                + usage["edit_writer_recorded_cost"]
-                    .as_f64()
-                    .unwrap_or_default()
-        );
-        for key in [
-            "edit_writer_calls",
-            "edit_judge_calls",
-            "edit_judge_questions",
-            "edit_judge_answered",
-            "edit_judge_missing_usage_calls",
-            "edit_writer_missing_usage_calls",
-            "edit_missing_usage_calls",
-        ] {
-            row[key] = json!(
-                row[key].as_u64().unwrap_or_default() + usage[key].as_u64().unwrap_or_default()
-            );
-        }
-        for key in [
-            "cost",
-            "edit_observed_seconds",
-            "edit_judge_recorded_cost",
-            "edit_writer_recorded_cost",
-        ] {
-            row[key] = json!(
-                row[key].as_f64().unwrap_or_default() + usage[key].as_f64().unwrap_or_default()
-            );
-        }
-        interrupted.push(usage);
-    }
-    row["interrupted_edit_usage"] = json!(interrupted);
-    Ok(())
-}
-
-// A native run writes its terminal event and result artifacts before returning to
-// the benchmark. Read those artifacts back if the benchmark checkpoint is missing.
-fn recover_native_edit(path: &Path, item: &Case, events: &[Value]) -> io::Result<Option<Snapshot>> {
-    let Some(end) = events.last().filter(|event| event["kind"] == "run_end") else {
-        return Ok(None);
-    };
-    let Some(start) = events.first().filter(|event| event["kind"] == "run_start") else {
-        return Ok(None);
-    };
-    let source_hash = crate::battery::text_hash(&item.text);
-    if start["source_hash"] != source_hash {
-        return Ok(None);
-    }
-
-    let read_json = |file: &str| -> io::Result<Value> {
-        Ok(serde_json::from_slice(&fs::read(path.join(file))?)?)
-    };
-    let read = || -> io::Result<Option<Snapshot>> {
-        let input = fs::read_to_string(path.join("input.txt"))?;
-        let text = fs::read_to_string(path.join("best.txt"))?;
-        let report = fs::read_to_string(path.join("report.md"))?;
-        let evaluations = read_json("evaluation.json")?;
-        let history = read_json("history.json")?;
-        let text_hash = crate::battery::text_hash(&text);
-        let code = end["outcome_code"].as_str().unwrap_or_default();
-        let status = end["status"].as_str().unwrap_or_default();
-        let outcome = end["outcome"].as_str().unwrap_or_default();
-        let returned = &evaluations["returned_text"];
-        let metadata = &evaluations["metadata"];
-        let has_binding = returned["candidate_hash"] == text_hash
-            && metadata["source_hash"] == source_hash
-            && metadata["policy_hash"] == start["policy_hash"];
-        if input != item.text
-            || code.is_empty()
-            || outcome.is_empty()
-            || !matches!(status, "done" | "stopped" | "error")
-            || !report.contains(&format!(
-                "**Certification:** {code}. Candidate SHA-256: `{text_hash}`."
-            ))
-            || end["unchanged"] != json!(text == item.text)
-            || !(has_binding || status == "error" && text == item.text && returned == &json!({}))
-        {
-            return Ok(None);
-        }
-        let (Some(writer_cost), Some(judge_cost)) = (
-            terminal_writer_cost(end),
-            end["cost_jev"].as_f64().filter(|cost| *cost >= 0.0),
-        ) else {
-            return Ok(None);
-        };
-        let success = serde_json::from_value(end["success"].clone())?;
-        let iteration = serde_json::from_value(end["rounds"].clone())?;
-        let elapsed = serde_json::from_value(end["elapsed"].clone())?;
-        Ok(Some(Snapshot {
-            text,
-            status: status.into(),
-            outcome: outcome.into(),
-            outcome_code: code.into(),
-            success,
-            elapsed,
-            iteration,
-            cost_gen: writer_cost,
-            cost_jev: judge_cost,
-            scores: serde_json::from_value(history["final_scores"].clone())?,
-            baseline: serde_json::from_value(history["baseline"].clone())?,
-            units: serde_json::from_value(history["units"].clone())?,
-            funnel: serde_json::from_value(history["funnel"].clone())?,
-            evaluation: returned.clone(),
-            evaluation_metadata: metadata.clone(),
-            final_validation: evaluations["final_verification"].clone(),
-            ..Snapshot::default()
-        }))
-    };
-    match read() {
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-            ) =>
-        {
-            Ok(None)
-        }
-        result => result,
-    }
-}
-
 async fn run_one(
     item: Case,
     cfg: Arc<Config>,
@@ -866,12 +384,12 @@ async fn run_one(
     row.as_object_mut()
         .expect("benchmark row")
         .extend(usage.as_object().expect("editing usage").clone());
-    progress.finish_edit(&case_path, row).map_err(file_error)?;
     progress::save(
         &path.join("observe.txt"),
         observe::render(&item.id, &health, 170).as_bytes(),
     )
-    .map_err(file_error)
+    .map_err(file_error)?;
+    progress.finish_edit(&case_path, row).map_err(file_error)
 }
 
 fn selected_cases(args: &Value) -> Result<Vec<Case>, String> {
@@ -1031,7 +549,7 @@ async fn finish_tasks(mut tasks: JoinSet<Result<(), String>>) -> Result<(), Stri
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{report::case_counts, *};
     use crate::engine::{EngineApi, EngineError, Reply, ScoreRequest, ScoreResponse, StreamSink};
 
     #[test]

@@ -1,0 +1,249 @@
+use super::{ACTIONS, Action, Dialog, Severity, Studio};
+use crate::{
+    api::StopMode,
+    desktop::{
+        picker::Choice,
+        theme::{self, INDIGO, ROSE, SOFT},
+        words,
+    },
+};
+use eframe::egui;
+
+impl Studio {
+    pub(super) fn show_dialog(&mut self, ctx: &egui::Context, dialog: Dialog, opening: bool) {
+        match dialog {
+            Dialog::Picker => self.picker_dialog(ctx, opening),
+            Dialog::Palette => self.palette_dialog(ctx, opening),
+            Dialog::Quit => self.quit_dialog(ctx, opening),
+            Dialog::Tour => self.tour_dialog(ctx, opening),
+            Dialog::Explanation => self.explanation_dialog(ctx, opening),
+            Dialog::Attempt => self.attempt_dialog(ctx, opening),
+            Dialog::Dock => self.dock_dialog(ctx, opening),
+        }
+    }
+
+    fn picker_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let title = if picker.backup {
+            "Choose a backup helper"
+        } else {
+            "Add helpers"
+        };
+        let modal = theme::dialog(ctx, "picker", title, 860.0, |ui| {
+            picker.ui(ui, opening, |id| self.setup.provider(id))
+        });
+        match if modal.should_close() {
+            Choice::Cancel
+        } else {
+            modal.inner
+        } {
+            Choice::Keep => {}
+            Choice::Cancel => self.picker = None,
+            Choice::Use(models) => {
+                self.setup.add_models(&models, picker.backup);
+                self.picker = None;
+                self.save_team();
+            }
+        }
+    }
+
+    fn palette_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let reachable: [bool; 5] = std::array::from_fn(|step| self.reachable(step));
+        let running = self.running();
+        let finished = self.finished();
+        let has_run = self.run.as_ref().is_some_and(|run| run.out_dir.is_some());
+        let Some(palette) = &mut self.palette else {
+            return;
+        };
+        let search = egui::Id::unique("studio-command-search");
+        let search_focused = ctx.memory(|memory| memory.has_focus(search));
+        let consume = |key| {
+            search_focused && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+        };
+        let up = consume(egui::Key::ArrowUp);
+        let down = consume(egui::Key::ArrowDown);
+        let enter = consume(egui::Key::Enter);
+        let modal = theme::dialog(ctx, "palette", "Find an action", 460.0, |ui| {
+            let field = ui
+                .add(
+                    egui::TextEdit::singleline(&mut palette.query)
+                        .id(search)
+                        .hint_text("Type what you want to do")
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name("Search commands");
+            if opening {
+                field.request_focus();
+            }
+            if field.changed() {
+                palette.selected = 0;
+                palette.navigated = false;
+            }
+            let needle = palette.query.to_lowercase();
+            let matching: Vec<_> = ACTIONS
+                .iter()
+                .filter(|(action, name, _)| {
+                    let available = match action {
+                        Action::Step(step) => reachable[*step],
+                        Action::StopAfterRound | Action::StopNow => running,
+                        Action::CopyResult | Action::SaveResult | Action::EditAndRerun => finished,
+                        Action::OpenRunFolder => has_run,
+                        Action::OpenFile
+                        | Action::AddHelpers
+                        | Action::ChooseBackup
+                        | Action::StartFresh => !running,
+                        _ => true,
+                    };
+                    available && name.to_lowercase().contains(&needle)
+                })
+                .collect();
+            let mut chosen = None;
+            if matching.is_empty() {
+                theme::status(ui, "No matching commands.", SOFT, false);
+            } else {
+                let had_selection = palette.navigated || !needle.trim().is_empty();
+                if up || down {
+                    palette.selected = if had_selection {
+                        (palette.selected + matching.len() + usize::from(down) - usize::from(up))
+                            % matching.len()
+                    } else if up {
+                        matching.len() - 1
+                    } else {
+                        0
+                    };
+                    palette.navigated = true;
+                } else {
+                    palette.selected = palette.selected.min(matching.len() - 1);
+                }
+                let has_selection = palette.navigated || !needle.trim().is_empty();
+                if has_selection && enter {
+                    chosen = Some(matching[palette.selected].0);
+                }
+                theme::caption(ui, "↑ ↓ to select · Enter to run · Esc to close");
+                for (index, (action, name, keys)) in matching.into_iter().enumerate() {
+                    let label = if keys.is_empty() {
+                        (*name).to_owned()
+                    } else {
+                        format!("{name} · {}", words::keys(keys))
+                    };
+                    let selected = has_selection && index == palette.selected;
+                    let response = ui.selectable_label(selected, label);
+                    if response.clicked() {
+                        chosen = Some(*action);
+                    }
+                    if selected && (up || down || field.changed()) {
+                        response.scroll_to_me(None);
+                    }
+                }
+            }
+            (chosen, ui.button("Close").clicked())
+        });
+        let (chosen, close) = modal.inner;
+        let shortcut = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        if modal.should_close() || close || shortcut {
+            self.palette = None;
+        } else if let Some(action) = chosen {
+            self.palette = None;
+            self.act(ctx, action);
+        }
+    }
+
+    fn quit_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let modal = theme::dialog(ctx, "quit", "Stop the run and quit?", 420.0, |ui| {
+            theme::caption(
+                ui,
+                "The helpers are still working. Quitting stops them now and keeps the best version so far in the run folder.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                let keep = ui.button("Keep working");
+                if opening {
+                    keep.request_focus();
+                }
+                let stop = ui.add(theme::primary("Stop and quit", ROSE));
+                (keep.clicked(), stop.clicked())
+            })
+            .inner
+        });
+        let (keep, stop) = modal.inner;
+        if stop {
+            if self.run.as_ref().is_some_and(|run| run.stop(StopMode::Now)) {
+                self.confirm_quit = false;
+                self.quitting = true;
+            } else {
+                self.notify("Could not ask the editing API to stop.", Severity::Error);
+            }
+        } else if keep || modal.should_close() {
+            self.confirm_quit = false;
+        }
+    }
+
+    fn tour_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(step) = self.tour else { return };
+        let (title, body) = words::TOUR[step];
+        let target = self.tour_regions[if step < self.tour_regions.len() {
+            step
+        } else {
+            0
+        }];
+        let target = if target.is_positive() {
+            target
+        } else {
+            self.tour_regions[0]
+        };
+        let modal = theme::dialog_with_spotlight(ctx, "tour", title, 400.0, Some(target), |ui| {
+            theme::status(
+                ui,
+                format!("Tour · {} of {}", step + 1, words::TOUR.len()),
+                SOFT,
+                false,
+            );
+            ui.label(words::keys(body));
+            ui.horizontal_wrapped(|ui| {
+                let last = step + 1 == words::TOUR.len();
+                let next = ui.add(theme::primary(
+                    if last { "Start using it" } else { "Next" },
+                    INDIGO,
+                ));
+                if opening {
+                    next.request_focus();
+                }
+                if next.clicked() {
+                    self.tour = if last { None } else { Some(step + 1) };
+                    self.focus_editor = last && self.return_focus.is_none();
+                }
+                if step > 0 && ui.button("Back").clicked() {
+                    self.tour = Some(step - 1);
+                }
+                if ui.button("Skip the tour").clicked() {
+                    self.tour = None;
+                    self.focus_editor = self.return_focus.is_none();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.tour = None;
+            self.focus_editor = self.return_focus.is_none();
+        }
+    }
+
+    fn explanation_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let Some(entry) = self.explanation.and_then(words::explanation) else {
+            return;
+        };
+        let modal = theme::dialog(ctx, "definition", entry.title, 420.0, |ui| {
+            ui.label(entry.what);
+            theme::eyebrow(ui, "Why it matters");
+            theme::caption(ui, entry.why);
+            let close = ui.button("Close");
+            if opening {
+                close.request_focus();
+            }
+            close.clicked()
+        });
+        if modal.should_close() || modal.inner {
+            self.explanation = None;
+        }
+    }
+}
