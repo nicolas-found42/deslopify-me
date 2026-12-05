@@ -2,20 +2,28 @@
 
 use std::{
     fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
 #[path = "support/editing_api.rs"]
 mod editing_api;
@@ -73,8 +81,15 @@ struct Event {
 
 struct Server {
     base: String,
-    stop: Arc<AtomicBool>,
+    stop: Option<oneshot::Sender<()>>,
     worker: Option<JoinHandle<io::Result<Requests>>>,
+}
+
+struct ProviderFixture {
+    case: Case,
+    probe: Option<Arc<AtomicU8>>,
+    requests: Mutex<Requests>,
+    request_error: Mutex<Option<io::Error>>,
 }
 
 impl Server {
@@ -86,43 +101,44 @@ impl Server {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let running = stop.clone();
+        let (stop, shutdown) = oneshot::channel();
         let worker = thread::spawn(move || {
-            let requests = Mutex::new(Requests::default());
-            thread::scope(|scope| {
-                let mut connections = Vec::new();
-                while !running.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((mut stream, addr)) => {
-                            assert!(addr.ip().is_loopback());
-                            let (case, requests, probe) = (&case, &requests, probe.as_deref());
-                            connections.push(
-                                scope.spawn(move || serve(case, requests, probe, &mut stream)),
-                            );
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(2));
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                for connection in connections {
-                    connection.join().expect("loopback connection")?;
-                }
-                Ok(())
+            let fixture = Arc::new(ProviderFixture {
+                case,
+                probe,
+                requests: Mutex::default(),
+                request_error: Mutex::default(),
+            });
+            // Let Axum keep HTTP connections valid across concurrent writer and judge calls.
+            let app = Router::new()
+                .fallback(serve_request)
+                .layer(DefaultBodyLimit::max(2_000_000))
+                .with_state(fixture.clone());
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                let listener = tokio::net::TcpListener::from_std(listener)?;
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async {
+                        let _ = shutdown.await;
+                    })
+                    .await
             })?;
-            Ok(requests.into_inner().unwrap())
+            if let Some(error) = fixture.request_error.lock().unwrap().take() {
+                return Err(error);
+            }
+            Ok(std::mem::take(&mut *fixture.requests.lock().unwrap()))
         });
         Self {
             base,
-            stop,
+            stop: Some(stop),
             worker: Some(worker),
         }
     }
 
     fn finish(&mut self) -> io::Result<Requests> {
-        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.stop.take().unwrap().send(());
         self.worker.take().unwrap().join().expect("loopback worker")
     }
 }
@@ -139,64 +155,51 @@ fn invalid(text: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, text.into())
 }
 
-fn serve(
+async fn serve_request(
+    State(fixture): State<Arc<ProviderFixture>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let authorized = headers
+        .get(header::AUTHORIZATION)
+        .is_some_and(|value| value == format!("Bearer {KEY}").as_str());
+    let result = if authorized {
+        fixture_reply(
+            &fixture.case,
+            &fixture.requests,
+            fixture.probe.as_deref(),
+            method.as_str(),
+            uri.path_and_query()
+                .map_or(uri.path(), |route| route.as_str()),
+            &body,
+        )
+        .await
+    } else {
+        Err(invalid(format!(
+            "unexpected loopback authorization for {method} {uri}"
+        )))
+    };
+    match result {
+        Ok(response) => response,
+        Err(error) => {
+            let response = (StatusCode::BAD_REQUEST, error.to_string()).into_response();
+            fixture.request_error.lock().unwrap().get_or_insert(error);
+            response
+        }
+    }
+}
+
+async fn fixture_reply(
     case: &Case,
     requests: &Mutex<Requests>,
     probe: Option<&AtomicU8>,
-    stream: &mut TcpStream,
-) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(4)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(4)))?;
-    let mut reader = BufReader::new(&mut *stream);
-    let mut line = String::new();
-    match reader.read_line(&mut line) {
-        Ok(0) => return Ok(()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ) && line.is_empty() =>
-        {
-            return Ok(());
-        }
-        result => {
-            result?;
-        }
-    }
-    let mut initial = line.split_whitespace();
-    let method = initial.next().unwrap_or_default().to_owned();
-    let path = initial.next().unwrap_or_default().to_owned();
-    let mut authorized = false;
-    let mut length = 0;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            return Err(invalid("incomplete HTTP headers"));
-        }
-        if line == "\r\n" {
-            break;
-        }
-        let (key, value) = line
-            .split_once(':')
-            .ok_or_else(|| invalid("invalid header"))?;
-        if key.eq_ignore_ascii_case("authorization") {
-            authorized = value.trim() == format!("Bearer {KEY}");
-        }
-        if key.eq_ignore_ascii_case("content-length") {
-            length = value
-                .trim()
-                .parse()
-                .map_err(|_| invalid("invalid body length"))?;
-        }
-    }
-    if !authorized || length > 2_000_000 {
-        return Err(invalid(format!(
-            "unexpected loopback authorization or length for {method} {path}"
-        )));
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    let (content_type, response) = match (method.as_str(), path.as_str()) {
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> io::Result<Response> {
+    let (content_type, response) = match (method, path) {
         ("GET", "/v1/models") => {
             requests.lock().unwrap().catalog += 1;
             (
@@ -217,7 +220,7 @@ fn serve(
             )
         }
         ("POST", "/v1/systemone") => {
-            let request: Value = serde_json::from_slice(&body)?;
+            let request: Value = serde_json::from_slice(body)?;
             let (mut response, block) = {
                 let mut requests = requests.lock().unwrap();
                 let mut response = judge(case, &request, requests.judge.len() + 1)?;
@@ -245,10 +248,10 @@ fn serve(
                 {
                     let limit = Instant::now() + Duration::from_secs(20);
                     while probe.load(Ordering::SeqCst) == block + 1 && Instant::now() < limit {
-                        thread::sleep(Duration::from_millis(2));
+                        tokio::time::sleep(Duration::from_millis(2)).await;
                     }
                     // The client initiating this call has been killed.
-                    return Ok(());
+                    return Ok(StatusCode::SERVICE_UNAVAILABLE.into_response());
                 }
                 if block == Some(3) {
                     response["usage"].as_object_mut().unwrap().remove("cost");
@@ -257,12 +260,10 @@ fn serve(
             ("application/json", serde_json::to_vec(&response)?)
         }
         ("POST", "/v1/chat/completions") => {
-            let request: Value = serde_json::from_slice(&body)?;
+            let request: Value = serde_json::from_slice(body)?;
             if probe.is_some() {
                 requests.lock().unwrap().writer.push(request);
-                return stream.write_all(
-                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
+                return Ok(StatusCode::BAD_REQUEST.into_response());
             }
             if request["model"] != WRITER || request["stream"] != true || !case.edit {
                 return Err(invalid("unexpected writer request"));
@@ -285,12 +286,7 @@ fn serve(
             )));
         }
     };
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        response.len()
-    )?;
-    stream.write_all(&response)
+    Ok(([(header::CONTENT_TYPE, content_type)], response).into_response())
 }
 
 fn writer_reply(text: &str) -> Vec<u8> {
@@ -547,8 +543,7 @@ fn capture(root: &Path, case: Case) -> PathBuf {
             }),
             "the full rewrite was never requested"
         );
-        // The prompt snapshot above requires a local request. Either scope
-        // can be retried after a transient transport close in the fixture.
+        // Both full and local scopes must reach the fixture.
         assert!(requests.writer.len() >= 2);
     } else {
         assert_eq!(

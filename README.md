@@ -50,6 +50,8 @@ cargo build --locked --bins
 
 The command entry points are in [src/bin](src/bin). The [editing engine](rust/engine.rs), [desktop app](rust/desktop.rs), and [providers](rust/providers.rs) share the [scoring policy](rust/battery.rs) and [preservation checks](rust/preservation.rs).
 
+For changes to Studio or its API contract, see the [Jev development review](docs/notes/jev-development-review.md) for cookbook replay and evidence checks.
+
 The [documentation](docs/index.md) includes examples for Studio, the API, and the developer tools. Build and check the documentation site locally with the following commands.
 
 ```sh

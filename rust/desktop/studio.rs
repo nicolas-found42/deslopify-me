@@ -261,6 +261,14 @@ impl Studio {
         self.poll(&ctx);
         self.close_guard(&ctx);
         if self.current_dialog().is_none() {
+            if let Some(stage) = self.snapshot.as_ref().map(live::run_stage)
+                && self.followed != Some(stage)
+            {
+                if self.followed.is_none() || self.followed == Some(self.stage) {
+                    self.stage = stage;
+                }
+                self.followed = Some(stage);
+            }
             self.keys(&ctx);
             if self.current_dialog().is_none() {
                 self.drops(&ctx);
@@ -398,15 +406,6 @@ impl Studio {
                     }
                     let snapshot = status.snapshot;
                     self.tracker.observe(&snapshot);
-                    let stage = live::run_stage(&snapshot);
-                    if self.followed != Some(stage) {
-                        let follows_active_step =
-                            self.followed.is_none() || self.followed == Some(self.stage);
-                        self.followed = Some(stage);
-                        if follows_active_step && self.current_dialog().is_none() {
-                            self.stage = stage;
-                        }
-                    }
                     self.snapshot = Some(snapshot);
                 }
                 RunEvent::Finished(result) => {
@@ -594,10 +593,13 @@ impl Studio {
             }
             Action::OpenRunFolder => {
                 if let Some(folder) = self.run.as_ref().and_then(|run| run.out_dir.as_ref()) {
-                    ctx.open_url(egui::OpenUrl::new_tab(format!(
-                        "file://{}",
-                        folder.display()
-                    )));
+                    match reqwest::Url::from_file_path(folder) {
+                        Ok(url) => ctx.open_url(egui::OpenUrl::new_tab(url.to_string())),
+                        Err(()) => self.notify(
+                            "Could not open the run folder at this path.",
+                            Severity::Error,
+                        ),
+                    }
                 }
             }
             Action::Tour => {

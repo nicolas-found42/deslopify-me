@@ -27,11 +27,13 @@ pub(super) struct Run {
 
 impl Run {
     #[cfg(test)]
-    pub(super) fn completed_fixture(status: RunStatus, result: RunResult) -> Self {
+    pub(super) fn fixture(status: RunStatus, result: Option<RunResult>) -> Self {
         let (commands, _) = mpsc::channel();
         let (send, events) = mpsc::channel();
         assert!(send.send(Event::Status(Box::new(status))).is_ok());
-        assert!(send.send(Event::Finished(result)).is_ok());
+        if let Some(result) = result {
+            assert!(send.send(Event::Finished(result)).is_ok());
+        }
         Self {
             client: Client::new("http://127.0.0.1:1", "studio-fixture").unwrap(),
             commands,
