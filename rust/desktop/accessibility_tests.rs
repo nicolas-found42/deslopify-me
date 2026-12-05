@@ -1,6 +1,13 @@
 //! Exercise the real Studio frame and its native AccessKit output without a window.
 
-use super::{Studio, picker::Picker, prepare, run::Run, studio::Severity, theme};
+use super::{
+    Studio,
+    picker::Picker,
+    prepare,
+    run::{Event as RunEvent, Run},
+    studio::Severity,
+    theme,
+};
 use crate::{
     api::{RunProgress, RunResult, RunStatus},
     engine::{Candidate, RunState},
@@ -116,24 +123,19 @@ impl Headless {
             candidate.text = text.into();
             snapshot.cands = vec![candidate];
         }
-        let snapshot = RunProgress::read(&state);
-        if finished {
-            self.studio.run = Some(Run::completed_fixture(
-                RunStatus {
-                    snapshot,
-                    running: false,
-                    run_folder: std::env::temp_dir(),
-                },
-                RunResult {
-                    text: text.into(),
-                    error: None,
-                },
-            ));
-            self.settled();
-        } else {
-            self.studio.tracker.observe(&snapshot);
-            self.studio.snapshot = Some(snapshot.into());
-        }
+        let status = RunEvent::Status(Box::new(RunStatus {
+            snapshot: RunProgress::read(&state),
+            running: !finished,
+            run_folder: std::env::temp_dir(),
+        }));
+        let result = finished.then(|| {
+            RunEvent::Finished(RunResult {
+                text: text.into(),
+                error: None,
+            })
+        });
+        self.studio.run = Some(Run::fixture(std::iter::once(status).chain(result)));
+        self.settled();
     }
 }
 
@@ -464,6 +466,55 @@ fn run_transition_preserves_open_tour_and_focus() {
     assert!(find(&tree, Role::Dialog, "Your journey").1.is_modal());
     assert_eq!(tree.focus, before);
     assert_eq!(h.studio.stage, 0);
+
+    h.key(Key::Escape, Modifiers::NONE);
+    let tree = h.settled();
+    find(&tree, Role::Button, "Copy result");
+    assert_eq!(h.studio.stage, 4);
+}
+
+#[test]
+fn run_transition_respects_a_manual_stage_after_dismissing_tour() {
+    let mut h = Headless::new([1360.0, 860.0], false);
+    h.use_fixture(false);
+    std::sync::Arc::make_mut(h.studio.snapshot.as_mut().unwrap()).phase = "verifying".into();
+    h.settled();
+    assert_eq!(h.studio.stage, 3);
+    h.key(Key::Num3, Modifiers::COMMAND);
+    assert_eq!(h.studio.stage, 2);
+
+    h.key(Key::F1, Modifiers::NONE);
+    h.use_fixture(true);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.settled();
+    assert_eq!(h.studio.stage, 2);
+    h.key(Key::Num5, Modifiers::COMMAND);
+    find(&h.settled(), Role::Button, "Copy result");
+}
+
+#[test]
+fn run_folder_action_preserves_literal_path_characters() {
+    let mut h = Headless::new([1360.0, 860.0], false);
+    h.use_fixture(true);
+    let folder = std::env::temp_dir().join("Run review #2 (100%)");
+    h.studio.run.as_mut().unwrap().out_dir = Some(folder.clone());
+    let mut output = h.ctx.run_ui(egui::RawInput::default(), |ui| {
+        h.studio.act(ui.ctx(), super::studio::Action::OpenRunFolder);
+    });
+    output.textures_delta.clear();
+    let url = output
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::OpenUrl(open) => Some(&open.url),
+            _ => None,
+        })
+        .expect("Open run folder emits a URL");
+    assert_eq!(
+        reqwest::Url::parse(url).unwrap().to_file_path().unwrap(),
+        folder
+    );
 }
 
 #[test]

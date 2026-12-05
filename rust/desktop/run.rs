@@ -29,11 +29,6 @@ pub(super) struct Run {
 
 impl Run {
     #[cfg(test)]
-    pub(super) fn completed_fixture(status: RunStatus, result: RunResult) -> Self {
-        Self::fixture([Event::Status(Box::new(status)), Event::Finished(result)])
-    }
-
-    #[cfg(test)]
     pub(super) fn fixture(messages: impl IntoIterator<Item = Event>) -> Self {
         let (commands, _) = mpsc::channel();
         let (send, events) = mpsc::channel();

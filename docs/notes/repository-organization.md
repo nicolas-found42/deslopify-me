@@ -1,12 +1,12 @@
 # Reorganizing deslopify-me
 
-The app ships as one Cargo package with six command entry points. The CLI and desktop app share the runner, engine, providers, and scoring policy. Cargo embeds the default battery in each binary. A run still writes its files in the working directory unless the caller specifies a path.
+The Cargo package contains [Deslop Studio](../quick-start/app.md), the [editing API](../quick-start/api.md), and five [developer tools](../reference/tools.md). Studio uses the local editing API, whose runner calls the engine, providers, and scoring policy. The package embeds the default battery. A run writes its files in the working directory unless the caller specifies a path.
 
 ## What is in the checkout
 
 | Area | Responsibility |
 | --- | --- |
-| [Cargo manifest](../../Cargo.toml) and [entry points](../../src/bin/) | Define and dispatch the six commands listed in the [reference](../reference/tools.md). |
+| [Cargo manifest](../../Cargo.toml) and [entry points](../../src/bin/) | Declare the package dependencies and dispatch the installed commands. |
 | [Runner](../../rust/runner.rs), [engine](../../rust/engine.rs), and [providers](../../rust/providers.rs) | Resolve settings and output paths, run the search, and call model providers. |
 | [Desktop app](../../rust/desktop.rs) and [observer](../../rust/observe.rs) | Show the setup and run steps, inspect saved events, and follow active runs. |
 | [Battery](../../rust/battery.rs), [preservation](../../rust/preservation.rs), and [units](../../rust/units.rs) | Load and validate the mandatory policy, bind protected content to the source, and split text into passages. |
@@ -60,4 +60,4 @@ cargo test --locked --all-features
 cargo run --locked --manifest-path docs/site/Cargo.toml -- check
 ```
 
-The install instructions and smoke-test command are in the [README](../../README.md#install-a-command-you-can-run-anywhere).
+The [README](../../README.md#install-studio-and-the-api) shows how to install Studio and the API. The [Jev development review](jev-development-review.md) describes the optional cookbook and evidence checks.

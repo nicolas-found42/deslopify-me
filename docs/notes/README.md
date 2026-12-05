@@ -5,6 +5,7 @@ These notes record why deslopify-me works the way it does: the measurements, the
 | note | what it records |
 |---|---|
 | [studio-accessibility.md](studio-accessibility.md) | sources, criteria and verification boundaries for the desktop accessibility audit |
+| [jev-development-review.md](jev-development-review.md) | reproducible TypeSafe cookbook probes and evidence checks for contributor reviews |
 | [rust-port.md](rust-port.md) | Rust build, reference revision, and behavioral comparison coverage |
 | [acceptance-policy.md](acceptance-policy.md) | the mandatory acceptance contract and why a mean cannot approve a result |
 | [academic-safety.md](academic-safety.md) | meaning preservation in both profiles, and its limits |
