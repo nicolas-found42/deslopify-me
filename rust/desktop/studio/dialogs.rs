@@ -1,11 +1,7 @@
 use super::{ACTIONS, Action, Dialog, DraftMode, DraftReplacement, Severity, Studio};
 use crate::{
     api::StopMode,
-    desktop::{
-        picker::Choice,
-        theme::{self, INDIGO, ROSE, SOFT},
-        words,
-    },
+    desktop::{picker::Choice, theme, words},
 };
 use eframe::egui;
 
@@ -24,6 +20,7 @@ impl Studio {
     }
 
     fn replace_draft_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let colors = theme::palette(ctx.theme());
         let Some(replacement) = &self.draft_replacement else {
             return;
         };
@@ -56,7 +53,7 @@ impl Studio {
                 if opening {
                     keep.request_focus();
                 }
-                let discard = ui.add(theme::primary(action, ROSE));
+                let discard = ui.add(theme::primary(action, colors.error));
                 (keep.clicked(), discard.clicked())
             })
             .inner
@@ -98,6 +95,7 @@ impl Studio {
     }
 
     fn palette_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let colors = theme::palette(ctx.theme());
         let reachable: [bool; 5] = std::array::from_fn(|step| self.reachable(step));
         let running = self.running();
         let finished = self.finished();
@@ -149,7 +147,7 @@ impl Studio {
                 .collect();
             let mut chosen = None;
             if matching.is_empty() {
-                theme::status(ui, "No matching commands.", SOFT, false);
+                theme::status(ui, "No matching commands.", colors.soft, false);
             } else {
                 let had_selection = palette.navigated || !needle.trim().is_empty();
                 if up || down {
@@ -199,17 +197,18 @@ impl Studio {
     }
 
     fn quit_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let colors = theme::palette(ctx.theme());
         let modal = theme::dialog(ctx, "quit", "Stop the run and quit?", 420.0, |ui| {
             theme::caption(
                 ui,
-                "The helpers are still working. Quitting stops them now and keeps the best version so far in the run folder.",
+                "The helpers are still working. Studio will close after the run stops and saves its result in the run folder.",
             );
             ui.horizontal_wrapped(|ui| {
                 let keep = ui.button("Keep working");
                 if opening {
                     keep.request_focus();
                 }
-                let stop = ui.add(theme::primary("Stop and quit", ROSE));
+                let stop = ui.add(theme::primary("Stop and quit", colors.error));
                 (keep.clicked(), stop.clicked())
             })
             .inner
@@ -228,6 +227,7 @@ impl Studio {
     }
 
     fn tour_dialog(&mut self, ctx: &egui::Context, opening: bool) {
+        let colors = theme::palette(ctx.theme());
         let Some(step) = self.tour else { return };
         let (title, body) = words::TOUR[step];
         let target = self.tour_regions[if step < self.tour_regions.len() {
@@ -244,7 +244,7 @@ impl Studio {
             theme::status(
                 ui,
                 format!("Tour · {} of {}", step + 1, words::TOUR.len()),
-                SOFT,
+                colors.soft,
                 false,
             );
             ui.label(words::keys(body));
@@ -252,7 +252,7 @@ impl Studio {
                 let last = step + 1 == words::TOUR.len();
                 let next = ui.add(theme::primary(
                     if last { "Start using it" } else { "Next" },
-                    INDIGO,
+                    colors.accent,
                 ));
                 if opening {
                     next.request_focus();

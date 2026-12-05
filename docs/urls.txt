@@ -141,6 +141,7 @@ reference/keys/#app-cmd+s
 reference/keys/#run-watcher
 reference/keys/#watch-q
 reference/keys/#watch-f
+reference/keys/#watch-r
 reference/keys/#watch-j
 reference/keys/#watch-k
 reference/parameters/

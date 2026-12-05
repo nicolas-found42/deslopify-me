@@ -2,7 +2,7 @@
 
 deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Writer models propose edits. TypeSafe Jev judges each one with typed questions. Code decides which edit replaces the text.
 
-![The app's Watch it work step with the attempt pipeline, the parts and the check board](assets/app-run.png)
+![The Watch it work step with the attempt pipeline, highlighted edits and the check board](assets/app-run.png)
 
 ## Start here
 
@@ -15,6 +15,6 @@ deslopify-me edits formulaic, machine-sounding prose and keeps what it says. Wri
 - **Guides** each do one task, such as [editing an academic paper](guides/academic-paper.md) or [finding out why a run did not pass](guides/why-a-run-did-not-pass.md).
 - **Reference** describes each [editing endpoint](reference/api.md), [key](reference/keys.md), [parameter](reference/parameters.md), [event](reference/events.md) and [file](reference/run-folder.md). The [command reference](reference/tools.md) covers inspecting runs, benchmarks and policy maintenance.
 
-## Keys on this site
+## Find a page {#keys-on-this-site}
 
-The site has terminal-style keys. `←` and `→` turn the page, `j` and `k` scroll, `g` jumps to the top and `/` filters the page list.
+Use **Filter pages** to search the page titles. In a narrow window, choose **Pages** to open the list.

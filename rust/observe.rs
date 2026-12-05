@@ -28,12 +28,12 @@ pub(crate) fn read_events(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let invalid = |message: &str| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: {message}", path.display()),
-        )
-    };
+    parse_event_log(&contents, follow)
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+fn parse_event_log(contents: &[u8], follow: bool) -> io::Result<Vec<Value>> {
+    let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
     let mut events = Vec::new();
     for (index, line) in contents.split_inclusive(|byte| *byte == b'\n').enumerate() {
         // Polling may catch an incomplete JSON or UTF-8 record before the writer's newline.
@@ -41,7 +41,7 @@ pub(crate) fn read_events(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
         let line = match std::str::from_utf8(line) {
             Ok(line) => line,
             Err(_) if may_be_partial => break,
-            Err(_) => return Err(invalid(&format!("invalid UTF-8 on line {}", index + 1))),
+            Err(_) => return Err(invalid(format!("invalid UTF-8 on line {}", index + 1))),
         };
         if line.trim().is_empty() {
             continue;
@@ -49,17 +49,17 @@ pub(crate) fn read_events(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
         let event = match crate::json::parse_event(line) {
             Some(event) => event,
             None if may_be_partial => break,
-            None => return Err(invalid(&format!("invalid run event on line {}", index + 1))),
+            None => return Err(invalid(format!("invalid run event on line {}", index + 1))),
         };
         if event["kind"].as_str().is_none_or(str::is_empty)
             || !event["t"].is_number()
             || !event["ts"].is_number()
         {
-            return Err(invalid(&format!("invalid run event on line {}", index + 1)));
+            return Err(invalid(format!("invalid run event on line {}", index + 1)));
         }
         events.push(event);
     }
-    crate::json::validate_run_event_version(&events).map_err(|error| invalid(&error))?;
+    crate::json::validate_run_event_version(&events).map_err(invalid)?;
     Ok(events)
 }
 

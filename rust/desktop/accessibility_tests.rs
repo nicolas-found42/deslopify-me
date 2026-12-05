@@ -24,6 +24,7 @@ struct Headless {
     ctx: egui::Context,
     studio: Studio,
     size: [f32; 2],
+    system_theme: Option<egui::Theme>,
 }
 
 impl Headless {
@@ -42,6 +43,7 @@ impl Headless {
             ctx,
             studio: Studio::new(&settings),
             size,
+            system_theme: None,
         }
     }
 
@@ -52,6 +54,7 @@ impl Headless {
                 self.size.into(),
             )),
             events,
+            system_theme: self.system_theme,
             ..Default::default()
         };
         let mut output = self.ctx.run_ui(input, |ui| self.studio.ui(ui));
@@ -303,6 +306,93 @@ fn picker_names_model_controls_and_pages_to_the_end() {
 }
 
 #[test]
+fn picker_keeps_focus_when_reselecting_the_current_provider() {
+    let mut h = Headless::new([640.0, 560.0], false);
+    h.studio.picker = Some(Picker::fixture(false, vec![]));
+    let tree = h.settled();
+    let (chooser, _) = find(&tree, Role::ComboBox, "Model provider");
+    h.act(chooser, accesskit::Action::Focus);
+    let tree = h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        find(&tree, Role::ComboBox, "Model provider")
+            .1
+            .is_expanded(),
+        Some(true)
+    );
+    let (option, node) = find(&tree, Role::ListBoxOption, PROVIDERS[0].label);
+    assert_eq!(node.is_selected(), Some(true));
+    h.act(option, accesskit::Action::Focus);
+    h.key(Key::Enter, Modifiers::NONE);
+    let tree = h.settled();
+    assert_eq!(tree.focus, chooser);
+    assert_eq!(focus(&tree).is_expanded(), Some(false));
+    let tree = h.key(Key::Enter, Modifiers::NONE);
+    let (option, _) = find(&tree, Role::ListBoxOption, PROVIDERS[0].label);
+    h.act(option, accesskit::Action::Focus);
+    let tree = h.key(Key::Escape, Modifiers::NONE);
+    assert!(find(&tree, Role::Dialog, "Add helpers").1.is_modal());
+    assert_eq!(tree.focus, chooser);
+}
+
+#[test]
+fn picker_pagination_keeps_a_keyboard_target_when_reaching_either_end() {
+    let mut h = Headless::new([390.0, 500.0], false);
+    let models = (0..14)
+        .map(|i| ModelInfo::new(PROVIDERS[0].id, format!("fixture/model-{i:02}")))
+        .collect();
+    h.studio.picker = Some(Picker::fixture(false, models));
+    let tree = h.settled();
+    let (next, _) = find(&tree, Role::Button, "Next models");
+    let (previous, _) = find(&tree, Role::Button, "Previous models");
+    h.act(next, accesskit::Action::Focus);
+    h.key(Key::Enter, Modifiers::NONE);
+    let tree = h.settled();
+    find(&tree, Role::Status, "Models 13 to 14 of 14");
+    assert_eq!(tree.focus, previous);
+    assert!(!focus(&tree).is_disabled());
+    h.key(Key::Enter, Modifiers::NONE);
+    let tree = h.settled();
+    find(&tree, Role::Status, "Models 1 to 12 of 14");
+    assert_eq!(tree.focus, next);
+    assert!(!focus(&tree).is_disabled());
+}
+
+#[test]
+fn picker_keeps_the_focused_model_when_rows_reflow() {
+    let mut h = Headless::new([800.0, 560.0], false);
+    let models = vec![ModelInfo::new(PROVIDERS[0].id, "fixture/model".into())];
+    h.studio.picker = Some(Picker::fixture(false, models));
+    let (model, _) = find(&h.settled(), Role::CheckBox, "fixture/model");
+    assert_eq!(h.act(model, accesskit::Action::Focus).focus, model);
+    h.size[0] = 390.0;
+    let tree = h.settled();
+    assert_eq!(tree.focus, model);
+    assert!(matches_node(focus(&tree), Role::CheckBox, "fixture/model"));
+    let tree = h.key(Key::Space, Modifiers::NONE);
+    assert_eq!(focus(&tree).toggled(), Some(accesskit::Toggled::True));
+}
+
+#[test]
+fn compact_picker_keeps_heading_search_and_cancel_in_view() {
+    let mut h = Headless::new([320.0, 230.0], false);
+    h.studio.picker = Some(Picker::fixture(false, vec![]));
+    let tree = h.settled();
+    for (role, label) in [
+        (Role::Heading, "Add helpers"),
+        (Role::TextInput, "Find a model"),
+        (Role::Button, "Cancel"),
+    ] {
+        let (_, node) = find(&tree, role, label);
+        let bounds = node.bounds().unwrap();
+        assert!(
+            bounds.y0 >= 10.0 && bounds.y1 <= 220.0,
+            "{label}: {bounds:?}"
+        );
+        within_width(node, 320.0);
+    }
+}
+
+#[test]
 fn stage_frames_expose_controls_and_run_data_at_multiple_widths() {
     for width in [
         320.0, 390.0, 640.0, 740.0, 899.0, 900.0, 1239.0, 1240.0, 1480.0,
@@ -331,7 +421,13 @@ fn stage_frames_expose_controls_and_run_data_at_multiple_widths() {
                 .any(|(_, node)| node.label() == Some("No buzzwords"))
         );
         h.studio.stage = 3;
-        find(&h.settled(), Role::Label, "Waiting: Comparing the meaning");
+        let tree = h.settled();
+        find(
+            &tree,
+            Role::Status,
+            "Waiting for the parts to pass their checks.",
+        );
+        find(&tree, Role::Label, "Comparing the meaning");
         h.use_fixture(true);
         h.studio.stage = 4;
         let tree = h.settled();
@@ -711,6 +807,27 @@ fn compact_journey_restores_focus_after_selecting_an_option() {
 }
 
 #[test]
+fn wide_journey_exposes_the_current_step_as_a_selected_tab() {
+    let mut h = Headless::new([1480.0, 940.0], false);
+    let tree = h.settled();
+    let (_, journey) = find(&tree, Role::TabList, "Journey");
+    let (text, tab) = find(&tree, Role::Tab, "Your text");
+    assert_eq!(tab.is_selected(), Some(true));
+    assert!(journey.children().contains(&text));
+    let (helpers, tab) = find(&tree, Role::Tab, "Your helpers");
+    assert_eq!(tab.is_selected(), Some(false));
+    let tree = h.act(helpers, accesskit::Action::Click);
+    assert_eq!(
+        find(&tree, Role::Tab, "Your text").1.is_selected(),
+        Some(false)
+    );
+    assert_eq!(
+        find(&tree, Role::Tab, "Your helpers").1.is_selected(),
+        Some(true)
+    );
+}
+
+#[test]
 fn result_to_draft_action_puts_focus_in_the_editor() {
     let mut h = Headless::new([390.0, 540.0], false);
     h.use_fixture(true);
@@ -816,61 +933,88 @@ fn zoom_limits_preserve_minimum_layout_with_enlargement() {
     let tree = h.frame(vec![Event::Text("typed at 200%".into())]);
     assert_eq!(focus(&tree).value(), Some("typed at 200%"));
 }
+#[test]
+fn short_workspace_leaves_room_for_the_current_step_and_keeps_docks_accessible() {
+    let mut h = Headless::new([320.0, 230.0], false);
+    let tree = h.settled();
+    let (actions, node) = find(&tree, Role::Button, "Actions");
+    let actions_bounds = node.bounds().unwrap();
+    let journey = tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            node.label()
+                .filter(|label| label.starts_with("Journey."))
+                .map(|_| node)
+        })
+        .expect("journey menu");
+    within_width(journey, h.size[0]);
+    let journey_bounds = journey.bounds().unwrap();
+    assert!(
+        actions_bounds.x1 <= journey_bounds.x0,
+        "{actions_bounds:?}, {journey_bounds:?}"
+    );
+    assert!(actions_bounds.y1.max(journey_bounds.y1) <= 40.0);
+    let open = find(&tree, Role::Button, "Open a file").1.bounds().unwrap();
+    let draft = find(&tree, Role::MultilineTextInput, "Draft text")
+        .1
+        .bounds()
+        .unwrap();
+    assert!(open.y1 <= draft.y0, "{open:?}, {draft:?}");
+    assert!(draft.y0 + 30.0 < f64::from(h.size[1]), "{draft:?}");
+
+    for (query, title) in [
+        ("explain the current", "Explain"),
+        ("live story", "Live story"),
+    ] {
+        h.act(actions, accesskit::Action::Focus);
+        let tree = h.key(Key::Enter, Modifiers::NONE);
+        assert!(matches_node(
+            focus(&tree),
+            Role::TextInput,
+            "Search commands"
+        ));
+        h.frame(vec![Event::Text(query.into())]);
+        h.key(Key::Enter, Modifiers::NONE);
+        find(&h.settled(), Role::Dialog, title);
+        h.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(h.settled().focus, actions);
+    }
+
+    h.studio.stage = 1;
+    h.studio.draft.text = "A short draft".into();
+    let tree = h.settled();
+    let start = find(&tree, Role::Button, "Start").1.bounds().unwrap();
+    assert!(start.y1 < 195.0, "{start:?}");
+
+    h.use_fixture(true);
+    let tree = h.settled();
+    let verdict = find(&tree, Role::Status, "Passed: every check")
+        .1
+        .bounds()
+        .unwrap();
+    let copy = find(&tree, Role::Button, "Copy result").1.bounds().unwrap();
+    assert!(
+        verdict.y1 < copy.y0 && copy.y1 < 175.0,
+        "{verdict:?}, {copy:?}"
+    );
+}
 
 #[test]
-fn semantic_palette_pairs_meet_text_contrast() {
-    fn luminance(color: egui::Color32) -> f64 {
-        let linear = |value| {
-            let value = f64::from(value) / 255.0;
-            if value <= 0.04045 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
-    }
-    use theme::{
-        AMBER, AMBER_WASH, BG, CARD, INDIGO, INDIGO_WASH, INK, MARK, ROSE, ROSE_WASH, SOFT, TEAL,
-        TEAL_WASH,
-    };
-    let visuals = theme::visuals();
-    let selection = visuals.selection;
-    let button_contrast = [
-        &visuals.widgets.inactive,
-        &visuals.widgets.hovered,
-        &visuals.widgets.active,
-        &visuals.widgets.open,
-    ]
-    .into_iter()
-    .flat_map(|widget| [(INDIGO, widget.weak_bg_fill), (ROSE, widget.weak_bg_fill)]);
-    for (ink, surface) in [
-        (visuals.weak_text_color(), visuals.extreme_bg_color),
-        (selection.stroke.color, selection.bg_fill),
-        (INK, CARD),
-        (SOFT, BG),
-        (SOFT, INDIGO_WASH),
-        (INDIGO, INDIGO_WASH),
-        (TEAL, TEAL_WASH),
-        (AMBER, AMBER_WASH),
-        (AMBER, MARK),
-        (ROSE, ROSE_WASH),
-        (TEAL, CARD),
-        (AMBER, CARD),
-        (ROSE, CARD),
-        (TEAL, BG),
-        (AMBER, BG),
-        (ROSE, BG),
-        (INDIGO, CARD),
-    ]
-    .into_iter()
-    .chain(button_contrast)
-    {
-        let (a, b) = (luminance(ink), luminance(surface));
-        let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-        assert!(
-            contrast >= 4.5,
-            "{ink:?} on {surface:?} has ratio {contrast:.2}"
+fn switching_system_appearance_preserves_the_active_editor() {
+    let mut h = Headless::new([640.0, 460.0], false);
+    let draft = find(&h.settled(), Role::MultilineTextInput, "Draft text").0;
+    h.act(draft, accesskit::Action::Focus);
+    h.frame(vec![Event::Text("Keep this draft.".into())]);
+    for next in [egui::Theme::Dark, egui::Theme::Light] {
+        h.system_theme = Some(next);
+        let tree = h.settled();
+        assert_eq!(h.ctx.theme(), next);
+        assert_eq!(
+            h.ctx.global_style().visuals.panel_fill,
+            theme::palette(next).bg
         );
+        assert_eq!(tree.focus, draft);
+        assert_eq!(focus(&tree).value(), Some("Keep this draft."));
     }
 }

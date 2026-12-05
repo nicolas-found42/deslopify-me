@@ -58,6 +58,10 @@ Closes the watcher. The run continues. See [run records](../learn/run-records.md
 
 Follows the active text again after you chose one with the arrow keys. See [run records](../learn/run-records.md#verdicts).
 
+### `r` {#watch-r}
+
+Refreshes the run list and details immediately. Use it with [`--every 0`](tools.md#deslop-observe-watch---every) to refresh only when you choose. See [run records](../learn/run-records.md#events).
+
 ### `j` {#watch-j}
 
 Scrolls the detail pane down. See [run records](../learn/run-records.md#events).

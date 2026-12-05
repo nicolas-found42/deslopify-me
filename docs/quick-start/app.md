@@ -24,7 +24,7 @@ Use the same terminal for the next command. If you open another terminal later, 
 
 ## Open the app
 
-Open the `deslop` executable.
+Open the `deslop` executable. To open Studio with a UTF-8 text file already loaded, run `deslop --open draft.md`.
 
 The **deslop studio** window opens and starts its local [editing API](../reference/api.md). The journey at the top shows five steps: **Your text**, **Your helpers**, **Watch it work**, **Final check** and **Your result**. In a narrow window, open the journey menu to see all five. Choose an information button (ⓘ) or a glossary term to read its definition. A short tour introduces the workspace on first launch. Press [**F1**](../reference/keys.md#app-tour) to take it again, or [**⌘K**](../reference/keys.md#app-cmd+k) to find any action by name. On Windows and Linux, Ctrl takes the place of ⌘.
 
@@ -50,7 +50,7 @@ The helpers suggest edits to one part at a time. Each [try](../learn/tries.md), 
 
 Each [parameter](../learn/parameters.md), which the app calls a check, has a **floor**, the lowest score it accepts. The check board lists the score, pass line, and original score when available. Open a check to read what it measures. **Live story** tells what each attempt did. It appears beside the workspace or opens as a dialog in a narrow window. Choose **Improvements** or **Problems** to filter it.
 
-![Step 3 with the round, the attempt pipeline, the parts and the check board](../assets/app-run.png)
+![The Watch it work step with the attempt pipeline, highlighted edits and the check board](../assets/app-run.png)
 
 When every part passes, **Final check** reads the whole text again, because two parts can pass alone and clash together.
 

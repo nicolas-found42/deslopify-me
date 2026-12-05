@@ -3,7 +3,7 @@
 use crate::api::HelperTest;
 use crate::desktop::setup::{Setup, TestStatus};
 use crate::desktop::studio::{Action, Studio};
-use crate::desktop::theme::{self, AMBER, INDIGO, INDIGO_WASH, INK, LINE, ROSE, SOFT, TEAL};
+use crate::desktop::theme;
 use crate::desktop::words;
 use crate::providers::{self, Member, ReasoningEffort};
 use eframe::egui::{self, RichText, vec2};
@@ -12,7 +12,7 @@ fn effort_name(effort: Option<ReasoningEffort>) -> &'static str {
     effort.map_or("Default", ReasoningEffort::label)
 }
 
-fn price_line(member: &Member) -> (String, egui::Color32) {
+fn price_line(member: &Member, colors: &theme::Colors) -> (String, egui::Color32) {
     match member.billing() {
         "tokens" => (
             format!(
@@ -20,10 +20,10 @@ fn price_line(member: &Member) -> (String, egui::Color32) {
                 member.price_in.unwrap_or_default(),
                 member.price_out.unwrap_or_default()
             ),
-            INK,
+            colors.ink,
         ),
-        "unpriced" => ("Price needed before a run".into(), AMBER),
-        billing => (words::billing_words(billing).into(), INK),
+        "unpriced" => ("Price needed before a run".into(), colors.warning),
+        billing => (words::billing_words(billing).into(), colors.ink),
     }
 }
 
@@ -37,15 +37,19 @@ pub(in crate::desktop) struct PriceEdit {
 
 impl Studio {
     pub(in crate::desktop) fn helpers_stage(&mut self, ui: &mut egui::Ui) {
+        const INTRO: &str = "Each helper suggests rewrites. A separate checker judges them, so helpers never approve their own work. Your team is remembered for next time.";
+        let colors = theme::colors(ui);
         let locked = self.running();
+        let short = theme::is_short_workspace(ui);
         ui.horizontal_wrapped(|ui| {
             theme::title(ui, "Your helpers");
-            self.term(ui, "what is a helper?", "helper");
+            if !short {
+                self.term(ui, "what is a helper?", "helper");
+            }
         });
-        theme::caption(
-            ui,
-            "Each helper suggests rewrites. A separate checker judges them, so helpers never approve their own work. Your team is remembered for next time.",
-        );
+        if !short {
+            theme::caption(ui, INTRO);
+        }
         ui.add_space(4.0);
         theme::card(ui, |ui| {
             let retry = self.has_unconfirmed_start() && !locked;
@@ -54,7 +58,7 @@ impl Studio {
             ui.horizontal_wrapped(|ui| {
                 let start = ui.add_enabled(
                     (problems.is_empty() || retry) && !locked,
-                    theme::primary(if retry { "Retry start" } else { "Start" }, TEAL),
+                    theme::primary(if retry { "Retry start" } else { "Start" }, colors.success),
                 );
                 if start.clicked() {
                     self.act(ui.ctx(), Action::Start);
@@ -76,7 +80,16 @@ impl Studio {
                     self.act(ui.ctx(), Action::TestHelpers);
                 }
                 if locked {
-                    theme::status(ui, "Starting the editing run…", SOFT, false);
+                    theme::status(
+                        ui,
+                        if self.snapshot.is_some() {
+                            "An editing run is in progress."
+                        } else {
+                            "Starting the editing run…"
+                        },
+                        colors.soft,
+                        false,
+                    );
                 }
             });
             if retry && self.start_problem.is_none() {
@@ -85,14 +98,19 @@ impl Studio {
             if !retry && !problems.is_empty() && self.run.is_none() {
                 ui.add_space(4.0);
                 for problem in &problems {
-                    ui.add(egui::Label::new(RichText::new(problem).color(ROSE)).wrap());
+                    ui.add(egui::Label::new(RichText::new(problem).color(colors.error)).wrap());
                 }
             }
             if let Some(problem) = &self.start_problem {
-                theme::status(ui, problem, ROSE, true);
+                theme::status(ui, problem, colors.error, true);
             }
         });
         ui.add_space(8.0);
+        if short {
+            self.term(ui, "what is a helper?", "helper");
+            theme::caption(ui, INTRO);
+            ui.add_space(8.0);
+        }
         let mut remove = None;
         let count = self.setup.team.len();
         theme::columns(ui, "helper-team", count + 1, 2, 315.0, |ui, index| {
@@ -103,7 +121,7 @@ impl Studio {
                     }
                 });
             } else {
-                theme::card_with(ui, INDIGO_WASH, LINE, |ui| {
+                theme::card_with(ui, colors.accent_wash, colors.line, |ui| {
                     if ui
                         .add_enabled(!locked, egui::Button::new("Add a helper"))
                         .clicked()
@@ -125,22 +143,13 @@ impl Studio {
         theme::columns(ui, "helper-settings", 2, 2, 265.0, |ui, index| {
             theme::card(ui, |ui| match index {
                 0 => {
-                    let heading = ui.add(
-                        egui::Label::new(
-                            RichText::new("Backup helper ⓘ")
-                                .size(15.0)
-                                .strong()
-                                .color(INK),
-                        )
-                        .sense(egui::Sense::hover()),
-                    );
-                    self.tip(&heading, "backup");
+                    self.term(ui, "Backup helper", "backup");
                     match self.setup.fallback.clone() {
                         Some(member) => {
                             self.member_card(ui, &member, locked, None);
                         }
                         None => {
-                            ui.label(RichText::new("None. Optional.").color(SOFT));
+                            ui.label(RichText::new("None. Optional.").color(colors.soft));
                             theme::caption(
                                 ui,
                                 "Steps in after two rounds without progress, one sentence at a time.",
@@ -156,17 +165,17 @@ impl Studio {
                 }
                 _ => {
                     self.term(ui, "Checker", "checker");
-                    ui.label(RichText::new("TypeSafe Jev via OpenRouter").color(INDIGO));
+                    ui.label(RichText::new("TypeSafe Jev via OpenRouter").color(colors.accent));
                     match self.setup.provider(providers::OPENROUTER) {
                         Some(status) => {
                             if let Some(problem) = &status.problem {
-                                theme::status(ui, problem, AMBER, false);
+                                theme::status(ui, problem, colors.warning, false);
                             } else {
                                 ui.label(
                                     RichText::new(
                                         "OpenRouter key configured in the editing service",
                                     )
-                                    .color(TEAL),
+                                    .color(colors.success),
                                 );
                             }
                         }
@@ -191,6 +200,7 @@ impl Studio {
         locked: bool,
         index: Option<usize>,
     ) -> bool {
+        let colors = theme::colors(ui);
         let spec = member.spec();
         let mut remove = false;
         let provider = providers::provider(&member.provider);
@@ -204,7 +214,7 @@ impl Studio {
                         RichText::new(providers::short(&spec))
                             .size(15.5)
                             .strong()
-                            .color(INK),
+                            .color(colors.ink),
                     )
                     .wrap(),
                 );
@@ -247,27 +257,27 @@ impl Studio {
         self.price_control(ui, member, locked, index.is_none());
         theme::eyebrow(ui, "Connection");
         let (text, ink) = match self.setup.status.get(&spec) {
-            Some(TestStatus::Testing) => ("Testing…".to_owned(), INDIGO),
+            Some(TestStatus::Testing) => ("Testing…".to_owned(), colors.accent),
             Some(TestStatus::Finished(HelperTest::Passed { seconds, words })) => (
                 format!(
                     "Test passed. Answered in {seconds:.1} seconds with {}.",
                     words::count(*words, "word")
                 ),
-                TEAL,
+                colors.success,
             ),
             Some(TestStatus::Finished(HelperTest::Failed { headline, detail })) => {
-                (format!("Test failed. {headline} {detail}"), ROSE)
+                (format!("Test failed. {headline} {detail}"), colors.error)
             }
             Some(TestStatus::Finished(HelperTest::Skipped { reason })) => {
-                (format!("Not tested: {reason}"), AMBER)
+                (format!("Not tested: {reason}"), colors.warning)
             }
             None => match self
                 .setup
                 .provider(&member.provider)
                 .and_then(|p| p.problem.clone())
             {
-                Some(problem) => (problem, AMBER),
-                None => ("Not tested yet".into(), SOFT),
+                Some(problem) => (problem, colors.warning),
+                None => ("Not tested yet".into(), colors.soft),
             },
         };
         if self.setup.status.contains_key(&spec) {
@@ -284,6 +294,7 @@ impl Studio {
     }
 
     fn effort_control(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool) {
+        let colors = theme::colors(ui);
         let spec = member.spec();
         let options = member.reasoning_effort_options();
         ui.vertical(|ui| {
@@ -305,7 +316,7 @@ impl Studio {
                         self.check_effort(member);
                     }
                 } else {
-                    ui.label(RichText::new("Default (no levels to choose)").color(INK));
+                    ui.label(RichText::new("Default (no levels to choose)").color(colors.ink));
                 }
             } else {
                 let mut chosen = member.reasoning_effort;
@@ -330,7 +341,10 @@ impl Studio {
                     self.save_team();
                 }
                 if let Some(problem) = member.reasoning_effort_problem() {
-                    ui.add(egui::Label::new(RichText::new(problem).small().color(AMBER)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(problem).small().color(colors.warning))
+                            .wrap(),
+                    );
                 }
             }
             if let Some(note) = self.setup.effort_notes.get(&spec) {
@@ -353,7 +367,7 @@ impl Studio {
                 self.price_editor(ui, member, locked);
                 return;
             }
-            let (text, ink) = price_line(member);
+            let (text, ink) = price_line(member, theme::colors(ui));
             ui.label(RichText::new(text).color(ink));
             if editable && !locked {
                 ui.horizontal_wrapped(|ui| {
@@ -409,6 +423,7 @@ impl Studio {
     }
 
     fn price_editor(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool) {
+        let colors = theme::colors(ui);
         let Some(edit) = &mut self.price_edit else {
             return;
         };
@@ -426,7 +441,7 @@ impl Studio {
                         ..Default::default()
                     })
                     .hint_text("Read, write e.g. 0.10, 0.50")
-                    .desired_width(210.0),
+                    .desired_width(ui.available_width().min(210.0)),
             )
             .accessible_name(format!(
                 "Read and write prices for {}",
@@ -469,7 +484,7 @@ impl Studio {
             .as_ref()
             .and_then(|edit| edit.error.as_ref())
         {
-            theme::status(ui, error, ROSE, true);
+            theme::status(ui, error, colors.error, true);
         }
         theme::caption(
             ui,
@@ -485,8 +500,15 @@ mod tests {
     #[test]
     fn helper_prices_show_the_rate_or_missing_price() {
         let member = Member::from_spec("groq:model");
-        assert_eq!(price_line(&member).0, "Price needed before a run");
+        assert_eq!(
+            price_line(&member, theme::palette(egui::Theme::Light)).0,
+            "Price needed before a run"
+        );
         let priced = member.with_price(Some(0.1), Some(0.5), false);
-        assert!(price_line(&priced).0.contains("$0.1 to read"));
+        assert!(
+            price_line(&priced, theme::palette(egui::Theme::Light))
+                .0
+                .contains("$0.1 to read")
+        );
     }
 }

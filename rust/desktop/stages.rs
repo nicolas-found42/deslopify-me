@@ -12,9 +12,10 @@ use super::{
     live::{self, Spotted},
     setup::STUDIO_PROFILE,
     text::{self, Comparison},
-    words,
+    theme, words,
 };
 use crate::api::RunProgress;
+use eframe::egui;
 use std::{
     cell::OnceCell,
     collections::HashMap,
@@ -23,7 +24,7 @@ use std::{
 
 /// One part of the draft before a run, as the engine will split it.
 pub struct DraftPart {
-    pub text: String,
+    pub words: usize,
     pub frozen: bool,
     pub spotted: usize,
 }
@@ -34,6 +35,7 @@ pub struct Cache {
     draft: String,
     pub spotted: Vec<Spotted>,
     pub parts: Vec<DraftPart>,
+    result_spotted: Option<(u64, Vec<Spotted>)>,
     removed: Option<(u64, Vec<Spotted>)>,
     diffs: HashMap<u64, Option<OnceCell<Comparison>>>,
 }
@@ -61,10 +63,25 @@ impl Cache {
                 } else {
                     live::spotted(&unit.text, STUDIO_PROFILE).len()
                 },
-                text: unit.text,
+                words: crate::preservation::word_count(&unit.text),
                 frozen: unit.frozen,
             })
             .collect();
+    }
+
+    fn result_spotted(&mut self, source: &str) -> &[Spotted] {
+        if self.draft == source {
+            return &self.spotted;
+        }
+        let key = hash_of(&[source]);
+        if self
+            .result_spotted
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != key)
+        {
+            self.result_spotted = Some((key, live::spotted(source, STUDIO_PROFILE)));
+        }
+        &self.result_spotted.as_ref().expect("just filled").1
     }
 
     fn removed(&mut self, before: &str, after: &str) -> &[Spotted] {
@@ -108,6 +125,32 @@ fn clock(seconds: f64) -> String {
         format!("{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
     } else {
         format!("{}:{:02}", total / 60, total % 60)
+    }
+}
+
+fn phrase_list(
+    ui: &mut egui::Ui,
+    phrases: &[Spotted],
+    more_label: &str,
+    show_row: fn(&mut egui::Ui, &Spotted),
+) {
+    const VISIBLE_ROWS: usize = 6;
+    const MAX_ROWS: usize = 200;
+    for phrase in phrases.iter().take(VISIBLE_ROWS) {
+        show_row(ui, phrase);
+    }
+    if let Some(more) = phrases.get(VISIBLE_ROWS..).filter(|more| !more.is_empty()) {
+        ui.collapsing(format!("{more_label} ({})", more.len()), |ui| {
+            for phrase in more.iter().take(MAX_ROWS - VISIBLE_ROWS) {
+                show_row(ui, phrase);
+            }
+            if phrases.len() > MAX_ROWS {
+                ui.label(theme::small(format!(
+                    "Showing the first {MAX_ROWS} of {}",
+                    phrases.len()
+                )));
+            }
+        });
     }
 }
 

@@ -1,9 +1,6 @@
 //! Choose helpers from each provider's model list.
 
-use super::{
-    text,
-    theme::{self, INDIGO, INDIGO_WASH, INK, ROSE, SOFT, TEAL},
-};
+use super::{text, theme};
 use crate::{
     api::{Client, ClientError, ProviderReadiness},
     providers::{self, ModelInfo, PROVIDERS},
@@ -146,32 +143,37 @@ impl Picker {
         readiness: impl Fn(&str) -> Option<&'a ProviderReadiness>,
     ) -> Choice {
         let mut choice = Choice::Keep;
-        theme::caption(
-            ui,
-            if self.backup {
-                "Pick one stronger model. It edits single sentences when a part is stuck for two rounds."
-            } else {
-                "Choose models from any provider. Prices are dollars per million tokens read and written."
-            },
-        );
         let mut provider = self.provider;
         ui.horizontal_wrapped(|ui| {
-            let id = ui.make_persistent_id("picker-provider");
+            let id = ui.make_persistent_id(egui::IdSalt::new("picker-provider"));
             let escape = egui::ComboBox::is_open(ui.ctx(), id)
                 && ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let mut chosen = false;
             let chooser = egui::ComboBox::from_id_salt("picker-provider")
                 .selected_text(PROVIDERS[self.provider].label)
-                .width(ui.available_width().min(210.0))
+                .width((ui.available_width() - 98.0).clamp(100.0, 210.0))
+                .truncate()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show_ui(ui, |ui| {
                     for (index, option) in PROVIDERS.iter().enumerate() {
-                        ui.selectable_value(
-                            &mut provider,
-                            index,
+                        let selected = provider == index;
+                        let option = ui.selectable_label(
+                            selected,
                             readiness(option.id).map_or_else(
                                 || option.label.to_owned(),
                                 |status| format!("{} · {}", option.label, status.connection),
                             ),
                         );
+                        ui.ctx().accesskit_node_builder(option.id, |node| {
+                            node.set_role(egui::Role::ListBoxOption);
+                            node.set_selected(selected);
+                            node.clear_toggled();
+                        });
+                        if option.clicked() {
+                            provider = index;
+                            chosen = true;
+                            ui.close();
+                        }
                     }
                 })
                 .response
@@ -179,7 +181,12 @@ impl Picker {
                     "Model provider: {}",
                     PROVIDERS[self.provider].label
                 ));
-            if provider != self.provider || escape {
+            let expanded = egui::ComboBox::is_open(ui.ctx(), chooser.id);
+            ui.ctx().accesskit_node_builder(chooser.id, |node| {
+                node.set_expanded(expanded);
+                node.set_has_popup(egui::accesskit::HasPopup::Listbox);
+            });
+            if chosen || escape {
                 chooser.request_focus();
             }
             if ui
@@ -191,14 +198,6 @@ impl Picker {
         });
         if provider != self.provider {
             self.select(provider, false);
-        }
-        let provider = &PROVIDERS[self.provider];
-        if !provider.note.is_empty() {
-            theme::caption(ui, provider.note);
-        }
-        if let Some(help) = readiness(provider.id).and_then(|status| status.sign_in_help.as_deref())
-        {
-            theme::caption(ui, help);
         }
         let filter = ui
             .add(
@@ -214,12 +213,29 @@ impl Picker {
             self.page = 0;
         }
         self.picker_actions(ui, &mut choice);
+        let provider = &PROVIDERS[self.provider];
+        if !provider.note.is_empty() {
+            theme::caption(ui, provider.note);
+        }
+        if let Some(help) = readiness(provider.id).and_then(|status| status.sign_in_help.as_deref())
+        {
+            theme::caption(ui, help);
+        }
+        theme::caption(
+            ui,
+            if self.backup {
+                "Pick one stronger model. It edits single sentences when a part is stuck for two rounds."
+            } else {
+                "Prices are dollars per million tokens read and written."
+            },
+        );
         ui.separator();
         self.models(ui, &mut choice);
         choice
     }
 
     fn picker_actions(&mut self, ui: &mut egui::Ui, choice: &mut Choice) {
+        let colors = theme::colors(ui);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Cancel").clicked() {
                 *choice = Choice::Cancel;
@@ -232,7 +248,7 @@ impl Picker {
                     n => format!("Add {n} helpers"),
                 };
                 if ui
-                    .add_enabled(count > 0, theme::primary(&label, INDIGO))
+                    .add_enabled(count > 0, theme::primary(&label, colors.accent))
                     .clicked()
                 {
                     *choice = Choice::Use(std::mem::take(&mut self.marked));
@@ -242,15 +258,16 @@ impl Picker {
     }
 
     fn models(&mut self, ui: &mut egui::Ui, choice: &mut Choice) {
+        let colors = theme::colors(ui);
         let provider = &PROVIDERS[self.provider];
         match self.cache.get(&self.provider) {
             None => theme::status(
                 ui,
                 format!("Loading models from {}…", provider.label),
-                SOFT,
+                colors.soft,
                 false,
             ),
-            Some(Err(problem)) => theme::status(ui, problem, ROSE, false),
+            Some(Err(problem)) => theme::status(ui, problem, colors.error, false),
             Some(Ok(_)) => {}
         }
         if let Some(typed) = self.typed_model() {
@@ -264,7 +281,7 @@ impl Picker {
         let total = models.len();
         if total == 0 {
             if matches!(self.cache.get(&self.provider), Some(Ok(_))) {
-                theme::status(ui, "No listed models match.", SOFT, false);
+                theme::status(ui, "No listed models match.", colors.soft, false);
             }
             return;
         }
@@ -272,17 +289,18 @@ impl Picker {
         let pages = total.div_ceil(PER_PAGE);
         self.page = self.page.min(pages - 1);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.page > 0, egui::Button::new("Previous models"))
-                .clicked()
-            {
+            let previous = ui.add_enabled(self.page > 0, egui::Button::new("Previous models"));
+            let next = ui.add_enabled(self.page + 1 < pages, egui::Button::new("Next models"));
+            if previous.clicked() {
                 self.page -= 1;
-            }
-            if ui
-                .add_enabled(self.page + 1 < pages, egui::Button::new("Next models"))
-                .clicked()
-            {
+                if self.page == 0 {
+                    next.request_focus();
+                }
+            } else if next.clicked() {
                 self.page += 1;
+                if self.page + 1 == pages {
+                    previous.request_focus();
+                }
             }
         });
         let start = self.page * PER_PAGE;
@@ -290,7 +308,7 @@ impl Picker {
         theme::status(
             ui,
             format!("Models {} to {end} of {total}", start + 1),
-            SOFT,
+            colors.soft,
             false,
         );
         for model in &models[start..end] {
@@ -339,7 +357,8 @@ impl Picker {
         }
     }
     fn model_row(&self, ui: &mut egui::Ui, model: &ModelInfo, height: f32) -> egui::Response {
-        use egui::{Align2, FontId, Sense, Stroke, pos2, vec2};
+        let colors = theme::colors(ui);
+        use egui::{FontId, Sense, Stroke, pos2, vec2};
         let spec = model.spec();
         let marked = self.marked.iter().any(|candidate| candidate.spec() == spec);
         let on_team = self.on_team.contains(&spec);
@@ -348,23 +367,18 @@ impl Picker {
         } else {
             model.name.as_str()
         };
+        let distinct_id = if label == model.id { "" } else { &model.id };
         let price = price_text(model);
         let context = model
             .context
             .map(|tokens| format!("{} context", context_text(tokens)))
             .unwrap_or_default();
-        let detail = if on_team {
-            "On your team"
-        } else if label != model.id {
-            &model.id
-        } else {
-            ""
-        };
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let response = ui.interact(rect, ui.scope_id().with(&spec), Sense::click());
+        let detail = if on_team { "On your team" } else { distinct_id };
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let description = [
             label,
-            &model.id,
+            distinct_id,
             &price,
             &context,
             if on_team { "On your team" } else { "" },
@@ -385,16 +399,16 @@ impl Picker {
         let painter = ui.painter_at(rect);
         let hover = theme::feedback(ui.ctx(), response.id, response.hovered(), 0.12);
         let fill = if marked {
-            INDIGO_WASH
+            colors.accent_wash
         } else {
-            theme::CARD.lerp_to_gamma(theme::DOCK, hover)
+            colors.card.lerp_to_gamma(colors.dock, hover)
         };
         painter.rect_filled(rect, 7, fill);
         if response.has_focus() {
             painter.rect_stroke(
                 rect,
                 7,
-                Stroke::new(1.5, theme::FOCUS),
+                Stroke::new(1.5, colors.focus),
                 egui::StrokeKind::Inside,
             );
         }
@@ -408,12 +422,17 @@ impl Picker {
             painter.layout_job(job)
         };
         let metadata_limit = rect.width() * 0.48;
-        let price_galley = fit(&price, FontId::monospace(11.0), INK, metadata_limit);
-        let context_galley = fit(&context, FontId::proportional(12.0), SOFT, metadata_limit);
+        let price_galley = fit(&price, FontId::monospace(11.0), colors.ink, metadata_limit);
+        let context_galley = fit(
+            &context,
+            FontId::proportional(12.0),
+            colors.soft,
+            metadata_limit,
+        );
         let name_x = rect.left() + if self.backup { 9.0 } else { 32.0 };
         let meta_width = price_galley.size().x.max(context_galley.size().x);
         let name_width = (right - meta_width - 12.0 - name_x).max(0.0);
-        let name_ink = if on_team { TEAL } else { INK };
+        let name_ink = if on_team { colors.success } else { colors.ink };
         painter.galley(
             pos2(name_x, rect.top() + 5.0),
             fit(label, FontId::proportional(14.0), name_ink, name_width),
@@ -421,27 +440,38 @@ impl Picker {
         );
         painter.galley(
             pos2(name_x, rect.top() + 24.0),
-            fit(detail, FontId::proportional(11.5), SOFT, name_width),
-            SOFT,
+            fit(detail, FontId::proportional(11.5), colors.soft, name_width),
+            colors.soft,
         );
         painter.galley(
             pos2(right - price_galley.size().x, rect.top() + 6.0),
             price_galley,
-            INK,
+            colors.ink,
         );
         painter.galley(
             pos2(right - context_galley.size().x, rect.top() + 24.0),
             context_galley,
-            SOFT,
+            colors.soft,
         );
         if !self.backup {
-            painter.text(
-                pos2(rect.left() + 16.0, rect.center().y),
-                Align2::CENTER_CENTER,
-                if marked { "✓" } else { "○" },
-                FontId::proportional(14.0),
-                if marked { INDIGO } else { SOFT },
+            let center = pos2(rect.left() + 16.0, rect.center().y);
+            let color = if marked { colors.accent } else { colors.soft };
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, vec2(14.0, 14.0)),
+                3,
+                Stroke::new(1.25, color),
+                egui::StrokeKind::Inside,
             );
+            if marked {
+                painter.add(egui::Shape::line(
+                    vec![
+                        center + vec2(-3.0, 0.0),
+                        center + vec2(-0.5, 2.5),
+                        center + vec2(4.0, -3.0),
+                    ],
+                    Stroke::new(1.5, color),
+                ));
+            }
         }
         response
             .on_hover_text(description)

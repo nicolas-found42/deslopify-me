@@ -44,7 +44,7 @@ A run folder or a benchmark folder. See [run records](../learn/run-records.md#th
 deslop-observe watch bench/20261202-140000-oc --every 2
 ```
 
-Seconds between refreshes. Default: 1. See [run records](../learn/run-records.md#events).
+The watcher refreshes once per second by default. Use `--every 0` to turn off automatic refreshes, then press **r** whenever you want an update. See [run records](../learn/run-records.md#events).
 
 ## deslop-bench
 

@@ -1,68 +1,142 @@
-// Keyboard and small behaviours, in the style of a terminal app: ← → pages, j k scroll, / filter, g top.
 (() => {
-  const main = document.getElementById("main");
-  const filter = document.getElementById("filter");
-  const typing = (e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
-  const go = (rel) => { const l = document.querySelector(`link[rel="${rel}"]`); if (l) location.href = l.href; };
-  const step = () => parseFloat(getComputedStyle(main).lineHeight) * 3;  // three rows, like the watcher's j and k
-
-  document.addEventListener("keydown", (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (typing(e)) {
-      if (e.key === "Escape") { e.target.value = ""; e.target.dispatchEvent(new Event("input")); e.target.blur(); main.focus(); }
-      return;
-    }
-    const k = e.key;
-    if (k === "ArrowLeft") go("prev");
-    else if (k === "ArrowRight") go("next");
-    else if (k === "j") main.scrollBy({ top: step() });
-    else if (k === "k") main.scrollBy({ top: -step() });
-    else if (k === "g") main.scrollTo({ top: 0 });
-    else if (k === "G") main.scrollTo({ top: main.scrollHeight });
-    else if (k === "/") { e.preventDefault(); document.body.classList.add("menu-open"); filter.focus(); }
-    else return;
-  });
-
-  // "/" filters the page list as you type, like the model picker
-  filter?.addEventListener("input", () => {
-    const q = filter.value.trim().toLowerCase();
-    document.querySelectorAll(".nav li").forEach((li) => li.classList.toggle("hidden", !!q && !li.textContent.toLowerCase().includes(q)));
-    document.querySelectorAll(".nav .group").forEach((g) => { g.style.display = g.querySelector("li:not(.hidden)") ? "" : "none"; });
-  });
-  filter?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { const a = document.querySelector(".nav li:not(.hidden) a"); if (a) location.href = a.href; }
-  });
-
-  document.querySelector(".hdr .menu")?.addEventListener("click", () => document.body.classList.toggle("menu-open"));
-
-  // copy buttons and folds on code panels
-  document.querySelectorAll(".panel.code .copy").forEach((b) => b.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "copied ✔"; b.classList.add("done"); }
-    catch { b.textContent = "press ⌘C"; }
-    setTimeout(() => { b.textContent = "copy"; b.classList.remove("done"); }, 1500);
-  }));
-  document.querySelectorAll(".fold-toggle").forEach((b) => b.addEventListener("click", () => {
-    const p = b.closest(".panel.code"); const open = p.classList.toggle("unfolded");
-    b.textContent = b.textContent.replace(open ? "▶" : "▼", open ? "▼" : "▶");
-  }));
-
-  // keep the current page visible in the list, and mark the section being read in "on this page"
-  // keep the current page in view, scrolled by whole rows as a terminal list scrolls
-  const here = document.querySelector(".nav a.here"), navScroll = document.querySelector(".nav .scroll");
-  if (here && navScroll) {
-    const row = parseFloat(getComputedStyle(here).lineHeight);
-    const want = here.offsetTop - navScroll.offsetTop - navScroll.clientHeight / 2;
-    navScroll.scrollTop = Math.max(0, Math.round(want / row) * row);
+  const moves = document.querySelector("#moved-sections")?.content.querySelectorAll("a");
+  if (moves) {
+    const updateLocation = () => {
+      let fragment;
+      try {
+        fragment = decodeURIComponent(location.hash.slice(1));
+      } catch {
+        return;
+      }
+      const destination = [...moves].find((link) => link.dataset.fragment === fragment);
+      if (destination) location.replace(destination.getAttribute("href"));
+    };
+    window.addEventListener("hashchange", updateLocation);
+    updateLocation();
   }
-  const toc = [...document.querySelectorAll(".toc a")];
-  const heads = toc.map((a) => document.getElementById(decodeURIComponent(a.hash.slice(1)))).filter(Boolean);
-  const mark = () => {
-    const top = main.getBoundingClientRect().top + 40;
-    let cur = heads[0];
-    for (const h of heads) if (h.getBoundingClientRect().top <= top) cur = h;
-    toc.forEach((a) => a.classList.toggle("on", cur && a.hash === "#" + cur.id));
+
+  const menu = document.querySelector(".menu");
+  if (!menu) return;
+  const nav = document.querySelector("#pages");
+  const filter = nav.querySelector("#filter");
+  const groups = [...nav.querySelectorAll(".group")].map((group) => ({
+    group,
+    items: [...group.querySelectorAll("li")],
+  }));
+  const results = nav.querySelector(".filter-results");
+
+  const compact = matchMedia("(width < 52rem)");
+  const showNav = (open) => {
+    menu.hidden = !compact.matches;
+    nav.hidden = compact.matches && !open;
+    menu.setAttribute("aria-expanded", String(compact.matches && open));
   };
-  main.addEventListener("scroll", mark, { passive: true });
-  mark();
-  if (!location.hash) main.focus({ preventScroll: true });
+  showNav(false);
+  compact.addEventListener("change", () => {
+    const wasInNav = nav.contains(document.activeElement);
+    const wasOnMenu = document.activeElement === menu;
+    showNav(false);
+    if (compact.matches && wasInNav) menu.focus();
+    if (!compact.matches && wasOnMenu) filter.focus();
+  });
+  menu.addEventListener("click", () => showNav(nav.hidden));
+  nav.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && compact.matches) {
+      event.preventDefault();
+      showNav(false);
+      menu.focus();
+    }
+  });
+
+  nav.querySelector(".filter").hidden = false;
+  filter.addEventListener("input", () => {
+    const query = filter.value.trim().toLowerCase();
+    let matches = 0;
+    for (const { group, items } of groups) {
+      let groupMatches = 0;
+      for (const item of items) {
+        const match = item.textContent.toLowerCase().includes(query);
+        item.hidden = !match;
+        if (match) groupMatches++;
+      }
+      group.hidden = groupMatches === 0;
+      matches += groupMatches;
+    }
+    if (!query) results.textContent = "";
+    else if (matches === 0) results.textContent = "No matching pages.";
+    else results.textContent = matches === 1 ? "1 matching page." : `${matches} matching pages.`;
+  });
+  filter.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      nav.querySelector(".group:not([hidden]) li:not([hidden]) a")?.click();
+    }
+  });
+
+  const codeSamples = document.querySelectorAll(".code");
+  for (const sample of codeSamples) {
+    const button = sample.querySelector(".copy");
+    const feedback = sample.querySelector(".code-status");
+    const fold = sample.querySelector(".fold-toggle");
+    if (navigator.clipboard) {
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        feedback.textContent = "";
+        try {
+          await navigator.clipboard.writeText(button.dataset.copy);
+          feedback.textContent = "Copied to clipboard.";
+        } catch {
+          feedback.textContent = "Clipboard unavailable. Select the code to copy it.";
+        }
+      });
+    }
+    if (fold) {
+      sample.classList.add("collapsed");
+      fold.hidden = false;
+      const count = fold.textContent;
+      fold.textContent = `Show ${count}`;
+      fold.addEventListener("click", () => {
+        const open = !sample.classList.toggle("collapsed");
+        fold.setAttribute("aria-expanded", String(open));
+        fold.textContent = `${open ? "Hide" : "Show"} ${count}`;
+      });
+    }
+  }
+
+  const scrollables = document.querySelectorAll(".table, .code pre");
+  const observer = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      if (target.scrollWidth > target.clientWidth) target.tabIndex = 0;
+      else target.removeAttribute("tabindex");
+    }
+  });
+  for (const region of scrollables) {
+    observer.observe(region);
+    region.addEventListener("keydown", (event) => {
+      if (event.target !== region || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (region.scrollWidth <= region.clientWidth) return;
+      event.preventDefault();
+      region.scrollLeft += event.key === "ArrowLeft" ? -40 : 40;
+    });
+  }
+
+  const toc = [...document.querySelectorAll(".toc a")].map((link) => ({
+    link,
+    heading: document.getElementById(decodeURIComponent(link.hash.slice(1))),
+  }));
+  if (toc.length) {
+    const wide = matchMedia("(min-width: 78rem)");
+    let current;
+    const mark = () => {
+      if (!wide.matches) return;
+      const section = toc.findLast(({ heading }) => heading.getBoundingClientRect().top <= 72);
+      if (current === section) return;
+      current?.link.removeAttribute("aria-current");
+      section?.link.setAttribute("aria-current", "location");
+      current = section;
+    };
+    window.addEventListener("scroll", mark, { passive: true });
+    window.addEventListener("resize", mark);
+    mark();
+  }
 })();

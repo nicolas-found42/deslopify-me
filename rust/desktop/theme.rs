@@ -6,27 +6,91 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(242, 239, 230);
-pub const CARD: Color32 = Color32::from_rgb(252, 250, 244);
-pub const INK: Color32 = Color32::from_rgb(34, 43, 39);
-pub const SOFT: Color32 = Color32::from_rgb(86, 94, 83);
-pub const LINE: Color32 = Color32::from_rgb(215, 212, 201);
-pub const INDIGO: Color32 = Color32::from_rgb(137, 62, 43);
-pub const INDIGO_WASH: Color32 = Color32::from_rgb(247, 231, 220);
-pub const TEAL: Color32 = Color32::from_rgb(24, 105, 81);
-pub const TEAL_WASH: Color32 = Color32::from_rgb(225, 240, 229);
-pub const AMBER: Color32 = Color32::from_rgb(135, 80, 18);
-pub const AMBER_WASH: Color32 = Color32::from_rgb(250, 237, 208);
-pub const ROSE: Color32 = Color32::from_rgb(157, 43, 63);
-pub const ROSE_WASH: Color32 = Color32::from_rgb(250, 229, 232);
-pub const MARK: Color32 = Color32::from_rgb(255, 226, 153);
-pub const PAPER: Color32 = Color32::from_rgb(255, 253, 246);
-pub const DOCK: Color32 = Color32::from_rgb(234, 233, 222);
+#[derive(Clone, Copy)]
+pub(super) struct Colors {
+    pub(super) bg: Color32,
+    pub(super) card: Color32,
+    pub(super) ink: Color32,
+    pub(super) soft: Color32,
+    pub(super) line: Color32,
+    pub(super) accent: Color32,
+    pub(super) accent_wash: Color32,
+    pub(super) success: Color32,
+    pub(super) success_wash: Color32,
+    pub(super) warning: Color32,
+    pub(super) warning_wash: Color32,
+    pub(super) error: Color32,
+    pub(super) error_wash: Color32,
+    pub(super) mark: Color32,
+    pub(super) paper: Color32,
+    pub(super) dock: Color32,
+    pub(super) focus: Color32,
+    pub(super) neutral_control: Color32,
+    selection_fill: Color32,
+    selection_ink: Color32,
+}
+
+const LIGHT: Colors = Colors {
+    bg: Color32::from_rgb(242, 239, 230),
+    card: Color32::from_rgb(252, 250, 244),
+    ink: Color32::from_rgb(34, 43, 39),
+    soft: Color32::from_rgb(86, 94, 83),
+    line: Color32::from_rgb(215, 212, 201),
+    accent: Color32::from_rgb(137, 62, 43),
+    accent_wash: Color32::from_rgb(247, 231, 220),
+    success: Color32::from_rgb(24, 105, 81),
+    success_wash: Color32::from_rgb(225, 240, 229),
+    warning: Color32::from_rgb(135, 80, 18),
+    warning_wash: Color32::from_rgb(250, 237, 208),
+    error: Color32::from_rgb(157, 43, 63),
+    error_wash: Color32::from_rgb(250, 229, 232),
+    mark: Color32::from_rgb(255, 226, 153),
+    paper: Color32::from_rgb(255, 253, 246),
+    dock: Color32::from_rgb(234, 233, 222),
+    focus: Color32::from_rgb(63, 103, 148),
+    neutral_control: Color32::from_rgb(129, 133, 121),
+    selection_fill: Color32::from_rgb(160, 127, 103),
+    selection_ink: Color32::from_rgb(25, 30, 27),
+};
+
+const DARK: Colors = Colors {
+    bg: Color32::from_rgb(29, 34, 31),
+    card: Color32::from_rgb(37, 43, 39),
+    ink: Color32::from_rgb(239, 235, 219),
+    soft: Color32::from_rgb(189, 195, 179),
+    line: Color32::from_rgb(67, 76, 68),
+    accent: Color32::from_rgb(244, 176, 148),
+    accent_wash: Color32::from_rgb(70, 48, 39),
+    success: Color32::from_rgb(139, 210, 176),
+    success_wash: Color32::from_rgb(32, 64, 51),
+    warning: Color32::from_rgb(248, 202, 125),
+    warning_wash: Color32::from_rgb(69, 54, 36),
+    error: Color32::from_rgb(250, 161, 168),
+    error_wash: Color32::from_rgb(74, 41, 49),
+    mark: Color32::from_rgb(84, 62, 31),
+    paper: Color32::from_rgb(40, 45, 38),
+    dock: Color32::from_rgb(33, 39, 35),
+    focus: Color32::from_rgb(155, 195, 246),
+    neutral_control: Color32::from_rgb(122, 134, 123),
+    selection_fill: Color32::from_rgb(150, 108, 89),
+    selection_ink: Color32::WHITE,
+};
+
+pub(super) fn palette(theme: egui::Theme) -> &'static Colors {
+    match theme {
+        egui::Theme::Light => &LIGHT,
+        egui::Theme::Dark => &DARK,
+    }
+}
+
+pub(super) fn colors(ui: &egui::Ui) -> &'static Colors {
+    palette(ui.ctx().theme())
+}
+
 pub const CHROME: Color32 = Color32::from_rgb(25, 46, 40);
 pub const CHROME_EDGE: Color32 = Color32::from_rgb(42, 65, 52);
 pub const ON_CHROME: Color32 = Color32::from_rgb(242, 243, 225);
 pub const CHROME_MUTED: Color32 = Color32::from_rgb(178, 198, 180);
-pub const FOCUS: Color32 = Color32::from_rgb(63, 103, 148);
 
 pub fn manuscript(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("manuscript".into()))
@@ -84,12 +148,12 @@ pub fn studio_mark(ui: &mut egui::Ui) {
     }
     painter.line_segment(
         [point(9.0, 21.0), point(21.0, 6.0)],
-        Stroke::new(2.0, INDIGO),
+        Stroke::new(2.0, LIGHT.accent),
     );
 }
 
 pub fn chrome_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
-    let ink = if selected { INK } else { ON_CHROME };
+    let ink = if selected { CHROME } else { ON_CHROME };
     let text = ui
         .painter()
         .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), ink);
@@ -116,8 +180,28 @@ pub fn chrome_button(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Re
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub(super) fn info_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let ink = colors(ui).accent;
+    let icon = egui::Atom::paint(egui::Vec2::splat(12.0), move |ui, atom| {
+        let center = atom.rect.center();
+        let painter = ui.painter();
+        let stroke = Stroke::new(1.15, ink);
+        painter.circle_stroke(center, 5.1, stroke);
+        painter.circle_filled(center - egui::vec2(0.0, 2.35), 0.7, ink);
+        painter.line_segment(
+            [
+                center - egui::vec2(0.0, 0.30),
+                center + egui::vec2(0.0, 2.6),
+            ],
+            stroke,
+        );
+    });
+    ui.add(egui::Button::new((RichText::new(label).color(ink), icon)).gap(4.0))
+}
+
 pub struct Chapter<'a> {
     pub marker: &'a str,
+    pub complete: bool,
     pub current: bool,
     pub warning: bool,
     pub reachable: bool,
@@ -130,11 +214,13 @@ pub fn chapter(
     subtitle: &str,
     Chapter {
         marker,
+        complete,
         current,
         warning,
         reachable,
     }: Chapter<'_>,
 ) -> egui::Response {
+    let colors = colors(ui);
     let sense = if reachable {
         egui::Sense::click()
     } else {
@@ -158,23 +244,35 @@ pub fn chapter(
     );
     let active = feedback(ui.ctx(), response.id.with("current"), current, 0.19);
     let fill = CHROME.lerp_to_gamma(CHROME_EDGE, hover * 0.9);
-    p.rect_filled(rect, 8, if current { PAPER } else { fill });
+    p.rect_filled(rect, 8, if current { colors.paper } else { fill });
     let rect_ink = if current {
-        INK
+        colors.ink
     } else if reachable {
         ON_CHROME
     } else {
         CHROME_MUTED
     };
-    let metadata = if current { SOFT } else { CHROME_MUTED };
-    let marker_ink = if current { INDIGO } else { CHROME_MUTED };
-    p.text(
-        rect.left_top() + egui::vec2(8.0, 10.0),
-        egui::Align2::LEFT_TOP,
-        marker,
-        FontId::monospace(10.5),
-        marker_ink,
-    );
+    let metadata = if current { colors.soft } else { CHROME_MUTED };
+    let marker_ink = if current { colors.accent } else { CHROME_MUTED };
+    if complete && !current {
+        let center = rect.left_top() + egui::vec2(14.0, 16.0);
+        p.add(egui::Shape::line(
+            vec![
+                center + egui::vec2(-4.0, 0.0),
+                center + egui::vec2(-1.2, 2.9),
+                center + egui::vec2(4.2, -3.3),
+            ],
+            Stroke::new(1.35, marker_ink),
+        ));
+    } else {
+        p.text(
+            rect.left_top() + egui::vec2(8.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            marker,
+            FontId::monospace(10.5),
+            marker_ink,
+        );
+    }
     p.text(
         rect.left_top() + egui::vec2(29.0, 7.0),
         egui::Align2::LEFT_TOP,
@@ -184,7 +282,7 @@ pub fn chapter(
     );
     let subtitle_color = if warning {
         if current {
-            AMBER
+            colors.warning
         } else {
             Color32::from_rgb(255, 210, 133)
         }
@@ -206,14 +304,14 @@ pub fn chapter(
                 egui::pos2(rect.center().x - half, y),
                 egui::pos2(rect.center().x + half, y),
             ],
-            Stroke::new(1.0, INDIGO),
+            Stroke::new(1.0, colors.accent),
         );
     }
     if response.has_focus() {
         p.rect_stroke(
             rect.shrink(2.0),
             7,
-            Stroke::new(2.0, if current { FOCUS } else { ON_CHROME }),
+            Stroke::new(2.0, if current { colors.focus } else { ON_CHROME }),
             egui::StrokeKind::Inside,
         );
     }
@@ -224,34 +322,35 @@ pub fn chapter(
     }
 }
 
-pub fn visuals() -> egui::Visuals {
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = BG;
-    visuals.window_fill = CARD;
-    visuals.extreme_bg_color = PAPER;
-    visuals.override_text_color = Some(INK);
-    visuals.weak_text_color = Some(SOFT);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    visuals.widgets.inactive.weak_bg_fill = CARD;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
-    visuals.widgets.hovered.weak_bg_fill = INDIGO_WASH;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, INDIGO);
-    visuals.widgets.active.weak_bg_fill = DOCK;
-    visuals.widgets.active.bg_stroke = Stroke::new(2.0, FOCUS);
-    visuals.widgets.open.weak_bg_fill = DOCK;
-    visuals.selection.bg_fill = INDIGO_WASH;
-    visuals.selection.stroke = Stroke::new(1.0, INDIGO);
-    visuals.hyperlink_color = INDIGO;
+pub fn visuals(theme: egui::Theme) -> egui::Visuals {
+    let colors = palette(theme);
+    let mut visuals = theme.default_visuals();
+    visuals.panel_fill = colors.bg;
+    visuals.window_fill = colors.card;
+    visuals.faint_bg_color = colors.dock;
+    visuals.extreme_bg_color = colors.paper;
+    visuals.weak_text_color = Some(colors.soft);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, colors.line);
+    visuals.widgets.noninteractive.fg_stroke.color = colors.ink;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, colors.neutral_control);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, colors.accent);
+    visuals.widgets.active.bg_stroke = Stroke::new(2.0, colors.focus);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, colors.accent);
+    visuals.selection.bg_fill = colors.selection_fill;
+    visuals.selection.stroke = Stroke::new(1.0, colors.selection_ink);
+    visuals.text_cursor.stroke.color = colors.focus;
+    visuals.hyperlink_color = colors.accent;
     visuals.window_corner_radius = egui::CornerRadius::same(14);
     for (widget, fill) in [
-        (&mut visuals.widgets.inactive, BG),
-        (&mut visuals.widgets.hovered, INDIGO_WASH),
-        (&mut visuals.widgets.active, INDIGO_WASH),
-        (&mut visuals.widgets.open, INDIGO_WASH),
+        (&mut visuals.widgets.inactive, colors.bg),
+        (&mut visuals.widgets.hovered, colors.accent_wash),
+        (&mut visuals.widgets.active, colors.accent_wash),
+        (&mut visuals.widgets.open, colors.accent_wash),
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
         widget.corner_radius = egui::CornerRadius::same(8);
+        widget.fg_stroke.color = colors.ink;
     }
     visuals
 }
@@ -326,9 +425,13 @@ pub fn fonts() -> FontDefinitions {
 }
 
 pub fn style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Light);
-    ctx.options_mut(|options| options.zoom_with_keyboard = false);
-    ctx.set_visuals_of(egui::Theme::Light, visuals());
+    ctx.set_theme(egui::ThemePreference::System);
+    ctx.options_mut(|options| {
+        options.fallback_theme = egui::Theme::Light;
+        options.zoom_with_keyboard = false;
+    });
+    ctx.set_visuals_of(egui::Theme::Light, visuals(egui::Theme::Light));
+    ctx.set_visuals_of(egui::Theme::Dark, visuals(egui::Theme::Dark));
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(11.0, 5.0);
@@ -351,6 +454,10 @@ pub fn visible_scrollbars(ui: &mut egui::Ui) {
         foreground_color: true,
         ..egui::style::ScrollStyle::solid()
     };
+}
+
+pub(super) fn is_short_workspace(ui: &egui::Ui) -> bool {
+    ui.ctx().content_rect().height() <= 340.0
 }
 
 pub(super) fn zoom_limit(unscaled_size: egui::Vec2) -> f32 {
@@ -380,7 +487,8 @@ pub fn zoom(ctx: &egui::Context) {
 }
 
 pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    card_with(ui, CARD, LINE, add)
+    let colors = colors(ui);
+    card_with(ui, colors.card, colors.line, add)
 }
 
 pub fn card_with<R>(
@@ -403,17 +511,12 @@ pub fn card_with<R>(
 }
 
 pub fn sheet<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let colors = colors(ui);
     egui::Frame::new()
-        .fill(PAPER)
-        .corner_radius(9)
+        .fill(colors.paper)
+        .corner_radius(12)
         .inner_margin(24)
-        .stroke(Stroke::new(1.0, LINE))
-        .shadow(egui::Shadow {
-            offset: [0, 3],
-            blur: 12,
-            spread: 0,
-            color: Color32::from_black_alpha(24),
-        })
+        .stroke(Stroke::new(1.0, colors.line))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -421,7 +524,8 @@ pub fn sheet<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui
 }
 
 pub fn title(ui: &mut egui::Ui, text: &str) {
-    let response = ui.label(RichText::new(text).font(manuscript(38.0)).color(INK));
+    let colors = colors(ui);
+    let response = ui.label(RichText::new(text).font(manuscript(38.0)).color(colors.ink));
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_role(Role::Heading);
         node.set_level(1);
@@ -434,7 +538,8 @@ pub fn heading(ui: &mut egui::Ui, text: &str) {
 }
 
 fn heading_at(ui: &mut egui::Ui, text: &str, points: f32, level: u8) {
-    let response = ui.label(RichText::new(text).size(points).strong().color(INK));
+    let colors = colors(ui);
+    let response = ui.label(RichText::new(text).size(points).strong().color(colors.ink));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(Role::Heading);
         node.set_label(text);
@@ -640,32 +745,51 @@ pub fn columns(
 }
 
 pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Response {
+    let colors = colors(ui);
     ui.scope(|ui| {
-        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, SOFT);
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, colors.soft);
         ui.checkbox(checked, text)
     })
     .inner
 }
 
 pub fn caption(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.add(egui::Label::new(RichText::new(text).color(SOFT)).wrap());
+    let colors = colors(ui);
+    ui.add(egui::Label::new(RichText::new(text).color(colors.soft)).wrap());
 }
 
 pub fn small(text: impl Into<String>) -> RichText {
-    RichText::new(text).small().color(SOFT)
+    RichText::new(text).small().weak()
 }
 
 pub fn eyebrow(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).monospace().size(11.5).color(SOFT));
+    let colors = colors(ui);
+    ui.label(
+        RichText::new(text)
+            .monospace()
+            .size(11.5)
+            .color(colors.soft),
+    );
+}
+
+fn primary_ink(theme: egui::Theme) -> Color32 {
+    match theme {
+        egui::Theme::Light => Color32::WHITE,
+        egui::Theme::Dark => DARK.bg,
+    }
+}
+
+fn primary_surface(fill: Color32, colors: &Colors, hover: f32, pressed: f32) -> Color32 {
+    fill.lerp_to_gamma(colors.ink, hover * 0.12 + pressed * 0.17)
 }
 
 pub fn primary<'a>(text: &'a str, fill: Color32) -> impl egui::Widget + 'a {
     move |ui: &mut egui::Ui| {
-        let galley = ui.painter().layout_no_wrap(
-            text.to_owned(),
-            FontId::proportional(15.0),
-            Color32::WHITE,
-        );
+        let colors = colors(ui);
+        let ink = primary_ink(ui.ctx().theme());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(15.0), ink);
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(galley.size().x + 32.0, 38.0),
             egui::Sense::click(),
@@ -680,7 +804,7 @@ pub fn primary<'a>(text: &'a str, fill: Color32) -> impl egui::Widget + 'a {
                 response.is_pointer_button_down_on(),
                 0.09,
             );
-            let surface = fill.lerp_to_gamma(INK, (hover * 0.16 + pressed * 0.22).min(1.0));
+            let surface = primary_surface(fill, colors, hover, pressed);
             ui.painter().rect_filled(rect, 8, surface);
             let shift = if reduced_motion(ui.ctx()) {
                 0.0
@@ -688,12 +812,12 @@ pub fn primary<'a>(text: &'a str, fill: Color32) -> impl egui::Widget + 'a {
                 pressed
             };
             let pos = rect.center() - galley.size() * 0.5 + egui::vec2(0.0, shift);
-            ui.painter().galley(pos, galley, Color32::WHITE);
+            ui.painter().galley(pos, galley, ink);
             if response.has_focus() {
                 ui.painter().rect_stroke(
                     rect.expand(2.0),
                     10,
-                    Stroke::new(2.0, FOCUS),
+                    Stroke::new(2.0, colors.focus),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -772,7 +896,7 @@ mod tests {
     }
 
     #[test]
-    fn editorial_palette_preserves_normal_text_contrast() {
+    fn semantic_colors_meet_contrast_in_both_appearances() {
         fn luminance(color: Color32) -> f64 {
             [color.r(), color.g(), color.b()]
                 .into_iter()
@@ -788,26 +912,76 @@ mod tests {
                 })
                 .sum()
         }
-        for (ink, fill) in [
-            (INK, PAPER),
-            (SOFT, BG),
-            (SOFT, DOCK),
-            (SOFT, CARD),
-            (SOFT, INDIGO_WASH),
-            (INDIGO, INDIGO_WASH),
-            (INDIGO, PAPER),
-            (TEAL, TEAL_WASH),
-            (AMBER, AMBER_WASH),
-            (ROSE, ROSE_WASH),
-            (ON_CHROME, CHROME_EDGE),
-            (CHROME_MUTED, CHROME_EDGE),
-            (Color32::WHITE, INDIGO),
-            (Color32::WHITE, TEAL),
-            (Color32::WHITE, ROSE),
-        ] {
+
+        fn verify(ink: Color32, fill: Color32, minimum: f64) {
             let (a, b) = (luminance(ink), luminance(fill));
             let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-            assert!(ratio >= 4.5, "{ink:?} / {fill:?} = {ratio:.2}");
+            assert!(
+                ratio >= minimum,
+                "{ink:?} on {fill:?} = {ratio:.2} (minimum {minimum})"
+            );
+        }
+
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let colors = palette(theme);
+            let visuals = visuals(theme);
+            for surface in [
+                colors.bg,
+                colors.card,
+                colors.paper,
+                colors.dock,
+                colors.accent_wash,
+            ] {
+                for ink in [
+                    colors.ink,
+                    colors.soft,
+                    colors.accent,
+                    colors.success,
+                    colors.warning,
+                    colors.error,
+                ] {
+                    verify(ink, surface, 4.5);
+                }
+                verify(colors.focus, surface, 3.0);
+                verify(colors.neutral_control, surface, 3.0);
+            }
+            for surface in [colors.bg, colors.card, colors.paper, colors.dock] {
+                verify(visuals.selection.bg_fill, surface, 3.0);
+                verify(visuals.selection.stroke.color, surface, 3.0);
+            }
+            for (ink, surface) in [
+                (colors.success, colors.success_wash),
+                (colors.warning, colors.warning_wash),
+                (colors.error, colors.error_wash),
+                (colors.ink, colors.mark),
+                (colors.warning, colors.mark),
+                (visuals.selection.stroke.color, visuals.selection.bg_fill),
+                (CHROME, ON_CHROME),
+                (ON_CHROME, CHROME_EDGE),
+                (CHROME_MUTED, CHROME_EDGE),
+            ] {
+                verify(ink, surface, 4.5);
+            }
+            for widget in [
+                visuals.widgets.inactive,
+                visuals.widgets.hovered,
+                visuals.widgets.active,
+                visuals.widgets.open,
+            ] {
+                for ink in [colors.ink, colors.accent, colors.error] {
+                    verify(ink, widget.weak_bg_fill, 4.5);
+                }
+                verify(widget.bg_stroke.color, widget.weak_bg_fill, 3.0);
+            }
+            for fill in [colors.accent, colors.success, colors.error] {
+                for (hover, pressed) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] {
+                    verify(
+                        primary_ink(theme),
+                        primary_surface(fill, colors, hover, pressed),
+                        4.5,
+                    );
+                }
+            }
         }
     }
 }

@@ -1,9 +1,9 @@
 //! Watch event logs as they are appended. The report and watcher use the same summaries.
 mod terminal;
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, Metadata, OpenOptions};
+use std::io::{self, IsTerminal, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -17,7 +17,7 @@ use super::report::{
     add_verdict_reasons, fmt_seconds, parameter_label, recorded_outcome, verdict_text,
 };
 use super::{
-    array, display, folder_name, folders, items, num, read_events, string, summarize, truth,
+    array, display, folder_name, folders, items, num, parse_event_log, string, summarize, truth,
 };
 use terminal::{Layout, Terminal, dimensions};
 
@@ -44,17 +44,17 @@ struct Live {
     round: u64,
     planned: u64,
     finished: u64,
-    wait_left: f64,
+    wait_until: f64,
     wait_total: f64,
     parameters: Option<u64>,
     status: String,
-    elapsed: Value,
+    elapsed: Option<(f64, Option<f64>)>,
     stalls: Map<String, Value>,
     recent: Vec<(Value, String)>,
 }
 
 impl Live {
-    fn read(events: &[Value], now: f64, finished: bool) -> Self {
+    fn read(events: &[Value], finished: bool) -> Self {
         let (start, end) = super::run_bounds(events);
         let mut live = Self {
             phase: if events.is_empty() {
@@ -65,11 +65,11 @@ impl Live {
             round: 0,
             planned: 0,
             finished: 0,
-            wait_left: 0.0,
+            wait_until: 0.0,
             wait_total: 0.0,
             parameters: start["parameters"].as_u64(),
             status: String::new(),
-            elapsed: Value::Null,
+            elapsed: None,
             stalls: Map::new(),
             recent: Vec::new(),
         };
@@ -81,8 +81,6 @@ impl Live {
                 continue;
             }
             let msg = string(&event["msg"]);
-            let t = event.get("t").cloned().unwrap_or(json!(0.0));
-            live.recent.push((t, msg.trim().to_owned()));
             if let Some(found) = ROUND.captures(msg) {
                 live.phase = Phase::Round;
                 live.round = found[1].parse().unwrap_or(0);
@@ -91,7 +89,7 @@ impl Live {
             } else if let Some(found) = WAIT.captures(msg).filter(|_| truth(&event["ts"])) {
                 live.phase = Phase::Waiting;
                 live.wait_total = found[1].parse().unwrap_or(0.0);
-                live.wait_left = (num(&event["ts"]) + live.wait_total - now).max(0.0);
+                live.wait_until = num(&event["ts"]) + live.wait_total;
             } else if msg.contains("re-checking") {
                 live.phase = Phase::Recheck;
             } else if msg.starts_with("Final document verification") {
@@ -113,37 +111,58 @@ impl Live {
                 );
             }
         }
-        if live.phase == Phase::Waiting && live.wait_left == 0.0 {
-            live.phase = Phase::Round;
-        }
         if let (Some(first), Some(last)) = (events.first(), events.last()) {
             if finished || end.is_some() {
                 live.phase = Phase::Done;
                 live.status = end.map_or("", |end| string(&end["status"])).to_owned();
             }
-            let clock = if live.phase == Phase::Done || last.get("ts").is_none() {
-                0.0
-            } else {
-                (now - num(&last["ts"])).max(0.0)
-            };
-            live.elapsed = json!(num(&last["t"]) - num(&first["t"]) + clock);
+            let last_wall_time = last
+                .get("ts")
+                .filter(|_| live.phase != Phase::Done)
+                .map(num);
+            live.elapsed = Some((num(&last["t"]) - num(&first["t"]), last_wall_time));
         }
-        if live.recent.len() > 10 {
-            live.recent.drain(..live.recent.len() - 10);
-        }
+        live.recent = events
+            .iter()
+            .rev()
+            .filter(|event| event["kind"] == "log")
+            .take(10)
+            .map(|event| {
+                let time = event.get("t").cloned().unwrap_or_else(|| json!(0.0));
+                (time, string(&event["msg"]).trim().to_owned())
+            })
+            .collect();
+        live.recent.reverse();
         live
     }
 
-    fn phase_text(&self) -> String {
-        match self.phase {
+    fn phase(&self, now: f64) -> Phase {
+        if self.phase == Phase::Waiting && now >= self.wait_until {
+            Phase::Round
+        } else {
+            self.phase
+        }
+    }
+
+    fn elapsed(&self, now: f64) -> Value {
+        self.elapsed
+            .map_or(Value::Null, |(recorded, last_wall_time)| {
+                let since_last_event = last_wall_time.map_or(0.0, |time| (now - time).max(0.0));
+                json!(recorded + since_last_event)
+            })
+    }
+
+    fn phase_text(&self, now: f64) -> String {
+        match self.phase(now) {
             Phase::Round => format!(
                 "Round {} · {} of {} tries finished",
                 self.round, self.finished, self.planned
             ),
-            Phase::Waiting => format!(
-                "Writer request limit · {:.0} seconds until the next round",
-                self.wait_left
-            ),
+            Phase::Waiting => {
+                let seconds = (self.wait_until - now).ceil();
+                let unit = if seconds == 1.0 { "second" } else { "seconds" };
+                format!("Writer request limit · {seconds:.0} {unit} until the next round")
+            }
             Phase::Input => "Scoring the input".to_owned(),
             Phase::Recheck => "Re-checking scores near a floor".to_owned(),
             Phase::Final => "Final validation".to_owned(),
@@ -152,15 +171,116 @@ impl Live {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct LogFileStamp {
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl From<Metadata> for LogFileStamp {
+    fn from(metadata: Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            len: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct LogStamp {
+    file: Option<LogFileStamp>,
+    finished: bool,
+}
+
+impl LogStamp {
+    fn read(path: &Path, finished: bool) -> io::Result<Self> {
+        let file = match fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => Some(metadata.into()),
+            Ok(_) => return Err(io::Error::other("Expected a regular log file.")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self { file, finished })
+    }
+}
+
 struct TextRun {
     name: String,
     directory: PathBuf,
     summary: Value,
     live: Live,
+    log_stamp: Option<LogStamp>,
+    log_error: Option<io::Error>,
 }
 
 impl TextRun {
+    fn new(directory: PathBuf) -> Self {
+        Self {
+            name: folder_name(&directory),
+            directory,
+            summary: Value::Null,
+            live: Live::read(&[], false),
+            log_stamp: None,
+            log_error: None,
+        }
+    }
+
+    fn refresh(&mut self) {
+        let path = self.directory.join("events.jsonl");
+        let finished = self.directory.join("report.md").is_file();
+        let observed = LogStamp::read(&path, finished);
+        if observed
+            .as_ref()
+            .is_ok_and(|stamp| self.log_stamp.as_ref() == Some(stamp))
+        {
+            return;
+        }
+
+        self.log_stamp = None;
+        let events = observed.and_then(|stamp| {
+            let result = if stamp.file.is_some() {
+                open_log(&path, !finished)
+            } else {
+                Ok(Vec::new())
+            };
+            // File changes invalidate both valid summaries and deterministic parse errors.
+            // Retry transient I/O errors on the next poll.
+            if !result
+                .as_ref()
+                .is_err_and(|error| error.kind() != io::ErrorKind::InvalidData)
+            {
+                self.log_stamp = Some(stamp);
+            }
+            result
+        });
+        match events {
+            Ok(events) => {
+                self.summary = if events.is_empty() {
+                    Value::Null
+                } else {
+                    summarize(&events, finished)
+                };
+                self.live = Live::read(&events, finished);
+                self.log_error = None;
+            }
+            Err(error) => {
+                self.log_error = Some(error);
+                self.summary = Value::Null;
+                self.live = Live::read(&[], false);
+            }
+        }
+    }
+
     fn status(&self) -> (&'static str, &'static str, Style) {
+        if self.log_error.is_some() {
+            return ("Log error", "Cannot read run log", Style::BrightRed);
+        }
         match self.live.phase {
             Phase::Queued => ("Queued", "Waiting to start", Style::White),
             Phase::Done if self.live.status == "error" => ("Error", "Run error", Style::BrightRed),
@@ -182,13 +302,22 @@ impl TextRun {
         }
     }
 
-    fn detail(&self) -> Lines {
+    fn detail(&self, now: f64) -> Lines {
         let s = &self.summary;
         let live = &self.live;
         let (_, status, style) = self.status();
         let mut rows = vec![(Style::Bold, self.name.clone()), (style, status.to_owned())];
+        if let Some(error) = &self.log_error {
+            rows.text(error.to_string());
+            rows.text(format!(
+                "Log: {}",
+                self.directory.join("events.jsonl").display()
+            ));
+            rows.text("Check the log. Press r to refresh now.");
+            return rows;
+        }
         if live.phase == Phase::Queued {
-            rows.text("This text has no run events yet. The watcher checks for new events.");
+            rows.text("No run events yet. Press r to refresh now.");
             return rows;
         }
 
@@ -200,12 +329,12 @@ impl TextRun {
                 rows.text(display(&s["outcome"]));
             }
         } else {
-            rows.text(live.phase_text());
-            if live.phase == Phase::Waiting {
+            rows.text(live.phase_text(now));
+            if live.phase(now) == Phase::Waiting {
                 rows.text(format!("Wait time {:.0} seconds", live.wait_total));
             }
         }
-        add_time_and_cost(&mut rows, &live.elapsed, s);
+        add_time_and_cost(&mut rows, &live.elapsed(now), s);
 
         rows.heading("Latest parameter check");
         let failing = array(&s["best_failing"]);
@@ -332,6 +461,19 @@ impl TextRun {
     }
 }
 
+fn open_log(path: &Path, follow: bool) -> io::Result<Vec<Value>> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Expected a regular log file."));
+    }
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents)?;
+    parse_event_log(&contents, follow)
+}
+
 const PREVIEW_BYTES: u64 = 4096;
 
 struct DraftPreview {
@@ -377,7 +519,9 @@ struct Watcher<'a> {
     follow: bool,
     detail_scroll: usize,
     list_scroll: usize,
+    list_scrolled: bool,
     preview: Option<DraftPreview>,
+    now: f64,
 }
 
 impl<'a> Watcher<'a> {
@@ -389,36 +533,34 @@ impl<'a> Watcher<'a> {
             follow: true,
             detail_scroll: 0,
             list_scroll: 0,
+            list_scrolled: false,
             preview: None,
+            now: 0.0,
         };
         watcher.refresh()?;
         Ok(watcher)
     }
 
     fn refresh(&mut self) -> io::Result<()> {
-        let runs =
-            if self.path.join("events.jsonl").is_file() || self.path.join("input.txt").is_file() {
-                vec![self.path.to_owned()]
-            } else {
-                folders(self.path)?
-            };
-        let now = crate::wall_time();
-        let selected = self.selected.map(|index| self.data[index].name.clone());
-        let mut data = Vec::new();
+        let runs = if self.path.join("events.jsonl").symlink_metadata().is_ok()
+            || self.path.join("input.txt").is_file()
+        {
+            vec![self.path.to_owned()]
+        } else {
+            folders(self.path)?
+        };
+        self.now = crate::wall_time();
+        let selected = self.current().map(|run| run.directory.clone());
+        let mut previous = std::mem::take(&mut self.data).into_iter().peekable();
+        let mut data = Vec::with_capacity(runs.len());
+        // Both lists are in path order. Keep snapshots for runs still in the queue.
         for folder in runs {
-            let finished = folder.join("report.md").is_file();
-            let events = read_events(&folder, !finished)?;
-            let summary = if events.is_empty() {
-                Value::Null
-            } else {
-                summarize(&events, finished)
-            };
-            data.push(TextRun {
-                name: folder_name(&folder),
-                directory: folder,
-                summary,
-                live: Live::read(&events, now, finished),
-            });
+            while previous.next_if(|run| run.directory < folder).is_some() {}
+            let mut run = previous
+                .next_if(|run| run.directory == folder)
+                .unwrap_or_else(|| TextRun::new(folder));
+            run.refresh();
+            data.push(run);
         }
         let active = self
             .follow
@@ -429,16 +571,17 @@ impl<'a> Watcher<'a> {
             .flatten();
         let previous = selected
             .as_deref()
-            .and_then(|name| data.iter().position(|run| run.name == name));
+            .and_then(|path| data.iter().position(|run| run.directory == path));
         let next = active
             .or(previous)
             .or_else(|| (!data.is_empty()).then_some(0));
         if next
             .and_then(|index| data.get(index))
-            .map(|run| run.name.as_str())
+            .map(|run| run.directory.as_path())
             != selected.as_deref()
         {
             self.detail_scroll = 0;
+            self.list_scrolled = false;
         }
         self.selected = next;
         self.data = data;
@@ -453,11 +596,25 @@ impl<'a> Watcher<'a> {
             }
             self.selected = Some(next);
             self.follow = false;
+            self.list_scrolled = false;
             self.refresh_preview();
         }
     }
 
-    fn scroll(&mut self, delta: isize) -> bool {
+    fn scroll_list(&mut self, height: usize, delta: isize) -> bool {
+        let next = self
+            .list_scroll
+            .saturating_add_signed(delta)
+            .min(self.data.len().saturating_sub(height));
+        if next == self.list_scroll {
+            return false;
+        }
+        self.list_scroll = next;
+        self.list_scrolled = true;
+        true
+    }
+
+    fn scroll_details(&mut self, delta: isize) -> bool {
         let previous = self.detail_scroll;
         self.detail_scroll = self.detail_scroll.saturating_add_signed(delta);
         self.detail_scroll != previous
@@ -511,8 +668,8 @@ impl<'a> Watcher<'a> {
 
     fn round_progress(&self) -> Option<(String, u64, u64)> {
         let live = &self.current()?.live;
-        (live.phase == Phase::Round && live.planned > 0)
-            .then(|| (live.phase_text(), live.finished, live.planned))
+        (live.phase(self.now) == Phase::Round && live.planned > 0)
+            .then(|| (live.phase_text(self.now), live.finished, live.planned))
     }
 
     fn detail(&self) -> io::Result<Lines> {
@@ -522,7 +679,7 @@ impl<'a> Watcher<'a> {
             {
                 crate::battery::active_policy().map_err(io::Error::other)?;
             }
-            Ok(run.detail())
+            Ok(run.detail(self.now))
         } else {
             Ok(vec![
                 (
@@ -539,24 +696,36 @@ impl<'a> Watcher<'a> {
 }
 
 pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
+    let interval = if every == 0.0 {
+        None
+    } else {
+        let duration = Duration::try_from_secs_f64(every).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Use a finite, nonnegative number of seconds for --every, or 0 to refresh manually.",
+            )
+        })?;
+        Some(duration.max(Duration::from_millis(10)))
+    };
+    let dumb = std::env::var("TERM").is_ok_and(|term| {
+        matches!(
+            term.trim().to_ascii_lowercase().as_str(),
+            "dumb" | "unknown"
+        )
+    });
+    if dumb || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(io::Error::other(
+            "The run watcher needs an interactive terminal. Use `deslop-observe report PATH` for a text snapshot.",
+        ));
+    }
     let mut watcher = Watcher::new(path)?;
     let mut terminal = Terminal::open()?;
     let mut size = dimensions((0, 0));
     terminal.repaint(&mut watcher, size)?;
-    let interval = if every == 0.0 {
-        Duration::MAX
-    } else if every.is_nan() {
-        Duration::from_millis(1)
-    } else {
-        Duration::try_from_secs_f64(every)
-            .unwrap_or(Duration::MAX)
-            .max(Duration::from_nanos(1))
-    };
     let mut tick = Instant::now();
     loop {
         let mut refresh = false;
-        let until_refresh =
-            (interval != Duration::MAX).then(|| interval.saturating_sub(tick.elapsed()));
+        let until_refresh = interval.map(|interval| interval.saturating_sub(tick.elapsed()));
         let until_wake = until_refresh
             .into_iter()
             .chain(terminal.time_until_notice_expires())
@@ -585,12 +754,16 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
                     terminal.notify_exit();
                     redraw = true;
                 }
-                KeyCode::Char('f') => {
+                KeyCode::Char('f') if key.modifiers == KeyModifiers::NONE => {
                     watcher.follow = true;
+                    watcher.list_scrolled = false;
                     refresh = true;
                 }
-                KeyCode::Char('j' | 'k') => {
-                    redraw |= watcher.scroll(if key.code == KeyCode::Char('j') {
+                KeyCode::Char('r') if key.modifiers == KeyModifiers::NONE => {
+                    refresh = true;
+                }
+                KeyCode::Char('j' | 'k') if key.modifiers == KeyModifiers::NONE => {
+                    redraw |= watcher.scroll_details(if key.code == KeyCode::Char('j') {
                         3
                     } else {
                         -3
@@ -615,7 +788,7 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
                             KeyCode::PageDown => (current + page).min(last),
                             _ => current,
                         };
-                        if next != current || key.code == KeyCode::Enter {
+                        if next != current || key.code == KeyCode::Enter || watcher.list_scrolled {
                             watcher.select(next);
                             redraw = true;
                         }
@@ -625,26 +798,31 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
             },
             Some(Event::Mouse(mouse)) => {
                 let layout = Layout::new(size, watcher.data.len());
-                let run =
-                    layout.run_at(usize::from(mouse.column), usize::from(mouse.row), &watcher);
+                let (column, row) = (usize::from(mouse.column), usize::from(mouse.row));
+                let run = layout.run_at(column, row, &watcher);
                 match mouse.kind {
                     MouseEventKind::Down(MouseButton::Left) if let Some(run) = run => {
                         watcher.select(run);
                         redraw = true;
                     }
-                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if run.is_none() => {
-                        redraw |= watcher.scroll(if mouse.kind == MouseEventKind::ScrollDown {
+                    MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                        let delta = if mouse.kind == MouseEventKind::ScrollDown {
                             3
                         } else {
                             -3
-                        });
+                        };
+                        if run.is_some() {
+                            redraw |= watcher.scroll_list(layout.list_height(), delta);
+                        } else if layout.contains_details(column, row) {
+                            redraw |= watcher.scroll_details(delta);
+                        }
                     }
                     _ => {}
                 }
             }
             _ => {}
         }
-        if refresh || tick.elapsed() >= interval {
+        if refresh || interval.is_some_and(|interval| tick.elapsed() >= interval) {
             tick = Instant::now();
             watcher.refresh()?;
             redraw = true;
@@ -660,6 +838,7 @@ pub(super) fn run(path: &Path, every: f64) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::observe::read_events;
     use std::fs;
 
     #[test]
@@ -687,6 +866,40 @@ mod tests {
         fs::write(&path, r#"{"kind":"run_start","t":0,"ts":100}"#).unwrap();
         let error = read_events(&scratch.0, true).unwrap_err();
         assert!(error.to_string().contains("schema_version"));
+    }
+
+    #[test]
+    fn watcher_reuses_snapshots_and_tracks_clock_and_log_replacements() {
+        let scratch = crate::test_support::Scratch::new("watch-log-cache");
+        let start = json!({"kind": "run_start", "schema_version": crate::json::RUN_EVENT_SCHEMA_VERSION,
+            "t": 0, "ts": 100});
+        let wait = |seconds| {
+            json!({"kind": "log", "msg": format!("waiting {seconds}s before the next round"),
+                "t": 1, "ts": 101})
+        };
+        let log = scratch.0.join("events.jsonl");
+        fs::write(&log, format!("{start}\n{}\n", wait(3))).unwrap();
+        let mut run = TextRun::new(scratch.0.clone());
+        run.refresh();
+        assert!(run.live.phase(103.0) == Phase::Waiting);
+        assert!(run.live.phase(104.0) == Phase::Round);
+        assert_eq!(run.live.elapsed(105.0), json!(5.0));
+
+        let cached_message = run.live.recent[0].1.as_ptr();
+        run.refresh();
+        assert_eq!(run.live.recent[0].1.as_ptr(), cached_message);
+
+        let replacement = scratch.0.join("new.jsonl");
+        fs::write(&replacement, format!("{start}\n{}\n", wait(4))).unwrap();
+        fs::rename(&replacement, &log).unwrap();
+        run.refresh();
+        assert!(run.live.phase(104.0) == Phase::Waiting);
+        assert!(run.live.phase(105.0) == Phase::Round);
+
+        fs::write(scratch.0.join("report.md"), "Finished").unwrap();
+        run.refresh();
+        assert!(run.live.phase(105.0) == Phase::Done);
+        assert_eq!(run.live.elapsed(105.0), json!(1.0));
     }
 
     #[test]
@@ -730,10 +943,12 @@ mod tests {
             name: "sample".to_owned(),
             directory: PathBuf::new(),
             summary: summarize(&events, false),
-            live: Live::read(&events, 10.0, false),
+            live: Live::read(&events, false),
+            log_stamp: None,
+            log_error: None,
         };
         let report = super::super::render(&run.name, &run.summary, 100);
-        let details = run.detail();
+        let details = run.detail(10.0);
         let watcher = details
             .iter()
             .map(|(_, line)| line.as_str())

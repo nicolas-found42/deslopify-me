@@ -1,145 +1,65 @@
 use super::{ACTIONS, Action, Dock, Palette, StoryFilter, Studio};
-use crate::desktop::{
-    live,
-    theme::{self, CARD, INDIGO, INDIGO_WASH, INK, LINE, SOFT},
-    words,
-};
+use crate::desktop::{live, theme, words};
 use eframe::egui::{self, Rect, RichText, Stroke, vec2};
 
 impl Studio {
     pub(super) fn journey(&mut self, ui: &mut egui::Ui, wide: bool) -> egui::Id {
+        let short = theme::is_short_workspace(ui);
+        let margin = if short {
+            vec2(12.0, 6.0)
+        } else {
+            vec2(20.0, 10.0)
+        };
         let panel = egui::Panel::top("journey")
             .frame(
                 egui::Frame::new()
                     .fill(theme::CHROME)
-                    .inner_margin(egui::Margin::symmetric(20, 10)),
+                    .inner_margin(egui::Margin::from(margin)),
             )
             .show(ui, |ui| {
                 let background = ui.painter().add(egui::Shape::Noop);
                 let origin = ui.min_rect().min;
                 let commands = ui
                     .horizontal_wrapped(|ui| {
-                        theme::studio_mark(ui);
-                        ui.label(
-                            RichText::new("deslop studio")
-                                .font(theme::manuscript(27.0))
-                                .color(theme::ON_CHROME),
-                        );
-                        let commands = theme::chrome_button(
-                            ui,
-                            &format!("Actions  {}", words::keys("⌘K")),
-                            self.palette.is_some(),
-                        );
+                        if !short {
+                            theme::studio_mark(ui);
+                            ui.label(
+                                RichText::new("deslop studio")
+                                    .font(theme::manuscript(27.0))
+                                    .color(theme::ON_CHROME),
+                            );
+                        }
+                        let commands = ui
+                            .push_id("actions", |ui| {
+                                theme::chrome_button(
+                                    ui,
+                                    &format!("Actions  {}", words::keys("⌘K")),
+                                    self.palette.is_some(),
+                                )
+                            })
+                            .inner;
                         if commands.clicked() {
                             self.palette = Some(Palette::default());
                         }
-                        if theme::chrome_button(ui, "Tour", false)
-                            .on_hover_text("Take the tour · F1")
-                            .clicked()
-                        {
-                            self.tour = Some(0);
-                        }
-                        if theme::chrome_button(ui, "Explain", wide && self.show_explain).clicked()
-                        {
-                            if wide {
-                                self.show_explain = !self.show_explain;
-                            } else {
-                                self.dock = Some(Dock::Explain);
-                            }
-                        }
-                        if theme::chrome_button(
-                            ui,
-                            "Live story",
-                            wide && self.show_story.unwrap_or(self.snapshot.is_some()),
-                        )
-                        .clicked()
-                        {
-                            if wide {
-                                self.show_story =
-                                    Some(!self.show_story.unwrap_or(self.snapshot.is_some()));
-                            } else {
-                                self.dock = Some(Dock::Story);
-                            }
+                        if short {
+                            let width = ui.available_size_before_wrap().x.min(275.0);
+                            self.journey_menu(ui, width);
+                        } else {
+                            self.journey_tools(ui, wide);
                         }
                         commands.id
                     })
                     .inner;
-                ui.add_space(2.0);
-                let subtitles = self.subtitles();
-                if ui.available_width() < 900.0 {
-                    let mut chosen = false;
-                    let id = ui.make_persistent_id("compact-journey");
-                    let escape = egui::ComboBox::is_open(ui.ctx(), id)
-                        && ui.input(|input| input.key_pressed(egui::Key::Escape));
-                    let journey = egui::ComboBox::from_id_salt("compact-journey")
-                        .selected_text(format!(
-                            "{}. {}",
-                            self.stage + 1,
-                            words::STAGE_NAMES[self.stage]
-                        ))
-                        .width(ui.available_width().min(275.0))
-                        .show_ui(ui, |ui| {
-                            for (step, subtitle) in subtitles.iter().enumerate() {
-                                if ui
-                                    .add_enabled(
-                                        self.reachable(step),
-                                        egui::Button::selectable(
-                                            self.stage == step,
-                                            self.step_label(step, subtitle),
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    self.stage = step;
-                                    chosen = true;
-                                    ui.close();
-                                }
-                            }
-                        })
-                        .response
-                        .accessible_name(format!(
-                            "Journey. Step {} of 5. {}",
-                            self.stage + 1,
-                            words::STAGE_NAMES[self.stage]
-                        ));
-                    if chosen || escape {
-                        journey.request_focus();
+                if !short {
+                    ui.add_space(2.0);
+                    let width = ui.available_width();
+                    if width < 900.0 {
+                        self.journey_menu(ui, width.min(275.0));
+                    } else {
+                        self.journey_tabs(ui);
                     }
-                } else {
-                    ui.horizontal(|ui| {
-                        let width =
-                            (ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0;
-                        for (step, subtitle) in subtitles.iter().enumerate() {
-                            let current = step == self.stage;
-                            let done = self.step_done(step);
-                            let warn = step == 1
-                                && !self.setup.problems(&self.draft.text).is_empty()
-                                && self.run.is_none();
-                            let marker = if done && !current {
-                                "✓".into()
-                            } else {
-                                format!("{:02}", step + 1)
-                            };
-                            let response = theme::chapter(
-                                ui,
-                                width,
-                                words::STAGE_NAMES[step],
-                                subtitle,
-                                theme::Chapter {
-                                    marker: &marker,
-                                    current,
-                                    warning: warn,
-                                    reachable: self.reachable(step),
-                                },
-                            );
-                            self.tip(&response, words::STAGE_KEYS[step]);
-                            if response.clicked() {
-                                self.stage = step;
-                            }
-                        }
-                    });
                 }
-                let rect = Rect::from_min_max(origin, ui.min_rect().max).expand2(vec2(20.0, 10.0));
+                let rect = Rect::from_min_max(origin, ui.min_rect().max).expand2(margin);
                 ui.painter().set(
                     background,
                     theme::gradient(
@@ -156,6 +76,114 @@ impl Studio {
             });
         self.tour_regions[0] = panel.response.rect;
         panel.inner
+    }
+
+    fn journey_tools(&mut self, ui: &mut egui::Ui, wide: bool) {
+        if theme::chrome_button(ui, "Tour", false)
+            .on_hover_text("Take the tour · F1")
+            .clicked()
+        {
+            self.act(ui.ctx(), Action::Tour);
+        }
+        if theme::chrome_button(ui, "Explain", wide && self.show_explain).clicked() {
+            self.act(ui.ctx(), Action::ToggleExplain);
+        }
+        if theme::chrome_button(
+            ui,
+            "Live story",
+            wide && self.show_story.unwrap_or(self.snapshot.is_some()),
+        )
+        .clicked()
+        {
+            self.act(ui.ctx(), Action::ToggleStory);
+        }
+    }
+
+    fn journey_menu(&mut self, ui: &mut egui::Ui, width: f32) {
+        let subtitles = self.subtitles();
+        let mut chosen = false;
+        let id = ui.make_persistent_id(egui::IdSalt::new("compact-journey"));
+        let escape = egui::ComboBox::is_open(ui.ctx(), id)
+            && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let menu_height = (ui.ctx().content_rect().height() - 58.0)
+            .max(44.0)
+            .min(ui.spacing().combo_height);
+        let journey = egui::ComboBox::from_id_salt("compact-journey")
+            .selected_text(format!(
+                "{}. {}",
+                self.stage + 1,
+                words::STAGE_NAMES[self.stage]
+            ))
+            .width(width)
+            .height(menu_height)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (step, subtitle) in subtitles.iter().enumerate() {
+                    if ui
+                        .add_enabled(
+                            self.reachable(step),
+                            egui::Button::selectable(
+                                self.stage == step,
+                                self.step_label(step, subtitle),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.stage = step;
+                        chosen = true;
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .accessible_name(format!(
+                "Journey. Step {} of 5. {}",
+                self.stage + 1,
+                words::STAGE_NAMES[self.stage]
+            ));
+        if chosen || escape {
+            journey.request_focus();
+        }
+    }
+
+    fn journey_tabs(&mut self, ui: &mut egui::Ui) {
+        let subtitles = self.subtitles();
+        ui.horizontal(|ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::Role::TabList);
+                node.set_label("Journey");
+            });
+            let width = (ui.available_width() - 4.0 * ui.spacing().item_spacing.x) / 5.0;
+            for (step, subtitle) in subtitles.iter().enumerate() {
+                let current = step == self.stage;
+                let done = self.step_done(step);
+                let warn = step == 1
+                    && !self.setup.problems(&self.draft.text).is_empty()
+                    && self.run.is_none();
+                let marker = format!("{:02}", step + 1);
+                let response = theme::chapter(
+                    ui,
+                    width,
+                    words::STAGE_NAMES[step],
+                    subtitle,
+                    theme::Chapter {
+                        marker: &marker,
+                        complete: done,
+                        current,
+                        warning: warn,
+                        reachable: self.reachable(step),
+                    },
+                );
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_selected(current);
+                    node.clear_toggled();
+                });
+                self.tip(&response, words::STAGE_KEYS[step]);
+                if response.clicked() {
+                    self.stage = step;
+                }
+            }
+        });
     }
 
     fn step_label(&self, step: usize, subtitle: &str) -> String {
@@ -260,14 +288,15 @@ impl Studio {
     // ---- left: Explain this -----------------------------------------------------------
 
     pub(super) fn reserve_explainer(&mut self, ui: &mut egui::Ui) -> egui::Ui {
+        let colors = theme::colors(ui);
         let panel = egui::Panel::left("explain")
             .exact_size(238.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(theme::DOCK)
+                    .fill(colors.dock)
                     .inner_margin(14)
-                    .stroke(Stroke::new(1.0, LINE)),
+                    .stroke(Stroke::new(1.0, colors.line)),
             )
             .show(ui, |ui| {
                 ui.new_child(egui::UiBuilder::new().id_salt("explain-content"))
@@ -287,10 +316,11 @@ impl Studio {
     }
 
     fn explainer_content(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui);
         theme::eyebrow(ui, "EXPLAIN THIS");
         if let Some(entry) = words::explanation(self.shown) {
             egui::Frame::new()
-                .fill(INDIGO_WASH)
+                .fill(colors.accent_wash)
                 .corner_radius(12)
                 .inner_margin(14)
                 .show(ui, |ui| Self::explanation_card(ui, entry));
@@ -325,14 +355,18 @@ impl Studio {
     }
 
     fn explanation_card(ui: &mut egui::Ui, entry: &words::Explanation) {
+        let colors = theme::colors(ui);
         let width = ui.available_width();
         ui.set_width(width);
         let layout = |entry: &words::Explanation| {
             [
-                RichText::new(entry.title).size(17.0).strong().color(INDIGO),
-                RichText::new(entry.what).color(INK),
+                RichText::new(entry.title)
+                    .size(17.0)
+                    .strong()
+                    .color(colors.accent),
+                RichText::new(entry.what).color(colors.ink),
                 theme::small("Why it matters").strong(),
-                RichText::new(entry.why).color(SOFT),
+                RichText::new(entry.why).color(colors.soft),
             ]
             .map(|text| {
                 egui::WidgetText::from(text).into_galley(
@@ -363,14 +397,15 @@ impl Studio {
     // ---- right: the live story ---------------------------------------------------------
 
     pub(super) fn reserve_story(&mut self, ui: &mut egui::Ui) -> egui::Ui {
+        let colors = theme::colors(ui);
         let panel = egui::Panel::right("story")
             .exact_size(300.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(CARD)
+                    .fill(colors.card)
                     .inner_margin(12)
-                    .stroke(Stroke::new(1.0, LINE)),
+                    .stroke(Stroke::new(1.0, colors.line)),
             )
             .show(ui, |ui| {
                 ui.new_child(egui::UiBuilder::new().id_salt("story-content"))
@@ -401,11 +436,12 @@ impl Studio {
     }
 
     fn story_entries(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui);
         let Some(snapshot) = self.snapshot.as_ref() else {
             ui.add(
                 egui::Label::new(RichText::new(
                     "Nothing yet. When the helpers start, each attempt appears here as a short story.",
-                ).color(SOFT))
+                ).color(colors.soft))
                 .wrap(),
             );
             return;
@@ -453,7 +489,9 @@ impl Studio {
                     )));
                 }
                 if entries.is_empty() && missing_improvements == 0 {
-                    ui.label(RichText::new("No attempts match this filter yet.").color(SOFT));
+                    ui.label(
+                        RichText::new("No attempts match this filter yet.").color(colors.soft),
+                    );
                 }
                 if hidden > 0 {
                     ui.label(theme::small(format!(

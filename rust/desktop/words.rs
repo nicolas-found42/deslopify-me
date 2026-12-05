@@ -179,7 +179,7 @@ pub const TOUR: &[(&str, &str)] = &[
     ),
     (
         "Need anything?",
-        "Find an action (⌘K) searches the command list. You can restart this tour from the top bar at any time.",
+        "Find an action (⌘K) searches the command list. Search for “Take the tour” to restart it at any time.",
     ),
 ];
 
@@ -365,7 +365,7 @@ pub fn outcome_words(code: &str, status: &str) -> (&'static str, &'static str) {
     match (code, status) {
         (_, "error") => (
             "The run stopped with a problem",
-            "Something went wrong before the run could finish. The message below says what. Your original text is unchanged.",
+            "See the error below for what happened. Review the returned text before using it.",
         ),
         ("PASS", _) => (
             "Passed: every check, meaning kept",
@@ -375,13 +375,17 @@ pub fn outcome_words(code: &str, status: &str) -> (&'static str, &'static str) {
             "Nothing to edit",
             "Every part of this text is protected (code, quotes, links, numbers or headings), so it was kept exactly as it was.",
         ),
+        ("FAIL", _) => (
+            "The text did not pass final verification",
+            "The run returned the text shown below. Open Technical detail to see what failed.",
+        ),
         (_, "stopped") => (
-            "Stopped: here is the best version so far",
-            "Every part of this version kept your meaning, but not every check passed yet. You can run again from here.",
+            "The run stopped before verification passed",
+            "You can review the returned text and run again from here.",
         ),
         _ => (
-            "Finished: not every check passed",
-            "The helpers ran out of ideas or limits before every check passed. This is the best version that kept your meaning.",
+            "Finished without a verified pass",
+            "Review the returned text and the recorded outcome before using it.",
         ),
     }
 }

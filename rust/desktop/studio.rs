@@ -13,14 +13,13 @@ use super::{
     picker::Picker,
     run::{Event as RunEvent, Run, Submission},
     setup::Setup,
-    theme::{self, AMBER, BG, INDIGO, INDIGO_WASH, INK, ROSE, SOFT},
-    words,
+    theme, words,
 };
 use crate::{
     api::{Client, RunProgress, StopMode},
     runner,
 };
-use eframe::egui::{self, Rect, Response, RichText};
+use eframe::egui::{self, Rect, Response};
 use serde_json::Value;
 use std::{
     io::{self, Write},
@@ -76,6 +75,8 @@ pub(super) enum Action {
     StartFresh,
     OpenRunFolder,
     Tour,
+    ToggleExplain,
+    ToggleStory,
     ToggleMotion,
     Step(usize),
 }
@@ -87,13 +88,15 @@ const ACTIONS: &[(Action, &str, &str)] = &[
     (Action::TestHelpers, "Test my helpers", "⌘T"),
     (Action::Start, "Start improving the text", "⌘↩"),
     (Action::StopAfterRound, "Stop after this round", "⌘."),
-    (Action::StopNow, "Stop now and keep the best version", ""),
+    (Action::StopNow, "Stop the run now", ""),
     (Action::CopyResult, "Copy the result", "⌘⇧C"),
     (Action::SaveResult, "Save the result as a file", "⌘S"),
     (Action::EditAndRerun, "Edit the result and run again", ""),
     (Action::StartFresh, "Start fresh with new text", ""),
     (Action::OpenRunFolder, "Open the run folder", ""),
     (Action::Tour, "Take the tour", "F1"),
+    (Action::ToggleExplain, "Explain the current step", ""),
+    (Action::ToggleStory, "Show or hide Live story", ""),
     (Action::ToggleMotion, "Toggle reduced motion", ""),
     (Action::Step(0), "Go to step 1 · Your text", "⌘1"),
     (Action::Step(1), "Go to step 2 · Your helpers", "⌘2"),
@@ -243,7 +246,7 @@ impl Studio {
     }
 
     pub(super) fn term(&mut self, ui: &mut egui::Ui, text: &str, key: &'static str) {
-        let response = ui.button(RichText::new(format!("{text} ⓘ")).color(INDIGO));
+        let response = theme::info_button(ui, text);
         self.tip(&response, key);
         if response.clicked() {
             self.pinned_term = Some(key);
@@ -367,6 +370,7 @@ impl Studio {
     }
 
     fn workspace(&mut self, ui: &mut egui::Ui) -> egui::Id {
+        let colors = theme::colors(ui);
         let wide = ui.available_width() >= WIDE_WORKSPACE;
         self.tour_regions.fill(Rect::NOTHING);
         let journey_focus = self.journey(ui, wide);
@@ -379,7 +383,7 @@ impl Studio {
         let central = egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
+                    .fill(colors.bg)
                     .inner_margin(if wide { 18 } else { 10 }),
             )
             .show(ui, |ui| {
@@ -389,11 +393,11 @@ impl Studio {
                     .id_salt(("stage", self.stage))
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        if self.stage != 4
+                        if self.stage < 3
                             && let Some(snapshot) = &self.snapshot
                         {
                             let text = super::stages::phase_words(snapshot);
-                            theme::status(ui, text, SOFT, snapshot.status == "error");
+                            theme::status(ui, text, colors.soft, snapshot.status == "error");
                         }
                         match self.stage {
                             0 => self.text_stage(ui),
@@ -575,6 +579,13 @@ impl Studio {
     pub(super) fn act(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::OpenFile => {
+                if self.running() {
+                    self.notify(
+                        "Wait for the run to end before opening another text.",
+                        Severity::Warning,
+                    );
+                    return;
+                }
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title("Open a text file")
                     .add_filter("Text", &["txt", "md", "markdown", "text"])
@@ -633,12 +644,12 @@ impl Studio {
                 let (mode, message) = if action == Action::StopAfterRound {
                     (
                         StopMode::AfterRound,
-                        "The run will stop when this round ends and keep the best version.",
+                        "The run will stop when this round ends.",
                     )
                 } else {
                     (
                         StopMode::Now,
-                        "Stopping now. The best version so far is kept.",
+                        "Stopping now. The result will be ready when the run ends.",
                     )
                 };
                 if self.running() && self.run.as_ref().is_some_and(|run| run.stop(mode)) {
@@ -674,6 +685,24 @@ impl Studio {
             }
             Action::Tour => {
                 self.tour = Some(0);
+            }
+            Action::ToggleExplain | Action::ToggleStory => {
+                let dock = if action == Action::ToggleExplain {
+                    Dock::Explain
+                } else {
+                    Dock::Story
+                };
+                if ctx.content_rect().width() < WIDE_WORKSPACE {
+                    self.dock = Some(dock);
+                } else {
+                    match dock {
+                        Dock::Explain => self.show_explain = !self.show_explain,
+                        Dock::Story => {
+                            self.show_story =
+                                Some(!self.show_story.unwrap_or(self.snapshot.is_some()));
+                        }
+                    }
+                }
             }
             Action::ToggleMotion => {
                 let enabled = !theme::reduced_motion(ctx);
@@ -752,11 +781,12 @@ impl Studio {
     }
 
     fn feedback(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui);
         let Some(notice) = &self.notice else { return };
         let (fill, ink, prefix) = match notice.severity {
-            Severity::Info => (INDIGO_WASH, INK, "Status"),
-            Severity::Warning => (theme::AMBER_WASH, AMBER, "Warning"),
-            Severity::Error => (theme::ROSE_WASH, ROSE, "Error"),
+            Severity::Info => (colors.accent_wash, colors.ink, "Status"),
+            Severity::Warning => (colors.warning_wash, colors.warning, "Warning"),
+            Severity::Error => (colors.error_wash, colors.error, "Error"),
         };
         let mut dismiss = false;
         egui::Panel::top("feedback")

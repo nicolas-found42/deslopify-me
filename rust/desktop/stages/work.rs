@@ -1,13 +1,11 @@
 //! Run progress, active attempts, and the attempt inspector.
 
-use super::clock;
+use super::{Cache, clock};
 use crate::api::RunProgress;
 use crate::desktop::live;
 use crate::desktop::studio::{Action, Studio};
 use crate::desktop::text;
-use crate::desktop::theme::{
-    self, AMBER, AMBER_WASH, CARD, INDIGO, INDIGO_WASH, INK, LINE, ROSE, SOFT, TEAL, TEAL_WASH,
-};
+use crate::desktop::theme;
 use crate::desktop::words;
 use crate::providers;
 use eframe::egui::{self, FontId, Rect, RichText, Stroke, pos2, vec2};
@@ -23,6 +21,7 @@ pub(in crate::desktop) struct PipelineMotion {
 
 impl PipelineMotion {
     fn draw(&mut self, ui: &mut egui::Ui, track: Rect, snapshot: &RunProgress) {
+        let colors = theme::colors(ui);
         if self.round != snapshot.iteration {
             self.dots.clear();
             self.round = snapshot.iteration;
@@ -59,8 +58,8 @@ impl PipelineMotion {
             }
             let x = track.left() + track.width() * (spring.value() as f32 / 5.0).clamp(0.02, 0.98);
             let y = track.center().y + (candidate.k % 3) as f32 * 7.0 - 7.0;
-            painter.circle_filled(pos2(x, y), 5.0, theme::PAPER);
-            painter.circle_filled(pos2(x, y), 3.6, INDIGO);
+            painter.circle_filled(pos2(x, y), 5.0, colors.paper);
+            painter.circle_filled(pos2(x, y), 3.6, colors.accent);
             self.dots.insert(candidate.k, spring);
         }
     }
@@ -68,6 +67,7 @@ impl PipelineMotion {
 
 impl Studio {
     pub(in crate::desktop) fn work_stage(&mut self, ui: &mut egui::Ui) {
+        let colors = theme::colors(ui);
         let Some(snapshot) = self.snapshot.clone() else {
             self.empty_run(ui, "Watch it work");
             return;
@@ -76,18 +76,22 @@ impl Studio {
         theme::title(ui, "Watch it work");
         if running {
             ui.horizontal_wrapped(|ui| {
-                let label = if snapshot.stop_requested {
-                    "Stopping after this round…"
-                } else {
-                    "Stop after this round"
-                };
                 if ui
-                    .add_enabled(!snapshot.stop_requested, egui::Button::new(label))
+                    .add_enabled(
+                        !snapshot.stop_requested && !snapshot.abort_requested,
+                        egui::Button::new("Stop after this round"),
+                    )
                     .clicked()
                 {
                     self.act(ui.ctx(), Action::StopAfterRound);
                 }
-                if ui.button(RichText::new("Stop now").color(ROSE)).clicked() {
+                if ui
+                    .add_enabled(
+                        !snapshot.abort_requested,
+                        egui::Button::new(RichText::new("Stop now").color(colors.error)),
+                    )
+                    .clicked()
+                {
                     self.act(ui.ctx(), Action::StopNow);
                 }
             });
@@ -102,13 +106,14 @@ impl Studio {
     }
 
     pub(super) fn empty_run(&mut self, ui: &mut egui::Ui, title: &str) {
+        let colors = theme::colors(ui);
         theme::title(ui, title);
         theme::card(ui, |ui| {
             ui.label(
                 RichText::new(
                     "Nothing is running yet. Add your text and helpers, then press Start.",
                 )
-                .color(SOFT),
+                .color(colors.soft),
             );
             if ui.button("Go to your helpers").clicked() {
                 self.stage = 1;
@@ -117,6 +122,7 @@ impl Studio {
     }
 
     fn tiles(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
+        let colors = theme::colors(ui);
         let checks = live::checks(Some(snapshot));
         let scored = checks
             .iter()
@@ -137,142 +143,173 @@ impl Studio {
             })
             .count();
         let attempts = self.tracker.attempts().count();
-        let tiles: [(&'static str, String, &str, String); 6] = [
+        let tiles: [(Option<&str>, String, &str, &str); 6] = [
             (
-                "round",
+                Some("round"),
                 snapshot.iteration.max(1).to_string(),
                 "Round",
-                "batches of attempts".into(),
+                "batches of attempts",
             ),
             (
-                "attempt",
+                Some("attempt"),
                 attempts.to_string(),
                 "Attempts",
-                "rewrites suggested".into(),
+                "rewrites suggested",
             ),
             (
-                "best",
+                Some("best"),
                 self.tracker.improvements().to_string(),
                 "Improvements",
-                "kept as a new best".into(),
+                "kept as a new best",
             ),
             (
-                "check",
+                Some("check"),
                 if scored == 0 {
                     "—".into()
                 } else {
                     format!("{passing}/{}", checks.len())
                 },
                 "Checks passing",
-                "on the whole text".into(),
+                "on the whole text",
             ),
             (
-                "cost",
+                Some("cost"),
                 theme::money(snapshot.cost_jev + snapshot.cost_gen),
                 "Spent",
-                "helpers and checker".into(),
+                "helpers and checker",
             ),
-            (
-                "round",
-                clock(snapshot.elapsed),
-                "Time",
-                "since the start".into(),
-            ),
+            (None, clock(snapshot.elapsed), "Time", "since the start"),
         ];
-        theme::card_with(ui, theme::DOCK, LINE, |ui| {
+        theme::card_with(ui, colors.dock, colors.line, |ui| {
             theme::columns(ui, "live-metrics", tiles.len(), 6, 126.0, |ui, index| {
                 let (key, value, name, caption) = &tiles[index];
                 let cell = ui.vertical(|ui| {
-                    ui.label(RichText::new(value).monospace().size(22.0).color(INK));
-                    ui.label(RichText::new(*name).strong().color(SOFT));
-                    ui.label(theme::small(caption));
+                    ui.label(
+                        RichText::new(value)
+                            .monospace()
+                            .size(22.0)
+                            .color(colors.ink),
+                    );
+                    ui.label(RichText::new(*name).strong().color(colors.soft));
+                    ui.label(theme::small(*caption));
                 });
-                self.tip(&cell.response, key);
+                if let Some(key) = key {
+                    self.tip(&cell.response, key);
+                }
             });
         });
     }
 
     fn pipeline_card(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
+        let colors = theme::colors(ui);
         let counts = live::pipeline(self.tracker.candidates());
-        let response =
-            theme::card(ui, |ui| {
-                theme::heading(ui, "The attempt pipeline");
-                theme::caption(
-                    ui,
-                    "Dots show active attempts. Each check lists the helpers working there.",
-                );
-                ui.add_space(4.0);
+        let response = theme::card(ui, |ui| {
+            theme::heading(ui, "The attempt pipeline");
+            const STATION_WIDTH: f32 = 110.0;
+            let gap = ui.spacing().item_spacing.x;
+            let width = ui.available_width();
+            let show_track = width >= STATION_WIDTH * 5.0 + gap * 4.0;
+            let caption = if show_track {
+                "Dots show active attempts. Each check lists the helpers working there."
+            } else {
+                "Each stage lists the helpers working there."
+            };
+            theme::caption(ui, caption);
+            ui.add_space(4.0);
 
-                let names = [
-                    "Helper writes",
-                    "Safety check",
-                    "Meaning check",
-                    "Scoring",
-                    "Scored",
-                ];
-                let drops = [
-                    "Could not answer",
-                    "Broke a rule",
-                    "Meaning changed",
-                    "Could not be scored",
-                ];
+            let names = [
+                "Helper writes",
+                "Safety check",
+                "Meaning check",
+                "Scoring",
+                "Scored",
+            ];
+            let drops = [
+                "Could not answer",
+                "Broke a rule",
+                "Meaning changed",
+                "Could not be scored",
+            ];
+            if show_track {
                 let (track, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 31.0), egui::Sense::hover());
                 let painter = ui.painter_at(track);
                 let center = track.center().y;
-                painter.rect_filled(track, 7, theme::DOCK);
+                painter.rect_filled(track, 7, colors.dock);
                 painter.add(theme::gradient(
                     track.shrink2(vec2(8.0, 10.0)),
-                    [INDIGO_WASH, TEAL_WASH, TEAL_WASH, INDIGO_WASH],
+                    [
+                        colors.accent_wash,
+                        colors.success_wash,
+                        colors.success_wash,
+                        colors.accent_wash,
+                    ],
                 ));
                 for station in 1..5 {
                     let x = painter
                         .round_to_pixel_center(track.left() + track.width() * station as f32 / 5.0);
                     painter.line_segment(
                         [pos2(x, center - 9.0), pos2(x, center + 9.0)],
-                        Stroke::new(1.0, LINE),
+                        Stroke::new(1.0, colors.line),
                     );
                 }
                 self.pipeline_motion.draw(ui, track, snapshot);
-                theme::columns(
-                    ui,
-                    "pipeline-stations",
-                    names.len(),
-                    5,
-                    110.0,
-                    |ui, station| {
-                        let is_scored = station == 4;
-                        let number = if is_scored {
-                            counts.scored
-                        } else {
-                            counts.active[station]
-                        };
-                        ui.label(
-                            RichText::new(number.to_string())
-                                .monospace()
-                                .size(22.0)
-                                .color(if is_scored { TEAL } else { INDIGO }),
-                        );
-                        ui.label(RichText::new(names[station]).strong().color(INK));
-                        if let Some(reason) = drops.get(station) {
-                            let dropped = counts.dropped[station];
-                            ui.label(
-                                theme::small(format!("{dropped} · {reason}"))
-                                    .color(if dropped > 0 { ROSE } else { SOFT }),
-                            );
-                            for candidate in snapshot.cands.iter().filter(|candidate| {
-                                live::ending(candidate).is_none()
-                                    && candidate.status != "queued"
-                                    && live::station(candidate).min(3) == station
-                            }) {
-                                ui.label(providers::short(&candidate.model));
-                            }
-                        } else {
-                            ui.label(theme::small("Ready for comparison"));
+            }
+            theme::columns(
+                ui,
+                "pipeline-stations",
+                names.len(),
+                5,
+                STATION_WIDTH,
+                |ui, station| {
+                    let is_scored = station == 4;
+                    let number = if is_scored {
+                        counts.scored
+                    } else {
+                        counts.active[station]
+                    };
+                    ui.label(
+                        RichText::new(number.to_string())
+                            .monospace()
+                            .size(22.0)
+                            .color(if is_scored {
+                                colors.success
+                            } else {
+                                colors.accent
+                            }),
+                    );
+                    ui.label(RichText::new(names[station]).strong().color(colors.ink));
+                    if let Some(reason) = drops.get(station) {
+                        let dropped = counts.dropped[station];
+                        ui.label(theme::small(format!("{dropped} · {reason}")).color(
+                            if dropped > 0 {
+                                colors.error
+                            } else {
+                                colors.soft
+                            },
+                        ));
+                        for candidate in snapshot.cands.iter().filter(|candidate| {
+                            live::ending(candidate).is_none()
+                                && candidate.status != "queued"
+                                && live::station(candidate).min(3) == station
+                        }) {
+                            ui.label(providers::short(&candidate.model));
                         }
-                    },
+                    } else {
+                        ui.label(theme::small("Ready for comparison"));
+                    }
+                },
+            );
+            if counts.interrupted > 0 {
+                theme::caption(
+                    ui,
+                    format!(
+                        "{} interrupted",
+                        words::count(counts.interrupted, "attempt")
+                    ),
                 );
-            });
+            }
+        });
         self.tip(&response.response, "pipeline");
     }
 
@@ -280,8 +317,7 @@ impl Studio {
         let Some((attempt, snapshot)) = self
             .selected
             .and_then(|id| self.tracker.attempt(id))
-            .cloned()
-            .zip(self.snapshot.clone())
+            .zip(self.snapshot.as_deref())
         else {
             self.selected = None;
             return;
@@ -296,7 +332,7 @@ impl Studio {
             if opening {
                 close.request_focus();
             }
-            self.attempt_content(ui, &snapshot, &attempt);
+            Self::attempt_content(ui, &mut self.cache, snapshot, attempt);
             close.clicked()
         });
         if modal.inner || modal.should_close() {
@@ -305,11 +341,12 @@ impl Studio {
     }
 
     fn attempt_content(
-        &mut self,
         ui: &mut egui::Ui,
+        cache: &mut Cache,
         snapshot: &RunProgress,
         attempt: &live::Attempt,
     ) {
+        let colors = theme::colors(ui);
         let candidate = &attempt.candidate;
         let checks = live::checks(Some(snapshot));
         let parts = live::parts(snapshot);
@@ -318,9 +355,8 @@ impl Studio {
                 .iter()
                 .find(|part| part.name == candidate.unit)
                 .map_or(snapshot.text.as_str(), |part| part.text.as_str())
-                .to_owned()
         } else {
-            candidate.base.clone()
+            candidate.base.as_str()
         };
         let became_best = attempt.became_best;
         let fails_after = candidate
@@ -329,7 +365,7 @@ impl Studio {
             .map(|scores| live::failing(scores, &checks).len());
         ui.add(
             egui::Label::new(
-                RichText::new(live::story(candidate, became_best, fails_after)).color(INK),
+                RichText::new(live::story(candidate, became_best, fails_after)).color(colors.ink),
             )
             .wrap(),
         );
@@ -337,27 +373,27 @@ impl Studio {
             theme::chip(
                 ui,
                 providers::short(&candidate.model),
-                egui::Color32::WHITE,
-                INK,
+                colors.card,
+                colors.ink,
             );
             theme::chip(
                 ui,
                 format!("asked to {}", words::plain_focus(&candidate.label)),
-                egui::Color32::WHITE,
-                INK,
+                colors.card,
+                colors.ink,
             );
             theme::chip(
                 ui,
                 format!("round {}", attempt.round),
-                egui::Color32::WHITE,
-                SOFT,
+                colors.card,
+                colors.soft,
             );
             if let (Some(start), Some(end)) = (candidate.started, candidate.ended) {
                 theme::chip(
                     ui,
                     format!("{:.1} s", end - start),
-                    egui::Color32::WHITE,
-                    SOFT,
+                    colors.card,
+                    colors.soft,
                 );
             }
         });
@@ -372,8 +408,8 @@ impl Studio {
                         theme::chip(
                             ui,
                             format!("{name} {score:.2}/{floor:.2}"),
-                            AMBER_WASH,
-                            AMBER,
+                            colors.warning_wash,
+                            colors.warning,
                         );
                     }
                 });
@@ -381,7 +417,7 @@ impl Studio {
         }
         if !candidate.text.is_empty() {
             let font = theme::manuscript(14.5);
-            if let Some(comparison) = self.cache.comparison(&base, &candidate.text) {
+            if let Some(comparison) = cache.comparison(base, &candidate.text) {
                 let (added, removed) = comparison.counts();
                 ui.label(theme::small(format!(
                     "{} added · {} removed",
@@ -392,13 +428,16 @@ impl Studio {
             } else {
                 theme::caption(ui, text::DIFF_UNAVAILABLE);
                 theme::card(ui, |ui| {
-                    ui.add(egui::Label::new(text::plain_job(&candidate.text, font, INK)).wrap());
+                    ui.add(
+                        egui::Label::new(text::plain_job(&candidate.text, font, colors.ink)).wrap(),
+                    );
                 });
             }
         }
     }
 
     fn parts_list(&mut self, ui: &mut egui::Ui, snapshot: &RunProgress) {
+        let colors = theme::colors(ui);
         let checks = live::checks(Some(snapshot));
         let parts = live::parts(snapshot);
         ui.horizontal_wrapped(|ui| {
@@ -417,28 +456,32 @@ impl Studio {
                 )));
             }
         });
+        let mut progress_by_part = HashMap::<&str, (usize, usize)>::new();
+        for attempt in self.tracker.attempts() {
+            progress_by_part
+                .entry(&attempt.candidate.unit)
+                .or_default()
+                .0 += 1;
+        }
+        for candidate in &snapshot.cands {
+            if live::ending(candidate).is_none() && candidate.status != "queued" {
+                progress_by_part.entry(&candidate.unit).or_default().1 += 1;
+            }
+        }
         for part in parts.iter() {
             let focused = self.focus_part.as_deref() == Some(part.name.as_str());
             let failing = live::failing(&part.scores, &checks);
-            let attempts = self
-                .tracker
-                .attempts()
-                .filter(|attempt| attempt.candidate.unit == part.name)
-                .count();
-            let live_now = snapshot
-                .cands
-                .iter()
-                .filter(|c| {
-                    c.unit == part.name && live::ending(c).is_none() && c.status != "queued"
-                })
-                .count();
+            let (attempts, live_now) = progress_by_part
+                .get(part.name.as_str())
+                .copied()
+                .unwrap_or_default();
             egui::Frame::new()
-                .fill(CARD)
+                .fill(colors.card)
                 .corner_radius(12)
                 .inner_margin(14)
                 .stroke(Stroke::new(
                     if focused { 2.0 } else { 1.0 },
-                    if focused { INDIGO } else { LINE },
+                    if focused { colors.accent } else { colors.line },
                 ))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -452,9 +495,9 @@ impl Studio {
                             self.focus_part = Some(part.name.clone());
                         }
                         let (text, ink) = if part.passed {
-                            ("✓ passes every check".to_owned(), TEAL)
+                            ("passes every check".to_owned(), colors.success)
                         } else if part.scores.is_empty() {
-                            ("waiting for its first scores".to_owned(), SOFT)
+                            ("waiting for its first scores".to_owned(), colors.soft)
                         } else {
                             let n = part.n_fail.unwrap_or(failing.len());
                             (
@@ -462,7 +505,7 @@ impl Studio {
                                     "{n} {} below the pass line",
                                     if n == 1 { "check" } else { "checks" }
                                 ),
-                                AMBER,
+                                colors.warning,
                             )
                         };
                         ui.label(RichText::new(text).color(ink));
@@ -480,8 +523,8 @@ impl Studio {
                                 theme::chip(
                                     ui,
                                     format!("{name} {score:.2}/{floor:.2}"),
-                                    AMBER_WASH,
-                                    AMBER,
+                                    colors.warning_wash,
+                                    colors.warning,
                                 );
                             }
                         });
@@ -496,7 +539,8 @@ impl Studio {
                         if self.show_changes {
                             theme::caption(ui, text::DIFF_UNAVAILABLE);
                         }
-                        let job = text::plain_job(&part.text, FontId::proportional(15.0), INK);
+                        let job =
+                            text::plain_job(&part.text, FontId::proportional(15.0), colors.ink);
                         ui.add(egui::Label::new(job).wrap());
                     }
                 });

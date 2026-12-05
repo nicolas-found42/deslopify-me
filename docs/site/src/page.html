@@ -5,35 +5,36 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{title}}</title>
 <meta name="description" content="deslopify-me documentation: {{page_title}}">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;700&display=swap">
 <link rel="stylesheet" href="{{up}}assets/site.css">
 <link rel="icon" href="{{up}}assets/favicon.svg" type="image/svg+xml">
 {{links}}
+<script src="{{up}}assets/site.js" defer></script>
 </head>
 <body>
-<header class="hdr"><span class="icon">⭘</span><span class="htitle">deslopify-me <span class="sub">— {{section_lower}} · {{page_title}}</span></span><button class="menu" type="button" aria-label="pages">≡ pages</button></header>
-<section class="top panel heavy green" aria-label="where you are">
-<div class="row"><span class="tag">◆ DESLOPIFY</span><span class="state">DOCS</span><b>page {{index}}/{{pages_count}}</b><span class="dim">⏱ {{minutes}} min</span><span class="bar" style="--p:{{bar}}"></span></div>
-<div class="row second"><b>{{section}}</b><span class="muted">({{position}})</span><span class="sep">·</span><span class="muted">{{parameters}} parameters · rubric {{rubric}} · judged by {{judge}}</span></div>
-<div class="row second"><span class="muted">read</span><span class="spark">{{spark}}</span><b>{{index}}→{{pages_count}}</b><span class="sep">·</span><span class="pale">{{percent}} of the docs read</span><span class="sep">·</span>{{next_tag}}</div>
-</section>
+<a class="skip" href="#main">Skip to content</a>
+<header class="hdr">
+  <div class="header-inner">
+    <a class="brand" href="{{up}}./"><img src="{{up}}assets/favicon.svg" alt="" width="20" height="20">deslopify-me</a>
+    <button class="menu" type="button" aria-controls="pages" aria-expanded="false" hidden>Pages</button>
+  </div>
+</header>
 <div class="screen">
-<nav class="panel nav pink" aria-label="pages"><span class="ptitle"><b>docs</b> <span class="muted">{{pages_count}} pages</span></span><div class="scroll">
-{{navigation}}
-</div></nav>
-<main class="panel page green"><span class="ptitle"><b>{{page_title}}</b> <span class="muted">{{section_lower}} · {{words}} words</span></span><div class="scroll" id="main" tabindex="-1">
-<article>
-{{body}}
-</article>
-<div class="pager">{{prev}}{{next}}</div>
-<p class="edit muted"><a href="{{edit}}" class="ext">edit this page</a> · <a href="{{repository}}" class="ext">repository</a></p>
-</div></main>
-<aside class="panel toc grey" aria-label="on this page"><span class="ptitle"><b>on this page</b></span><div class="scroll">
-{{toc}}
-</div></aside>
+  <nav class="nav" id="pages" aria-label="Documentation pages">
+    {{navigation}}
+  </nav>
+  <main id="main" tabindex="-1">
+    <article>
+    {{body}}
+    </article>
+    {{pager}}
+    <footer class="edit">
+      <a href="#main">Back to top</a>
+      {{edit}}
+      <a href="{{repository}}">Repository</a>
+    </footer>
+  </main>
+  {{toc}}
 </div>
-<footer class="ftr"><span><kbd>←</kbd>Previous page</span><span><kbd>→</kbd>Next page</span><span><kbd>j</kbd>Scroll down</span><span><kbd>k</kbd>Scroll up</span><span><kbd>/</kbd>Filter pages</span><span><kbd>g</kbd>Top</span></footer>
-<script src="{{up}}assets/site.js"></script>
+{{moved}}
 </body>
 </html>

@@ -11,11 +11,52 @@ use service::EditingApi;
 use support::Scratch;
 
 #[test]
+fn launcher_help_is_available_without_starting_either_interface() {
+    for (binary, usage, hint) in [
+        (
+            env!("CARGO_BIN_EXE_deslop"),
+            "Usage: deslop [--open FILE]\n",
+            "Open Deslop Studio",
+        ),
+        (
+            env!("CARGO_BIN_EXE_deslop-api"),
+            "Usage: deslop-api\n",
+            "DESLOP_API_TOKEN",
+        ),
+    ] {
+        for flag in ["-h", "--help"] {
+            let output = std::process::Command::new(binary)
+                .env_clear()
+                .arg(flag)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert!(output.stderr.is_empty());
+            let help = String::from_utf8(output.stdout).unwrap();
+            assert!(help.starts_with(usage));
+            assert!(help.contains(hint));
+        }
+    }
+}
+
+#[test]
+fn standalone_api_rejects_unknown_arguments_before_loading_configuration() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_deslop-api"))
+        .env_clear()
+        .arg("--unknown")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("deslop-api --help"));
+}
+
+#[test]
 fn studio_launcher_rejects_the_old_terminal_editing_commands() {
     for args in [
         &["draft.md"][..],
         &["draft.md", "--app"][..],
         &["draft.md", "--check-against", "source.md"][..],
+        &["--open"][..],
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_deslop"))
             .args(args)

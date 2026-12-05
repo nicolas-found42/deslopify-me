@@ -66,18 +66,19 @@ pub(crate) const INK: Color = rgb(37, 44, 42);
 pub(crate) const PAPER_MUTED: Color = rgb(85, 94, 84);
 pub(crate) const PAPER_RULE: Color = rgb(164, 159, 144);
 pub(crate) const AMBER: Color = rgb(244, 196, 124);
+pub(crate) const ERROR: Color = rgb(247, 152, 151);
 
 const ENTER_SCREEN: &str = concat!(
-    "\x1b[?1049h",                                  // alternate screen
-    "\x1b[?1000h\x1b[?1003h\x1b[?1015h\x1b[?1006h", // mouse events
-    "\x1b[?25l\x1b[?1004h",                         // hide the cursor, enable focus reports
-    "\x1b[>25u",                                    // keyboard protocol
-    "\x1b[?2004h\x1b[?7l",                          // bracketed paste, disable line wrapping
+    "\x1b[?1049h",                       // alternate screen
+    "\x1b[?1000h\x1b[?1015h\x1b[?1006h", // mouse clicks and wheel
+    "\x1b[?25l\x1b[?1004h",              // hide the cursor, enable focus reports
+    "\x1b[>25u",                         // keyboard protocol
+    "\x1b[?2004h\x1b[?7l",               // bracketed paste, disable line wrapping
 );
 const EXIT_SCREEN: &str = concat!(
     "\x1b[?2026l",
     "\x1b[?2004l\x1b[?7h",
-    "\x1b[?1000l\x1b[?1003l\x1b[?1015l\x1b[?1006l",
+    "\x1b[?1000l\x1b[?1015l\x1b[?1006l",
     "\x1b[<u\x1b[?1049l\x1b[?25h\x1b[?1004l",
 );
 pub(crate) fn tty_attributes(fd: libc::c_int) -> io::Result<libc::termios> {
@@ -444,6 +445,9 @@ mod tests {
             (MINT, BACKGROUND),
             (MINT, FOCUS),
             (AMBER, SURFACE),
+            (ERROR, BACKGROUND),
+            (ERROR, SURFACE),
+            (ERROR, FOCUS),
             (INK, PAPER),
             (PAPER_MUTED, PAPER),
         ];

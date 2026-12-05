@@ -29,7 +29,8 @@
           {
             "options": ["--every"],
             "type": "float",
-            "default": 1.0
+            "default": 1.0,
+            "help": ["seconds between refreshes (default: 1). Use 0 to refresh manually with r."]
           }
         ]
       }

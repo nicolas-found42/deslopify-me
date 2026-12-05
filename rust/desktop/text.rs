@@ -1,6 +1,6 @@
 //! Text layouts for plain, highlighted and compared drafts.
 
-use super::theme::{AMBER, INK, MARK, ROSE, TEAL, TEAL_WASH};
+use super::theme::{self, Colors};
 use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
 
 fn format(font: &FontId, color: Color32) -> TextFormat {
@@ -19,26 +19,31 @@ pub(super) fn plain_job(text: &str, font: FontId, color: Color32) -> LayoutJob {
 }
 
 /// Text with byte ranges highlighted as spotted phrases.
-pub(super) fn marked_job(text: &str, spans: &[(usize, usize)], font: FontId) -> LayoutJob {
+pub(super) fn marked_job(
+    text: &str,
+    spans: &[(usize, usize)],
+    font: FontId,
+    colors: &Colors,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut at = 0;
     for &(start, end) in spans {
         if start < at || end > text.len() || start >= end {
             continue;
         }
-        job.append(&text[at..start], 0.0, format(&font, INK));
+        job.append(&text[at..start], 0.0, format(&font, colors.ink));
         job.append(
             &text[start..end],
             0.0,
             TextFormat {
-                background: MARK,
-                underline: Stroke::new(1.5, AMBER),
-                ..format(&font, INK)
+                background: colors.mark,
+                underline: Stroke::new(1.5, colors.warning),
+                ..format(&font, colors.ink)
             },
         );
         at = end;
     }
-    job.append(&text[at..], 0.0, format(&font, INK));
+    job.append(&text[at..], 0.0, format(&font, colors.ink));
     job
 }
 
@@ -149,7 +154,7 @@ impl Comparison {
         }
     }
 
-    fn job(&self, font: FontId) -> LayoutJob {
+    fn job(&self, font: FontId, colors: &Colors) -> LayoutJob {
         let mut job = LayoutJob::default();
         let mut previous = Change::Same;
         for (kind, chunk) in &self.changes {
@@ -159,19 +164,19 @@ impl Comparison {
             ) && !job.text.ends_with(char::is_whitespace)
                 && !chunk.starts_with(char::is_whitespace)
             {
-                job.append(" ", 0.0, format(&font, INK));
+                job.append(" ", 0.0, format(&font, colors.ink));
             }
             previous = *kind;
             let style = match kind {
-                Change::Same => format(&font, INK),
+                Change::Same => format(&font, colors.ink),
                 Change::Added => TextFormat {
-                    underline: Stroke::new(1.5, TEAL),
-                    background: TEAL_WASH,
-                    ..format(&font, TEAL)
+                    underline: Stroke::new(1.5, colors.success),
+                    background: colors.success_wash,
+                    ..format(&font, colors.success)
                 },
                 Change::Removed => TextFormat {
-                    strikethrough: Stroke::new(1.2, ROSE),
-                    ..format(&font, ROSE)
+                    strikethrough: Stroke::new(1.2, colors.error),
+                    ..format(&font, colors.error)
                 },
             };
             job.append(chunk, 0.0, style);
@@ -184,7 +189,7 @@ impl Comparison {
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui, font: FontId) {
-        let response = ui.add(egui::Label::new(self.job(font)).wrap());
+        let response = ui.add(egui::Label::new(self.job(font, theme::colors(ui))).wrap());
         if ui.ctx().has_accesskit_node(response.id) {
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_label(&self.spoken));
@@ -223,7 +228,14 @@ mod tests {
     #[test]
     fn visual_replacement_separates_adjacent_revision_runs() {
         let diff = Comparison::new("old", "new");
-        assert_eq!(diff.job(FontId::proportional(16.0)).text, "old new");
+        assert_eq!(
+            diff.job(
+                FontId::proportional(16.0),
+                theme::palette(egui::Theme::Light)
+            )
+            .text,
+            "old new"
+        );
         assert_eq!(diff.spoken, " [Removed: old]  [Added: new] ");
         assert_eq!(diff.counts(), (1, 1));
     }

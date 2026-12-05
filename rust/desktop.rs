@@ -22,6 +22,10 @@ const MIN_WORKSPACE: egui::Vec2 = egui::vec2(MIN_LAYOUT_SIZE[0] * 2.0, MIN_LAYOU
 
 /// Open Studio against the configured API or start its local service.
 pub fn run() -> Result<(), String> {
+    run_with_draft(None)
+}
+
+pub(crate) fn run_with_draft(draft: Option<&std::path::Path>) -> Result<(), String> {
     let server;
     let client = if let Some(address) = std::env::var_os("DESLOP_API_URL") {
         let token = std::env::var("DESLOP_API_TOKEN")
@@ -31,8 +35,12 @@ pub fn run() -> Result<(), String> {
         server = api::LocalServer::start()?;
         server.client()
     };
+    let mut studio = Studio::with_client(&runner::load_settings(), client);
+    if let Some(path) = draft {
+        studio.load_draft(path);
+    }
     let window = Window {
-        studio: Studio::with_client(&runner::load_settings(), client),
+        studio,
         window_scale: None,
     };
     let native = eframe::NativeOptions {
@@ -421,7 +429,7 @@ mod tests {
                 .rev()
                 .filter(|shape| shape.clip_rect.contains(title.center()))
                 .find_map(|shape| fill_at(&shape.shape, title.center()));
-            assert_eq!(top_fill, Some(theme::CARD));
+            assert_eq!(top_fill, Some(theme::palette(ctx.theme()).card));
         }
         review_frame(
             &ctx,

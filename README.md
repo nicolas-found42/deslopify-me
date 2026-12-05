@@ -6,7 +6,7 @@ A parameter is one question about the text. A floor is the lowest score that a p
 
 **Documentation: [nicolas-found42.github.io/deslopify-me](https://nicolas-found42.github.io/deslopify-me/)**
 
-![The app's Watch it work step shows the attempt pipeline, each part and the check board](docs/assets/app-run.png)
+![The Watch it work step with the attempt pipeline, highlighted edits and the check board](docs/assets/app-run.png)
 
 ## Start
 

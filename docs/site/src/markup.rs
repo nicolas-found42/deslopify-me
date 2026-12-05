@@ -1,7 +1,13 @@
-use crate::{Page, Result, SITE, Site};
+use crate::{Page, Result, Site};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use regex::{Captures, Regex};
-use std::{collections::HashSet, fs, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{self, Read},
+    path::Path,
+    sync::LazyLock,
+};
 
 static ATX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[ ]{0,3}#{1,6}[\t ]+").unwrap());
 static CLOSING_ATX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\t ]+#+[\t ]*$").unwrap());
@@ -12,6 +18,7 @@ static SVG: LazyLock<Regex> = LazyLock::new(|| {
 });
 static XML_DECLARATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^<\?xml[^>]*>\s*").unwrap());
+static IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<img src="([^"]+)""#).unwrap());
 
 #[derive(Default)]
 pub struct Heading {
@@ -261,7 +268,9 @@ impl Markdown {
         let mut events = Vec::new();
         let mut headings = self.headings.iter();
         let mut current = None;
-        let mut blocks = self.examples.iter();
+        let mut section = page.title();
+        let mut blocks = self.examples.iter().enumerate();
+        let mut images = HashMap::new();
         let mut in_block = false;
         for event in Parser::new_ext(&self.body, options()) {
             match event {
@@ -283,28 +292,73 @@ impl Markdown {
                 }
                 Event::End(TagEnd::Heading(_)) => {
                     let heading = current.take().expect("heading start");
-                    events.push(Event::Html(format!(" <a class=\"anchor\" href=\"#{}\" aria-label=\"link to this heading\">#</a></h{}>\n", escape(&heading.id), heading.level).into()));
+                    section = &heading.title;
+                    events.push(Event::Html(format!(" <a class=\"anchor\" href=\"#{}\" aria-label=\"Link to {}\">#</a></h{}>\n", escape(&heading.id), escape(&heading.title), heading.level).into()));
+                    if heading.level == 1 {
+                        events.push(Event::Html(crate::template::compact_toc(page).into()));
+                    }
                 }
                 Event::Start(Tag::Link {
                     dest_url, title, ..
                 }) => {
                     let href = site.link(page, &dest_url);
-                    let external = href.starts_with("http") && !href.starts_with(SITE);
-                    let class = if external { " class=\"ext\"" } else { "" };
                     let title = if title.is_empty() {
                         String::new()
                     } else {
                         format!(" title=\"{}\"", escape(&title))
                     };
                     events.push(Event::InlineHtml(
-                        format!("<a href=\"{}\"{title}{class}>", escape(&href)).into(),
+                        format!("<a href=\"{}\"{title}>", escape(&href)).into(),
                     ));
                 }
                 Event::End(TagEnd::Link) => {
                     events.push(Event::InlineHtml("</a>".into()));
                 }
+                Event::Start(Tag::Image {
+                    dest_url,
+                    title,
+                    link_type,
+                    id,
+                }) => {
+                    let target = site.target(page, &dest_url);
+                    if target.starts_with(site.docs.join("assets"))
+                        && target.extension().is_some_and(|ext| ext == "png")
+                    {
+                        let (width, height) = png_dimensions(&target)?;
+                        let href = escape(&site.link(page, &dest_url));
+                        let loading = if page.url.is_empty() {
+                            ""
+                        } else {
+                            " loading=\"lazy\""
+                        };
+                        let attrs = format!(
+                            "width=\"{width}\" height=\"{height}\"{loading} decoding=\"async\""
+                        );
+                        images.insert(href, attrs);
+                    }
+                    // Local SVG figures still use their source path for inlining.
+                    let dest_url = if target.extension().is_some_and(|ext| ext == "svg")
+                        && target.starts_with(&site.docs)
+                    {
+                        dest_url
+                    } else {
+                        site.link(page, &dest_url).into()
+                    };
+                    events.push(Event::Start(Tag::Image {
+                        dest_url,
+                        title,
+                        link_type,
+                        id,
+                    }));
+                }
                 Event::Start(Tag::Table(_)) => {
-                    events.push(Event::Html("<div class=\"table\">".into()));
+                    events.push(Event::Html(
+                        format!(
+                            "<div class=\"table\" role=\"group\" aria-label=\"Table in {}\">",
+                            escape(section)
+                        )
+                        .into(),
+                    ));
                     events.push(event);
                 }
                 Event::End(TagEnd::Table) => {
@@ -313,9 +367,8 @@ impl Markdown {
                 }
                 Event::Start(Tag::CodeBlock(_)) => {
                     in_block = true;
-                    events.push(Event::Html(
-                        code(blocks.next().expect("parsed example")).into(),
-                    ));
+                    let (index, example) = blocks.next().expect("parsed example");
+                    events.push(Event::Html(code(example, index + 1).into()));
                 }
                 Event::End(TagEnd::CodeBlock) => in_block = false,
                 Event::Html(raw) if !in_block => {
@@ -352,8 +405,29 @@ impl Markdown {
             last = full.end();
         }
         output.push_str(&rendered[last..]);
-        Ok(output)
+        Ok(IMAGE
+            .replace_all(&output, |image: &Captures<'_>| {
+                images.get(&image[1]).map_or_else(
+                    || image[0].to_owned(),
+                    |attrs| format!("{} {attrs}", &image[0]),
+                )
+            })
+            .into_owned())
     }
+}
+
+fn png_dimensions(path: &Path) -> io::Result<(u32, u32)> {
+    let mut header = [0; 24];
+    fs::File::open(path)?.read_exact(&mut header)?;
+    if &header[..16] != b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} has an invalid PNG header", path.display()),
+        ));
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().expect("PNG width"));
+    let height = u32::from_be_bytes(header[20..24].try_into().expect("PNG height"));
+    Ok((width, height))
 }
 
 pub fn unfolded(line: &str) -> Option<&str> {
@@ -361,7 +435,7 @@ pub fn unfolded(line: &str) -> Option<&str> {
         .or_else(|| (line == "~").then_some(""))
 }
 
-fn code(example: &Example) -> String {
+fn code(example: &Example, index: usize) -> String {
     let body = example.content.trim_end_matches('\n');
     let mut folded = 0;
     let mut rows = Vec::new();
@@ -369,31 +443,73 @@ fn code(example: &Example) -> String {
     for line in body.split('\n') {
         if let Some(line) = unfolded(line) {
             folded += 1;
-            rows.push(format!("<span class=\"fold-line\">{}</span>", escape(line)));
+            rows.push(format!(
+                "<span class=\"fold-line\">{}\n</span>",
+                escape(line)
+            ));
             copy.push(line);
         } else {
-            rows.push(escape(line));
+            rows.push(format!("{}\n", escape(line)));
             copy.push(line);
         }
     }
-    let class = if folded == 0 { "" } else { " has-fold" };
     let toggle = if folded == 0 {
         String::new()
     } else {
         format!(
-            "<button class=\"fold-toggle\" type=\"button\">▶ {folded} folded line{}</button>",
+            "<button class=\"fold-toggle\" type=\"button\" aria-expanded=\"false\" aria-controls=\"code-{index}\" hidden>{folded} folded line{}</button>",
             if folded == 1 { "" } else { "s" }
         )
     };
     let language = if example.language.is_empty() {
-        "code"
+        "Code"
     } else {
         &example.language
     };
     format!(
-        "<div class=\"panel code{class}\"><span class=\"ptitle\"><b>{}</b></span><button class=\"copy\" type=\"button\" data-copy=\"{}\">copy</button>{toggle}<pre><code>{}</code></pre></div>",
+        "<div class=\"code\"><div class=\"code-head\"><span class=\"code-language\">{}</span>{toggle}<button class=\"copy\" type=\"button\" data-copy=\"{}\" hidden>Copy code</button></div><p class=\"code-status\" role=\"status\"></p><pre id=\"code-{index}\"><code>{}</code></pre></div>",
         escape(language),
         escape(copy.join("\n").trim_matches('\n')),
-        rows.join("\n")
+        rows.concat()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshots_resolve_from_nested_published_routes() -> Result<()> {
+        let site = Site::load(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()?,
+        )?;
+        let page = site.by_source(Path::new("quick-start/app.md")).unwrap();
+        let html = page.markdown.render(&site, page)?;
+        for img in ["app-text.png", "app-helpers.png", "app-run.png"] {
+            let (width, height) = png_dimensions(&site.docs.join("assets").join(img))?;
+            assert!(html.contains(&format!(
+                "<img src=\"../../assets/{img}\" width=\"{width}\" height=\"{height}\" loading=\"lazy\""
+            )));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn folded_examples_expose_a_control_and_keep_the_full_copy_text() {
+        let html = code(
+            &Example {
+                language: "sh".into(),
+                content: "echo first\n~ echo details\necho last".into(),
+                line: 1,
+            },
+            3,
+        );
+        assert!(
+            html.contains("aria-expanded=\"false\" aria-controls=\"code-3\" hidden>1 folded line")
+        );
+        assert!(html.contains("<pre id=\"code-3\"><code>echo first\n<span class=\"fold-line\">echo details\n</span>echo last"));
+        assert!(html.contains("data-copy=\"echo first\necho details\necho last\""));
+    }
 }

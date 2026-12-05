@@ -22,6 +22,7 @@ After a run ends, read its **outcome** to see whether the result passed final va
 
 - Press **Up** or **Down** to select a text. The watcher keeps your selection when the list updates.
 - Press **f** to follow the active text again.
+- Press **r** to refresh the run list and details immediately.
 - Press **j** to scroll down through the selected text's details. Press **k** to scroll up.
 - Press **q** to close the watcher. The run continues.
 

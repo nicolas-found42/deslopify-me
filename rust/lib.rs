@@ -129,8 +129,8 @@ macro_rules! command_main {
 }
 
 pub fn main_for(name: &str) -> i32 {
-    // The observer only needs the policy when it renders parameter labels.
-    if name != "observe"
+    // The observer and Studio validate the policy when their operation needs it.
+    if !matches!(name, "observe" | "deslop")
         && let Err(error) = battery::active_policy()
     {
         output::print_stderr(format_args!("Invalid acceptance policy: {error}"));

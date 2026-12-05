@@ -98,7 +98,7 @@ Specific contextual vocabulary. Floor **0.30** (proxy corpus floor). Kind: [loca
 
 - **A defect:** A flagged or canned word is replaceable generic inflation rather than a technical term, proper name, allowed term or source-specific meaning.
 - **Not a defect:** Technical senses (financial leverage, robust regression, test harness), proper names, explicitly allowed terms and a single context-justified use.
-- **Fix:** Replace the stock word with a plain word for the same property ('game-changer' -> 'made a big difference', 'a seamless, robust way' -> 'a simple, reliable way'). Keep allowed and technical terms.
+- **Fix:** Replace the stock word with a plain word for the same property. For example, change `a seamless, robust way` to `a simple, reliable way`. Keep allowed and technical terms.
 
 ### `plain`
 
@@ -300,7 +300,7 @@ Supported significance. Floor **0.30** (proxy corpus floor). Kind: [judged](../l
 
 - **A defect:** Unsupported promotional significance inflates a claim beyond what the source supports.
 - **Not a defect:** Documented comparisons, measured results and attributed opinions from the source.
-- **Fix:** Restate stacked promotional adjectives as one plain word for the same property, or drop them when nothing else in the text relies on them; keep an evaluation that is the point (a verdict, recommendation, ranking or comparison), said plainly ('absolute game-changer' -> 'made a big difference', 'one of the most pressing' stays).
+- **Fix:** Restate stacked promotional adjectives as one plain word for the same property, or drop them when nothing else in the text relies on them. Keep a verdict, recommendation, ranking or comparison if it is the point. For example, `a remarkable and outstanding improvement` becomes `an improvement`, and `one of the most pressing` stays.
 
 ### `pep`
 

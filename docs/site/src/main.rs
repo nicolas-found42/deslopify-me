@@ -13,6 +13,7 @@ use markup::Markdown;
 
 const REPO: &str = "https://github.com/nicolas-found42/deslopify-me";
 const SITE: &str = "https://nicolas-found42.github.io/deslopify-me/";
+const SITE_PATH: &str = "/deslopify-me/";
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 struct Page {
@@ -99,17 +100,32 @@ impl Site {
                 } else {
                     format!("{}/", stem.strip_suffix("/index").unwrap_or(stem))
                 };
-                let aliases = redirects
-                    .iter()
-                    .filter_map(|(old, new)| {
-                        let (target, anchor) = new.split_once('#')?;
-                        let (_, alias) = old.split_once('#')?;
-                        (url == target).then(|| (alias.to_owned(), anchor.to_owned()))
-                    })
-                    .collect();
                 let body = fs::read_to_string(docs.join(source))
                     .map_err(|error| format!("{source}: {error}"))?;
                 let markdown = Markdown::parse(&body);
+                let aliases = redirects
+                    .iter()
+                    .filter_map(|(old, new)| {
+                        let (source, alias) = old.split_once('#')?;
+                        let (target, anchor) = new.split_once('#').unwrap_or((new, ""));
+                        if url != target {
+                            return None;
+                        }
+                        let anchor = if anchor.is_empty() {
+                            if url != source {
+                                return None;
+                            }
+                            &markdown
+                                .headings
+                                .iter()
+                                .find(|heading| heading.level == 1)?
+                                .id
+                        } else {
+                            anchor
+                        };
+                        Some((alias.to_owned(), anchor.to_owned()))
+                    })
+                    .collect();
                 pages.push(Page {
                     source,
                     section,
@@ -159,16 +175,19 @@ impl Site {
         } else {
             format!("#{fragment}")
         };
-        if let Ok(relative) = target.strip_prefix(&self.docs)
-            && let Some(there) = self.by_source(relative)
-        {
+        if let Ok(relative) = target.strip_prefix(&self.docs) {
             let prefix = page.up();
-            let out = format!("{prefix}{}", there.url);
-            return if out.is_empty() {
-                format!("./{fragment}")
-            } else {
-                format!("{out}{fragment}")
-            };
+            if relative.starts_with("assets") {
+                return format!("{prefix}{}{fragment}", relative.display());
+            }
+            if let Some(there) = self.by_source(relative) {
+                let out = format!("{prefix}{}", there.url);
+                return if out.is_empty() {
+                    format!("./{fragment}")
+                } else {
+                    format!("{out}{fragment}")
+                };
+            }
         }
         if let Ok(relative) = target.strip_prefix(&self.root) {
             let mode = if target.is_dir() { "tree" } else { "blob" };
@@ -216,30 +235,25 @@ impl Site {
         for (index, page) in self.pages.iter().enumerate() {
             let body = page.markdown.render(self, page)?;
             let file = output.join(&page.url).join("index.html");
-            write_generated(&output, &file, template::page(self, index, &body))?;
+            write_generated(&output, &file, template::page(self, Some(index), &body))?;
         }
         for (old, new) in &self.redirects {
             if old.contains('#') {
                 continue;
             }
             let file = output.join(old).join("index.html");
-            let target = format!("{}{new}", "../".repeat(old.matches('/').count()));
-            write_generated(
-                &output,
-                &file,
-                format!(
-                    "<!doctype html><meta charset=\"utf-8\"><title>Moved</title><link rel=\"canonical\" href=\"{target}\"><meta http-equiv=\"refresh\" content=\"0; url={target}\"><a href=\"{target}\">moved here</a>\n"
-                ),
-            )?;
+            write_generated(&output, &file, template::redirect(self, old, new))?;
         }
         write_generated(&output, &output.join(".nojekyll"), "")?;
-        let index = fs::read_to_string(output.join("index.html"))?;
         write_generated(
             &output,
             &output.join("404.html"),
-            index.replace(
-                "<title>deslopify-me</title>",
-                "<title>Not found · deslopify-me</title><base href=\"/deslopify-me/\">",
+            template::page(
+                self,
+                None,
+                &format!(
+                    "<h1>Page not found</h1><p><a href=\"{SITE_PATH}\">Go to the documentation home page</a> or choose a page from the navigation.</p>"
+                ),
             ),
         )?;
         println!("built {} pages into {}", self.pages.len(), out.display());

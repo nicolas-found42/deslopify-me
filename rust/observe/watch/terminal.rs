@@ -1,8 +1,8 @@
 //! Compose one terminal frame for the watcher, then write only the changed rows.
 
 use crate::terminal::{
-    AMBER, BACKGROUND, FOCUS, INK, LIGHT, MINT, MUTED, PAPER, PAPER_MUTED, PAPER_RULE, Palette,
-    RULE, SURFACE, Screen, ScrollRow, ScrollThumb, cell_prefix, set_tty_output_flags,
+    AMBER, BACKGROUND, ERROR, FOCUS, INK, LIGHT, MINT, MUTED, PAPER, PAPER_MUTED, PAPER_RULE,
+    Palette, RULE, SURFACE, Screen, ScrollRow, ScrollThumb, cell_prefix, set_tty_output_flags,
     tty_attributes,
 };
 use crossterm::SynchronizedUpdate;
@@ -18,20 +18,27 @@ use super::{DraftPreview, TextRun, Watcher};
 
 const RESET: &str = "\x1b[0m";
 const NOTICE_DURATION: Duration = Duration::from_secs(5);
-const ERROR: Color = Color::Rgb {
-    r: 247,
-    g: 152,
-    b: 151,
-};
 
-struct Painter(Palette);
+struct Painter(Option<Palette>);
 
 impl Painter {
+    fn from_environment() -> Self {
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+        Self((!no_color).then(Palette::from_environment))
+    }
+
     fn styled(&self, text: &str, bold: bool, fg: Color, bg: Color) -> String {
         if text.is_empty() {
             return String::new();
         }
-        let [foreground, background] = self.0.parameters(fg, bg);
+        let Some(palette) = self.0 else {
+            return if bold {
+                format!("\x1b[1m{text}{RESET}")
+            } else {
+                text.to_owned()
+            };
+        };
+        let [foreground, background] = palette.parameters(fg, bg);
         let foreground = foreground.as_deref().unwrap_or("39");
         let background = background.as_deref().unwrap_or("49");
         let weight = if bold { "1;" } else { "" };
@@ -180,7 +187,7 @@ impl Layout {
     fn list_offset(&self, watcher: &Watcher<'_>) -> usize {
         list_offset(
             watcher.list_scroll,
-            watcher.selected,
+            watcher.selected.filter(|_| !watcher.list_scrolled),
             watcher.data.len(),
             self.list.height,
         )
@@ -190,6 +197,12 @@ impl Layout {
         self.list
             .row_at(x, y)
             .map(|row| self.list_offset(watcher) + row)
+    }
+
+    pub(super) fn contains_details(&self, column: usize, row: usize) -> bool {
+        let x = self.split.map_or(0, |rail| rail + 1);
+        (x..x + self.detail_width).contains(&column)
+            && (self.detail_start..self.detail_start + self.detail_height).contains(&row)
     }
 }
 
@@ -503,15 +516,23 @@ fn footer_row(painter: &Painter, width: usize, notice: bool) -> String {
         ("↑↓", "Choose run"),
         ("j/k", "Scroll details"),
         ("f", "Follow active"),
+        ("r", "Refresh now"),
         ("q", "Close"),
     ];
     let compact = [
         ("↑↓", "Run"),
         ("j/k", "View"),
         ("f", "Follow"),
+        ("r", "Refresh"),
         ("q", "Close"),
     ];
-    let narrow = [("↑↓", ""), ("j/k", ""), ("f", ""), ("q", "Close")];
+    let narrow = [
+        ("↑↓", ""),
+        ("j/k", ""),
+        ("f", ""),
+        ("r", ""),
+        ("q", "Close"),
+    ];
     let width_of = |(key, label): (&str, &str)| {
         key.width()
             + if label.is_empty() {
@@ -524,7 +545,7 @@ fn footer_row(painter: &Painter, width: usize, notice: bool) -> String {
         [(expanded, 2), (compact, 0), (narrow, 0)]
             .into_iter()
             .find(|(hints, pad)| {
-                hints.iter().copied().map(width_of).sum::<usize>() + 4 * pad + 5 <= width
+                hints.iter().copied().map(width_of).sum::<usize>() + hints.len() * (pad + 1) < width
             })
     else {
         return painter.line("q Close", width, MINT, SURFACE);
@@ -607,7 +628,7 @@ impl Terminal {
         })?;
         Ok(Self {
             screen,
-            painter: Painter(Palette::from_environment()),
+            painter: Painter::from_environment(),
             previous: None,
             quit_notice: None,
         })
@@ -705,7 +726,7 @@ mod tests {
         .unwrap();
         let mut watcher = Watcher::new(&scratch.0).unwrap();
         watcher.select(2);
-        let painter = Painter(Palette::from_environment());
+        let painter = Painter::from_environment();
 
         for width in [1, 2, 3, 16, 24, 35, 80, 95, 96, 116, 132] {
             for height in [1, 2, 3, 5, 8, 9, 16, 24] {
@@ -733,7 +754,7 @@ mod tests {
     fn watcher_repaints_only_changed_rows_and_reflows_once_on_resize() {
         let scratch = crate::test_support::Scratch::new("watch-delta");
         let mut watcher = Watcher::new(&scratch.0).unwrap();
-        let painter = Painter(Palette::from_environment());
+        let painter = Painter::from_environment();
         let first = Draw::measure(84, 20, &mut watcher, &painter, false).unwrap();
         let idle = Draw::measure(84, 20, &mut watcher, &painter, false).unwrap();
         assert!(idle.delta(Some(&first)).is_empty());

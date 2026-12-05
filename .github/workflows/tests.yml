@@ -25,19 +25,14 @@ jobs:
         run: |
           cargo install --locked --path . --root "$RUNNER_TEMP/deslop-install"
           cd "$RUNNER_TEMP"
-          for tool in deslop-observe deslop-bench deslop-calibrate deslop-make-battery deslop-corpus-floors; do
+          for tool in deslop deslop-api deslop-observe deslop-bench deslop-calibrate deslop-make-battery deslop-corpus-floors; do
             "$RUNNER_TEMP/deslop-install/bin/$tool" --help
           done
-          if "$RUNNER_TEMP/deslop-install/bin/deslop" --help; then
-            exit 1
-          else
-            test "$?" -eq 2
-          fi
           DESLOP_API_TOKEN=installed-api-fixture-token-not-a-secret DESLOP_API_PORT=0 \
             "$RUNNER_TEMP/deslop-install/bin/deslop-api" > deslop-api.log 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid"; wait "$api_pid"' EXIT
-          for attempt in {1..40}; do
+          for _ in {1..40}; do
             address=$(sed -n 's/^Deslop API listening on //p' deslop-api.log)
             if [ -n "$address" ] && curl --fail --silent "$address/v1/health" \
               -H 'Authorization: Bearer installed-api-fixture-token-not-a-secret'; then
