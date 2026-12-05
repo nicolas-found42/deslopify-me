@@ -8,7 +8,10 @@ use crate::{
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
 };
 
@@ -22,6 +25,7 @@ pub enum TestStatus {
 
 type Lookup = Receiver<Result<Option<ModelInfo>, ClientError>>;
 type Readiness = Receiver<Result<Vec<ProviderReadiness>, ClientError>>;
+const MAX_TEST_WORKERS: usize = 8;
 
 pub struct Setup {
     pub team: Vec<Member>,
@@ -43,11 +47,14 @@ impl Setup {
         let mut fallback: Option<Member> =
             serde_json::from_value(settings["escalate"].clone()).unwrap_or_default();
         providers::normalize_reasoning(&mut team, fallback.as_mut());
-        if let Some(member) = &fallback {
-            let spec = member.spec();
-            for copy in team.iter_mut().filter(|copy| copy.spec() == spec) {
-                *copy = member.clone();
-            }
+        // A run uses the last entry for each model. Keep older saved copies in sync.
+        let effective: HashMap<_, _> = team
+            .iter()
+            .chain(fallback.iter())
+            .map(|member| (member.spec(), member.clone()))
+            .collect();
+        for member in &mut team {
+            *member = effective[&member.spec()].clone();
         }
         Self {
             team,
@@ -90,8 +97,12 @@ impl Setup {
         self.readiness.get(id)
     }
 
+    pub fn checking_readiness(&self) -> bool {
+        self.pending_readiness.is_some()
+    }
+
     pub fn refresh_readiness(&mut self, client: Client) {
-        if self.pending_readiness.is_some() {
+        if self.checking_readiness() {
             return;
         }
         self.readiness_error = None;
@@ -248,22 +259,35 @@ impl Setup {
         self.checks.is_some()
     }
 
-    /// Ask the service to test each unique helper in parallel.
+    /// Ask the service to test each unique helper with limited concurrency.
     pub fn test_team(&mut self, client: &Client) {
-        let (send, receive) = mpsc::channel();
-        for member in self.unique_members() {
+        let members = self.unique_members();
+        for member in &members {
             self.status.insert(member.spec(), TestStatus::Testing);
+        }
+        let workers = members.len().min(MAX_TEST_WORKERS);
+        let queue = Arc::new(Mutex::new(members.into_iter()));
+        let (send, receive) = mpsc::channel();
+        for _ in 0..workers {
+            let queue = Arc::clone(&queue);
             let send = send.clone();
             let client = client.clone();
-            thread::spawn(move || {
-                let status =
-                    client
-                        .test_helper(&member)
-                        .unwrap_or_else(|error| HelperTest::Failed {
-                            headline: "Could not test this helper.".into(),
-                            detail: error.to_string(),
-                        });
-                let _ = send.send((member, status));
+            // A failed spawn leaves the queue available to the workers that did start.
+            let _ = thread::Builder::new().spawn(move || {
+                loop {
+                    let member = queue.lock().expect("helper test queue").next();
+                    let Some(member) = member else { break };
+                    let status =
+                        client
+                            .test_helper(&member)
+                            .unwrap_or_else(|error| HelperTest::Failed {
+                                headline: "Could not test this helper.".into(),
+                                detail: error.to_string(),
+                            });
+                    if send.send((member, status)).is_err() {
+                        break;
+                    }
+                }
             });
         }
         self.checks = Some(receive);
@@ -278,25 +302,20 @@ impl Setup {
                 result => {
                     self.pending_readiness = None;
                     changed = true;
+                    self.readiness.clear();
                     match result {
                         Ok(Ok(status)) => {
                             self.readiness =
                                 status.into_iter().map(|p| (p.id.clone(), p)).collect();
                         }
-                        Ok(Err(ClientError::Transport(_) | ClientError::InvalidResponse(_))) => {
+                        Ok(Err(ClientError::Http { message, .. })) => {
+                            self.readiness_error = Some(message);
+                        }
+                        _ => {
                             self.readiness_error = Some(
-                                "Could not check helper connections. Copy your draft before reopening Studio."
+                                "Could not check provider setup. Make sure the editing service is running, then check again."
                                     .into(),
                             );
-                        }
-                        Ok(Err(error)) => {
-                            self.readiness_error = Some(format!(
-                                "{error} Copy your draft before reopening Studio with the corrected settings."
-                            ));
-                        }
-                        Err(_) => {
-                            self.readiness_error =
-                                Some("Could not check helper connections. Select Test my helpers to try again.".into())
                         }
                     }
                 }
@@ -316,6 +335,13 @@ impl Setup {
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     self.checks = None;
+                    for status in self.status.values_mut() {
+                        if *status == TestStatus::Testing {
+                            *status = TestStatus::Finished(HelperTest::Skipped {
+                                reason: "The test did not finish. Test your helpers again.".into(),
+                            });
+                        }
+                    }
                     changed = true;
                 }
             }
@@ -359,6 +385,11 @@ impl Setup {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{
+        net::TcpListener,
+        sync::atomic::{AtomicUsize, Ordering},
+        time::{Duration, Instant},
+    };
 
     fn priced(spec: &str) -> Member {
         Member::from_spec(spec).with_price(Some(0.1), Some(0.2), false)
@@ -380,6 +411,141 @@ mod tests {
                 .all(|member| member.price_in == Some(0.0))
         );
         assert_eq!(setup.unique_members().len(), 1);
+    }
+
+    #[test]
+    fn legacy_copies_use_the_effective_price_for_display_validation_and_testing() {
+        let first = Member::from_spec("groq:writer");
+        let last = priced("groq:writer");
+        let settings = runner::editing_settings(&[first, last.clone()], None);
+        let setup = Setup::new(&settings);
+
+        assert_eq!(setup.team, vec![last.clone(), last.clone()]);
+        assert!(setup.problems("A draft.").is_empty());
+        assert_eq!(setup.unique_members(), vec![last.clone()]);
+        assert_eq!(setup.known(&last.spec()), Some(&last));
+    }
+
+    #[test]
+    fn a_failed_readiness_refresh_clears_the_previous_connection_result() {
+        let settings = runner::editing_settings(&[], None);
+        let mut setup = Setup::new(&settings);
+        let provider = providers::OPENROUTER;
+        setup.readiness.insert(
+            provider.into(),
+            ProviderReadiness {
+                id: provider.into(),
+                connection: "configured".into(),
+                problem: None,
+                sign_in_help: None,
+            },
+        );
+        let (send, receive) = mpsc::channel();
+        setup.pending_readiness = Some(receive);
+        drop(send);
+
+        assert!(setup.poll());
+        assert!(!setup.checking_readiness());
+        assert!(setup.provider(provider).is_none());
+        assert!(setup.readiness_error.unwrap().contains("check again"));
+    }
+
+    #[test]
+    fn an_interrupted_test_finishes_without_overwriting_completed_results() {
+        let completed = priced("groq:completed");
+        let interrupted = priced("groq:interrupted");
+        let settings = runner::editing_settings(&[completed.clone(), interrupted.clone()], None);
+        let mut setup = Setup::new(&settings);
+        for member in [&completed, &interrupted] {
+            setup.status.insert(member.spec(), TestStatus::Testing);
+        }
+        let (send, receive) = mpsc::channel();
+        setup.checks = Some(receive);
+        let passed = HelperTest::Passed {
+            seconds: 0.2,
+            words: 3,
+        };
+        send.send((completed.clone(), passed.clone())).unwrap();
+        drop(send);
+
+        assert!(setup.poll());
+        assert!(!setup.testing());
+        assert_eq!(
+            setup.status[&completed.spec()],
+            TestStatus::Finished(passed)
+        );
+        assert!(matches!(
+            &setup.status[&interrupted.spec()],
+            TestStatus::Finished(HelperTest::Skipped { reason }) if reason.contains("did not finish")
+        ));
+    }
+
+    #[test]
+    fn a_large_team_tests_every_helper_with_bounded_concurrency() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (stop, stop_requested) = tokio::sync::oneshot::channel::<()>();
+        let server = {
+            let peak = Arc::clone(&peak);
+            thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let app = axum::Router::new().route(
+                            "/v1/helpers/test",
+                            axum::routing::post(move || {
+                                let active = Arc::clone(&active);
+                                let peak = Arc::clone(&peak);
+                                async move {
+                                    let count = active.fetch_add(1, Ordering::Relaxed) + 1;
+                                    peak.fetch_max(count, Ordering::Relaxed);
+                                    tokio::time::sleep(Duration::from_millis(25)).await;
+                                    active.fetch_sub(1, Ordering::Relaxed);
+                                    axum::Json(HelperTest::Passed {
+                                        seconds: 0.025,
+                                        words: 3,
+                                    })
+                                }
+                            }),
+                        );
+                        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                        axum::serve(listener, app)
+                            .with_graceful_shutdown(async {
+                                let _ = stop_requested.await;
+                            })
+                            .await
+                            .unwrap();
+                    });
+            })
+        };
+        let members: Vec<_> = (0..MAX_TEST_WORKERS + 3)
+            .map(|i| priced(&format!("groq:writer-{i}")))
+            .collect();
+        let mut setup = Setup::new(&runner::editing_settings(&members, None));
+        let client = Client::new(&address, "fixture-token").unwrap();
+        setup.test_team(&client);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while setup.testing() {
+            assert!(Instant::now() < deadline, "the team test did not finish");
+            setup.poll();
+            thread::sleep(Duration::from_millis(2));
+        }
+        stop.send(()).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(setup.status.len(), members.len());
+        assert!(
+            setup
+                .status
+                .values()
+                .all(|status| matches!(status, TestStatus::Finished(HelperTest::Passed { .. })))
+        );
+        assert!((1..=MAX_TEST_WORKERS).contains(&peak.load(Ordering::Relaxed)));
     }
 
     #[test]

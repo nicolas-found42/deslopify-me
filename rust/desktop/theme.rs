@@ -524,8 +524,16 @@ pub fn sheet<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui
 }
 
 pub fn title(ui: &mut egui::Ui, text: &str) {
+    title_at(ui, text, 38.0);
+}
+
+pub(super) fn compact_title(ui: &mut egui::Ui, text: &str) {
+    title_at(ui, text, 30.0);
+}
+
+fn title_at(ui: &mut egui::Ui, text: &str, size: f32) {
     let colors = colors(ui);
-    let response = ui.label(RichText::new(text).font(manuscript(38.0)).color(colors.ink));
+    let response = ui.label(RichText::new(text).font(manuscript(size)).color(colors.ink));
     response.ctx.accesskit_node_builder(response.id, |node| {
         node.set_role(Role::Heading);
         node.set_level(1);
@@ -591,11 +599,14 @@ pub fn dialog_with_spotlight<T>(
     let area = egui::Modal::default_area(id).accessible_name(title);
     let modal = egui::Modal::new(id).area(area);
     let body = |ui: &mut egui::Ui| {
+        let max_height = (screen.height() - 30.0).max(44.0);
         ui.set_width((screen.width() - 32.0).clamp(40.0, max_width));
+        // The area defaults to its previous height. Let a longer result set grow up to the viewport limit.
+        ui.set_max_height(max_height);
         visible_scrollbars(ui);
         egui::ScrollArea::vertical()
             .animated(false)
-            .max_height((screen.height() - 30.0).max(44.0))
+            .max_height(max_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 heading(ui, title);

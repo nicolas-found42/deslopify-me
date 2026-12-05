@@ -33,8 +33,8 @@ pub const EXPLAIN: &[Explanation] = &[
     explain(
         "stage2",
         "Step 2 · Your helpers",
-        "Helpers are AI models that suggest rewrites. You choose which ones, how hard they think, and what they cost.",
-        "Several helpers from different providers usually beat one expensive one, and the app counts every cent.",
+        "Helpers are AI models that suggest rewrites. Choose which models to use, then check their prices and thinking levels.",
+        "Studio saves your team as you work. You can test that each helper responds before you start.",
     ),
     explain(
         "stage3",
@@ -129,8 +129,8 @@ pub const EXPLAIN: &[Explanation] = &[
     explain(
         "backup",
         "Backup helper",
-        "A stronger model that edits single sentences when a part has been stuck for two rounds.",
-        "It usually costs more, so it is called only when needed.",
+        "An optional model that edits one sentence at a time after a part goes two rounds without progress.",
+        "It runs only when a part is stuck, so you can save a more expensive model for those edits.",
     ),
     explain(
         "best",

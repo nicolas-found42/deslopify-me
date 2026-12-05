@@ -37,16 +37,32 @@ pub(in crate::desktop) struct PriceEdit {
 
 impl Studio {
     pub(in crate::desktop) fn helpers_stage(&mut self, ui: &mut egui::Ui) {
-        const INTRO: &str = "Each helper suggests rewrites. A separate checker judges them, so helpers never approve their own work. Your team is remembered for next time.";
+        const INTRO: &str = "Choose one or more models to suggest rewrites. A separate checker evaluates their edits.";
         let colors = theme::colors(ui);
         let locked = self.running();
         let short = theme::is_short_workspace(ui);
-        ui.horizontal_wrapped(|ui| {
-            theme::title(ui, "Your helpers");
-            if !short {
-                self.term(ui, "what is a helper?", "helper");
-            }
-        });
+        let add = ui
+            .horizontal_wrapped(|ui| {
+                if ui.available_width() < 330.0 {
+                    theme::compact_title(ui, "Your helpers");
+                } else {
+                    theme::title(ui, "Your helpers");
+                }
+                let add = ui
+                    .scope_builder(
+                        egui::UiBuilder::new().scope_id(egui::Id::unique("studio-add-helper")),
+                        |ui| ui.add_enabled(!locked, theme::primary("Add helpers", colors.accent)),
+                    )
+                    .inner;
+                if add.clicked() {
+                    self.act(ui.ctx(), Action::AddHelpers);
+                }
+                if !short {
+                    self.term(ui, "what is a helper?", "helper");
+                }
+                add
+            })
+            .inner;
         if !short {
             theme::caption(ui, INTRO);
         }
@@ -55,45 +71,56 @@ impl Studio {
             let retry = self.has_unconfirmed_start() && !locked;
             let problems = self.setup.problems(&self.draft.text);
             theme::heading(ui, "Ready to start?");
-            ui.horizontal_wrapped(|ui| {
-                let start = ui.add_enabled(
-                    (problems.is_empty() || retry) && !locked,
-                    theme::primary(if retry { "Retry start" } else { "Start" }, colors.success),
-                );
-                if start.clicked() {
-                    self.act(ui.ctx(), Action::Start);
-                }
-
-                let testing = self.setup.testing();
-                let test = egui::Button::new(if testing {
-                    "Testing…"
-                } else {
-                    "Test my helpers"
-                });
-                if ui
-                    .add_enabled(!testing && !self.setup.unique_members().is_empty(), test)
-                    .on_hover_text(
-                        "Optional. Each helper edits a short sentence to check that it responds.",
-                    )
-                    .clicked()
-                {
-                    self.act(ui.ctx(), Action::TestHelpers);
-                }
-                if locked {
-                    theme::status(
-                        ui,
-                        if self.snapshot.is_some() {
-                            "An editing run is in progress."
-                        } else {
-                            "Starting the editing run…"
-                        },
-                        colors.soft,
-                        false,
+            let test = ui
+                .horizontal_wrapped(|ui| {
+                    let start = ui.add_enabled(
+                        (problems.is_empty() || retry) && !locked && self.price_edit.is_none(),
+                        theme::primary(if retry { "Retry start" } else { "Start" }, colors.success),
                     );
-                }
+                    if start.clicked() {
+                        self.act(ui.ctx(), Action::Start);
+                    }
+
+                    let testing = self.setup.testing();
+                    let test = egui::Button::new(if testing {
+                        "Testing…"
+                    } else {
+                        "Test my helpers"
+                    });
+                    let test = ui.add_enabled(
+                        !locked && !testing && !self.setup.unique_members().is_empty(),
+                        test,
+                    );
+                    if test.clicked() {
+                        self.act(ui.ctx(), Action::TestHelpers);
+                    }
+                    if locked {
+                        theme::status(
+                            ui,
+                            if self.snapshot.is_some() {
+                                "An editing run is in progress."
+                            } else {
+                                "Starting the editing run…"
+                            },
+                            colors.soft,
+                            false,
+                        );
+                    }
+                    test
+                })
+                .inner;
+            let disclosure =
+                "Providers may charge for tests. Each distinct helper gets a sample sentence.";
+            let disclosure =
+                ui.add(egui::Label::new(RichText::new(disclosure).color(colors.soft)).wrap());
+            ui.ctx().accesskit_node_builder(test.id, |node| {
+                node.set_described_by([disclosure.id.accesskit_id()]);
             });
             if retry && self.start_problem.is_none() {
                 theme::caption(ui, "Retry start uses the previous draft and helpers.");
+            }
+            if self.price_edit.is_some() {
+                theme::caption(ui, "Save or cancel the price change before starting.");
             }
             if !retry && !problems.is_empty() && self.run.is_none() {
                 ui.add_space(4.0);
@@ -113,31 +140,24 @@ impl Studio {
         }
         let mut remove = None;
         let count = self.setup.team.len();
-        theme::columns(ui, "helper-team", count + 1, 2, 315.0, |ui, index| {
+        if count < 2 {
+            theme::caption(ui, "You can choose models from more than one provider.");
+        }
+        theme::columns(ui, "helper-team", count, 2, 315.0, |ui, index| {
             if let Some(member) = self.setup.team.get(index).cloned() {
                 theme::card(ui, |ui| {
                     if self.member_card(ui, &member, locked, Some(index)) {
                         remove = Some(index);
                     }
                 });
-            } else {
-                theme::card_with(ui, colors.accent_wash, colors.line, |ui| {
-                    if ui
-                        .add_enabled(!locked, egui::Button::new("Add a helper"))
-                        .clicked()
-                    {
-                        self.act(ui.ctx(), Action::AddHelpers);
-                    }
-                    theme::caption(
-                        ui,
-                        "Tip: two or three helpers from different providers work well together.",
-                    );
-                });
             }
         });
         if let Some(index) = remove {
             self.setup.remove(index);
             self.save_team();
+            if !ui.input(|input| input.pointer.any_released()) {
+                add.request_focus();
+            }
         }
         ui.add_space(8.0);
         theme::columns(ui, "helper-settings", 2, 2, 265.0, |ui, index| {
@@ -154,10 +174,22 @@ impl Studio {
                                 ui,
                                 "Steps in after two rounds without progress, one sentence at a time.",
                             );
-                            if ui
-                                .add_enabled(!locked, egui::Button::new("Choose a backup helper"))
-                                .clicked()
-                            {
+                            let chooser = ui
+                                .scope_builder(
+                                    egui::UiBuilder::new()
+                                        .scope_id(egui::Id::unique("studio-backup-chooser")),
+                                    |ui| {
+                                        ui.add_enabled(
+                                            !locked,
+                                            egui::Button::new("Choose a backup helper"),
+                                        )
+                                    },
+                                )
+                                .inner;
+                            if std::mem::take(&mut self.focus_backup_chooser) {
+                                chooser.request_focus();
+                            }
+                            if chooser.clicked() {
                                 self.act(ui.ctx(), Action::ChooseBackup);
                             }
                         }
@@ -166,25 +198,31 @@ impl Studio {
                 _ => {
                     self.term(ui, "Checker", "checker");
                     ui.label(RichText::new("TypeSafe Jev via OpenRouter").color(colors.accent));
-                    match self.setup.provider(providers::OPENROUTER) {
-                        Some(status) => {
-                            if let Some(problem) = &status.problem {
-                                theme::status(ui, problem, colors.warning, false);
-                            } else {
-                                ui.label(
-                                    RichText::new(
-                                        "OpenRouter key configured in the editing service",
-                                    )
-                                    .color(colors.success),
-                                );
-                            }
-                        }
-                        None => theme::caption(
-                            ui,
-                            self.setup.readiness_error.as_deref().unwrap_or(
-                                "The editing service checks credentials when you start.",
+                    let checking = self.setup.checking_readiness();
+                    if checking {
+                        theme::status(ui, "Checking provider setup…", colors.soft, false);
+                    } else if let Some(error) = &self.setup.readiness_error {
+                        theme::status(ui, error, colors.error, false);
+                    } else if let Some(status) = self.setup.provider(providers::OPENROUTER) {
+                        let (message, ink) = status.problem.as_deref().map_or(
+                            (
+                                "OpenRouter key configured in the editing service",
+                                colors.success,
                             ),
-                        ),
+                            |problem| (problem, colors.warning),
+                        );
+                        theme::status(ui, message, ink, false);
+                    } else {
+                        theme::caption(
+                            ui,
+                            "The checker needs an OpenRouter key in the editing service.",
+                        );
+                    }
+                    if ui
+                        .add_enabled(!checking, egui::Button::new("Check provider setup"))
+                        .clicked()
+                    {
+                        self.check_connections();
                     }
                     self.term(ui, "Checker cost", "cost");
                 }
@@ -202,22 +240,32 @@ impl Studio {
     ) -> bool {
         let colors = theme::colors(ui);
         let spec = member.spec();
+        let short = providers::short(&spec);
+        let name = if let Some(index) = index {
+            format!("{short} · helper {}", index + 1)
+        } else {
+            format!("{short} · backup helper")
+        };
         let mut remove = false;
         let provider = providers::provider(&member.provider);
+        let can_change_team = !locked && self.price_edit.is_none();
         ui.horizontal_wrapped(|ui| {
             let (dot, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
             ui.painter()
                 .circle_filled(dot.center(), 14.0, theme::writer_color(&spec));
             ui.vertical(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(providers::short(&spec))
-                            .size(15.5)
-                            .strong()
-                            .color(colors.ink),
-                    )
-                    .wrap(),
+                let title = ui.add(
+                    egui::Label::new(RichText::new(&short).size(15.5).strong().color(colors.ink))
+                        .wrap(),
                 );
+                ui.ctx().accesskit_node_builder(title.id, |node| {
+                    node.set_role(egui::Role::Heading);
+                    node.set_level(2);
+                    node.set_label(&name);
+                });
+                if member.model.contains('/') {
+                    ui.add(egui::Label::new(theme::small(&member.model)).wrap());
+                }
                 let label = provider.map_or(member.provider.as_str(), |p| p.label);
                 let caption = self.setup.provider(&member.provider).map_or_else(
                     || label.to_owned(),
@@ -230,21 +278,21 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             if index.is_none()
                 && ui
-                    .add_enabled(!locked, egui::Button::new("Change"))
-                    .accessible_name(format!("Change backup helper {}", providers::short(&spec)))
+                    .add_enabled(can_change_team, egui::Button::new("Change"))
+                    .accessible_name(format!("Change backup helper {short}"))
                     .clicked()
             {
                 self.act(ui.ctx(), Action::ChooseBackup);
             }
             let label = if index.is_some() { "Remove" } else { "Clear" };
-            if ui
-                .add_enabled(!locked, egui::Button::new(label))
-                .accessible_name(format!("{label} {}", providers::short(&spec)))
-                .clicked()
-            {
+            let action = ui
+                .add_enabled(can_change_team, egui::Button::new(label))
+                .accessible_name(format!("{label} {name}"));
+            if action.clicked() {
                 if index.is_some() {
                     remove = true;
                 } else {
+                    self.focus_backup_chooser = action.has_focus();
                     self.setup.set_fallback(None);
                     self.save_team();
                 }
@@ -252,9 +300,9 @@ impl Studio {
         });
         ui.separator();
         self.term(ui, "Thinking", "effort");
-        self.effort_control(ui, member, locked);
+        self.effort_control(ui, member, &name, locked);
         self.term(ui, "Price", "cost");
-        self.price_control(ui, member, locked, index.is_none());
+        self.price_control(ui, member, &name, locked, index);
         theme::eyebrow(ui, "Connection");
         let (text, ink) = match self.setup.status.get(&spec) {
             Some(TestStatus::Testing) => ("Testing…".to_owned(), colors.accent),
@@ -293,7 +341,7 @@ impl Studio {
         remove
     }
 
-    fn effort_control(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool) {
+    fn effort_control(&mut self, ui: &mut egui::Ui, member: &Member, name: &str, locked: bool) {
         let colors = theme::colors(ui);
         let spec = member.spec();
         let options = member.reasoning_effort_options();
@@ -302,15 +350,17 @@ impl Studio {
                 if self.setup.looking_up(&spec) {
                     ui.horizontal_wrapped(|ui| {
                         ui.spinner();
-                        ui.label(theme::small("Asking the provider…"));
+                        theme::status(
+                            ui,
+                            format!("Checking thinking levels for {name}…"),
+                            colors.soft,
+                            false,
+                        );
                     });
                 } else if Setup::effort_unknown(member) {
                     if ui
                         .add_enabled(!locked, egui::Button::new("Check thinking levels"))
-                        .accessible_name(format!(
-                            "Check thinking levels for {}",
-                            providers::short(&spec)
-                        ))
+                        .accessible_name(format!("Check thinking levels for {name}"))
                         .clicked()
                     {
                         self.check_effort(member);
@@ -321,20 +371,42 @@ impl Studio {
             } else {
                 let mut chosen = member.reasoning_effort;
                 ui.add_enabled_ui(!locked, |ui| {
-                    egui::ComboBox::from_id_salt(("effort", &spec))
+                    let salt = ("effort", &spec);
+                    let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+                    let escape = egui::ComboBox::is_open(ui.ctx(), id)
+                        && ui.input(|input| input.key_pressed(egui::Key::Escape));
+                    let mut accepted = false;
+                    let chooser = egui::ComboBox::from_id_salt(salt)
                         .selected_text(effort_name(chosen))
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut chosen, None, "Default");
-                            for option in &options {
-                                ui.selectable_value(&mut chosen, Some(*option), option.label());
+                            for level in
+                                std::iter::once(None).chain(options.iter().copied().map(Some))
+                            {
+                                let selected = chosen == level;
+                                let option = ui.selectable_label(selected, effort_name(level));
+                                ui.ctx().accesskit_node_builder(option.id, |node| {
+                                    node.set_role(egui::Role::ListBoxOption);
+                                    node.set_selected(selected);
+                                    node.clear_toggled();
+                                });
+                                if option.clicked() {
+                                    chosen = level;
+                                    accepted = true;
+                                    ui.close();
+                                }
                             }
                         })
                         .response
-                        .accessible_name(format!(
-                            "Thinking level for {}: {}",
-                            providers::short(&spec),
-                            effort_name(chosen)
-                        ));
+                        .accessible_name(format!("Thinking level for {name}"));
+                    let expanded = egui::ComboBox::is_open(ui.ctx(), chooser.id);
+                    ui.ctx().accesskit_node_builder(chooser.id, |node| {
+                        node.set_expanded(expanded);
+                        node.set_has_popup(egui::accesskit::HasPopup::Listbox);
+                    });
+                    if accepted || escape {
+                        chooser.request_focus();
+                    }
                 });
                 if chosen != member.reasoning_effort {
                     self.setup.set_effort(&spec, chosen);
@@ -353,10 +425,17 @@ impl Studio {
         });
     }
 
-    fn price_control(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool, backup: bool) {
+    fn price_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        member: &Member,
+        name: &str,
+        locked: bool,
+        index: Option<usize>,
+    ) {
         let spec = member.spec();
         let editable = matches!(member.billing(), "tokens" | "unpriced" | "unmetered");
-        let scope = egui::Id::unique(("helper-price", backup, &spec));
+        let scope = egui::Id::unique(("helper-price", index, &spec));
         ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
             let editor_id = scope.with("editor");
             if self
@@ -364,12 +443,13 @@ impl Studio {
                 .as_ref()
                 .is_some_and(|edit| edit.field == editor_id)
             {
-                self.price_editor(ui, member, locked);
+                self.price_editor(ui, member, name, locked);
                 return;
             }
             let (text, ink) = price_line(member, theme::colors(ui));
             ui.label(RichText::new(text).color(ink));
             if editable && !locked {
+                let can_edit = self.price_edit.is_none();
                 ui.horizontal_wrapped(|ui| {
                     let label = if member.billing() == "unpriced" {
                         "Enter price"
@@ -377,8 +457,8 @@ impl Studio {
                         "Change price"
                     };
                     let opener = ui
-                        .button(label)
-                        .accessible_name(format!("{label} for {}", providers::short(&spec)));
+                        .add_enabled(can_edit, egui::Button::new(label))
+                        .accessible_name(format!("{label} for {name}"));
                     if opener.clicked() {
                         let text = match (member.price_in, member.price_out) {
                             (Some(input), Some(output)) => format!("{input}, {output}"),
@@ -394,19 +474,16 @@ impl Studio {
                     }
                     if member.billing() == "unpriced" {
                         if ui
-                            .button("It's free")
-                            .accessible_name(format!("Mark {} as free", providers::short(&spec)))
+                            .add_enabled(can_edit, egui::Button::new("It's free"))
+                            .accessible_name(format!("It's free for {name}"))
                             .clicked()
                         {
                             self.setup.set_price(&spec, (Some(0.0), Some(0.0), false));
                             self.save_team();
                         }
                         if ui
-                            .button("Leave cost out")
-                            .accessible_name(format!(
-                                "Leave cost out for {}",
-                                providers::short(&spec)
-                            ))
+                            .add_enabled(can_edit, egui::Button::new("Leave cost out"))
+                            .accessible_name(format!("Leave cost out for {name}"))
                             .clicked()
                         {
                             self.setup.set_price(&spec, (None, None, true));
@@ -422,12 +499,16 @@ impl Studio {
         });
     }
 
-    fn price_editor(&mut self, ui: &mut egui::Ui, member: &Member, locked: bool) {
+    fn price_editor(&mut self, ui: &mut egui::Ui, member: &Member, name: &str, locked: bool) {
         let colors = theme::colors(ui);
         let Some(edit) = &mut self.price_edit else {
             return;
         };
         let spec = member.spec();
+        ui.label("Read and write prices");
+        let instructions = ui.add(egui::Label::new(theme::small(
+            "Enter read and write prices in that order, in dollars per million tokens. Enter “free” to record zero cost, or “skip” to leave this helper out of the estimate. Your provider may still charge.",
+        )).wrap());
         let field = ui
             .add_enabled(
                 !locked,
@@ -440,13 +521,13 @@ impl Studio {
                         escape: true,
                         ..Default::default()
                     })
-                    .hint_text("Read, write e.g. 0.10, 0.50")
+                    .hint_text("0.10, 0.50")
                     .desired_width(ui.available_width().min(210.0)),
             )
-            .accessible_name(format!(
-                "Read and write prices for {}",
-                providers::short(&spec)
-            ));
+            .accessible_name(format!("Read and write prices for {name}"));
+        if field.changed() {
+            edit.error = None;
+        }
         if std::mem::take(&mut edit.focus) {
             field.request_focus();
         }
@@ -484,12 +565,18 @@ impl Studio {
             .as_ref()
             .and_then(|edit| edit.error.as_ref())
         {
-            theme::status(ui, error, colors.error, true);
+            let response =
+                ui.add(egui::Label::new(RichText::new(error).color(colors.error)).wrap());
+            theme::live_status(&response, error, true);
+            ui.ctx().accesskit_node_builder(field.id, |node| {
+                node.set_invalid(egui::accesskit::Invalid::True);
+                node.set_described_by([instructions.id.accesskit_id(), response.id.accesskit_id()]);
+            });
+        } else {
+            ui.ctx().accesskit_node_builder(field.id, |node| {
+                node.set_described_by([instructions.id.accesskit_id()]);
+            });
         }
-        theme::caption(
-            ui,
-            "Dollars per million tokens. Type free, or cancel to leave the previous price as it was.",
-        );
     }
 }
 

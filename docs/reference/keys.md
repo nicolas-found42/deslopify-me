@@ -24,11 +24,11 @@ Opens a text file into **Your text**. You can also drop a file on the window. Th
 
 ### `cmd+n` {#app-cmd+n}
 
-Opens the model picker to add helpers. The app calls [writers](../learn/writer-team.md) helpers. Choose a provider. Select one or more models, then choose **Add helper** or **Add helpers**. Use **Next models** to browse, or type an unlisted model ID and select the matching **Use model ID** entry. See [writers and providers](../learn/writer-team.md#writers-and-providers).
+Opens the model picker to add helpers. The app calls [writers](../learn/writer-team.md) helpers. Choose a provider, select one or more models, then confirm with the **Add** button. Use **Next models** to browse, or type an unlisted model ID and select the matching **Use model ID** entry. See [writers and providers](../learn/writer-team.md#writers-and-providers).
 
 ### `cmd+t` {#app-cmd+t}
 
-Sends one short request to each distinct helper, including the backup helper. Each helper card shows whether it answered, and why not when it failed. See [when a writer fails](../learn/writer-team.md#when-a-writer-fails).
+Sends one short request to each distinct helper, including the backup helper. Providers may charge for these requests. Each helper card shows whether it answered and why a test failed when that information is available. See [when a writer fails](../learn/writer-team.md#when-a-writer-fails).
 
 ### `cmd+enter` {#app-cmd+enter}
 

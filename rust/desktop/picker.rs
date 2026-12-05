@@ -21,9 +21,9 @@ pub struct Picker {
     filter: String,
     page: usize,
     cache: HashMap<usize, Result<Vec<ModelInfo>, String>>,
-    pending: Option<(usize, Listing)>,
+    pending: HashMap<usize, Listing>,
     marked: Vec<ModelInfo>,
-    on_team: HashSet<String>,
+    configured: HashSet<String>,
 }
 
 pub enum Choice {
@@ -42,13 +42,13 @@ impl Picker {
             filter: String::new(),
             page: 0,
             cache: HashMap::from([(0, Ok(models))]),
-            pending: None,
+            pending: HashMap::new(),
             marked: Vec::new(),
-            on_team: HashSet::new(),
+            configured: HashSet::new(),
         }
     }
 
-    pub fn new(backup: bool, on_team: HashSet<String>, client: Client, first: usize) -> Self {
+    pub fn new(backup: bool, configured: HashSet<String>, client: Client, first: usize) -> Self {
         let mut picker = Self {
             backup,
             client: Some(client),
@@ -56,9 +56,9 @@ impl Picker {
             filter: String::new(),
             page: 0,
             cache: HashMap::new(),
-            pending: None,
+            pending: HashMap::new(),
             marked: Vec::new(),
-            on_team,
+            configured,
         };
         picker.select(first, false);
         picker
@@ -67,7 +67,7 @@ impl Picker {
     fn select(&mut self, index: usize, refresh: bool) {
         self.provider = index;
         self.page = 0;
-        if !refresh && self.cache.contains_key(&index) {
+        if self.pending.contains_key(&index) || (!refresh && self.cache.contains_key(&index)) {
             return;
         }
         let Some(client) = self.client.clone() else {
@@ -79,29 +79,49 @@ impl Picker {
         thread::spawn(move || {
             let _ = send.send(client.models(provider, refresh));
         });
-        self.pending = Some((index, receive));
+        self.pending.insert(index, receive);
     }
 
     pub fn loading(&self) -> bool {
-        self.pending.is_some()
+        !self.pending.is_empty()
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.marked.is_empty()
     }
 
     pub fn poll(&mut self) -> bool {
-        let Some((index, receive)) = &self.pending else {
-            return false;
-        };
-        let result = match receive.try_recv() {
-            Err(TryRecvError::Empty) => return false,
-            Ok(Ok(models)) => Ok(models),
-            Ok(Err(error)) => Err(error.to_string()),
-            Err(TryRecvError::Disconnected) => Err("The model list did not load.".into()),
-        };
-        self.cache.insert(*index, result);
-        self.pending = None;
-        true
+        let count = self.pending.len();
+        self.pending.retain(|index, receive| {
+            let result = match receive.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                Ok(Ok(mut models)) => {
+                    let mut distinct = HashSet::new();
+                    models.retain(|model| distinct.insert(model.id.clone()));
+                    Ok(models)
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(TryRecvError::Disconnected) => Err("The model list did not load.".into()),
+            };
+            if let Ok(models) = &result {
+                let provider = PROVIDERS[*index].id;
+                for selected in self
+                    .marked
+                    .iter_mut()
+                    .filter(|model| model.provider == provider)
+                {
+                    if let Some(model) = models.iter().find(|model| model.id == selected.id) {
+                        *selected = model.clone();
+                    }
+                }
+            }
+            self.cache.insert(*index, result);
+            false
+        });
+        self.pending.len() != count
     }
 
-    fn visible(&self) -> Vec<ModelInfo> {
+    fn visible(&self) -> Vec<&ModelInfo> {
         let needle = self.filter.trim().to_lowercase();
         let Some(Ok(models)) = self.cache.get(&self.provider) else {
             return Vec::new();
@@ -113,7 +133,6 @@ impl Picker {
                     || model.id.to_lowercase().contains(&needle)
                     || model.name.to_lowercase().contains(&needle)
             })
-            .cloned()
             .collect()
     }
 
@@ -142,6 +161,10 @@ impl Picker {
         opening: bool,
         readiness: impl Fn(&str) -> Option<&'a ProviderReadiness>,
     ) -> Choice {
+        let short = theme::is_short_workspace(ui);
+        if short {
+            ui.spacing_mut().item_spacing.y = 4.0;
+        }
         let mut choice = Choice::Keep;
         let mut provider = self.provider;
         ui.horizontal_wrapped(|ui| {
@@ -190,7 +213,10 @@ impl Picker {
                 chooser.request_focus();
             }
             if ui
-                .add_enabled(!self.loading(), egui::Button::new("Reload list"))
+                .add_enabled(
+                    !self.pending.contains_key(&self.provider),
+                    egui::Button::new("Reload list"),
+                )
                 .clicked()
             {
                 self.select(self.provider, true);
@@ -199,42 +225,59 @@ impl Picker {
         if provider != self.provider {
             self.select(provider, false);
         }
-        let filter = ui
-            .add(
+        let mut search = |ui: &mut egui::Ui| {
+            let label = ui.label("Model name or ID");
+            ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Find a model, or type a model ID")
-                    .desired_width(f32::INFINITY),
+                    .id(egui::Id::unique("picker-model-search"))
+                    .desired_width(ui.available_width()),
             )
-            .accessible_name("Find a model or enter a model ID");
+            .labelled_by(label.id)
+            .accessible_name("Model name or ID")
+        };
+        let filter = if short {
+            ui.horizontal(&mut search).inner
+        } else {
+            search(ui)
+        };
         if opening {
             filter.request_focus();
         }
         if filter.changed() {
             self.page = 0;
         }
-        self.picker_actions(ui, &mut choice);
+        self.picker_actions(ui, filter.id, short, &mut choice);
         let provider = &PROVIDERS[self.provider];
-        if !provider.note.is_empty() {
+        if !provider.note.is_empty() && provider.id != providers::OPENROUTER {
             theme::caption(ui, provider.note);
         }
         if let Some(help) = readiness(provider.id).and_then(|status| status.sign_in_help.as_deref())
         {
             theme::caption(ui, help);
         }
-        theme::caption(
-            ui,
-            if self.backup {
-                "Pick one stronger model. It edits single sentences when a part is stuck for two rounds."
-            } else {
-                "Prices are dollars per million tokens read and written."
-            },
-        );
+        let details = if self.backup {
+            "Choose one model. It edits one sentence at a time after two rounds without progress."
+        } else {
+            "Prices are dollars per million tokens read and written."
+        };
+        if !short {
+            theme::caption(ui, details);
+        }
         ui.separator();
         self.models(ui, &mut choice);
+        if short {
+            theme::caption(ui, details);
+        }
         choice
     }
 
-    fn picker_actions(&mut self, ui: &mut egui::Ui, choice: &mut Choice) {
+    fn picker_actions(
+        &mut self,
+        ui: &mut egui::Ui,
+        search: egui::Id,
+        short: bool,
+        choice: &mut Choice,
+    ) {
         let colors = theme::colors(ui);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Cancel").clicked() {
@@ -243,18 +286,50 @@ impl Picker {
             if !self.backup {
                 let count = self.marked.len();
                 let label = match count {
-                    0 => "Select models to add".to_owned(),
+                    0 => "Add helpers".to_owned(),
                     1 => "Add 1 helper".to_owned(),
                     n => format!("Add {n} helpers"),
                 };
-                if ui
-                    .add_enabled(count > 0, theme::primary(&label, colors.accent))
-                    .clicked()
-                {
+                let add = if short {
+                    ui.add_enabled(count > 0, egui::Button::new(&label))
+                } else {
+                    ui.add_enabled(count > 0, theme::primary(&label, colors.accent))
+                };
+                if add.clicked() {
                     *choice = Choice::Use(std::mem::take(&mut self.marked));
                 }
             }
         });
+        if !self.marked.is_empty() {
+            egui::CollapsingHeader::new("Selected models")
+                .id_salt("picker-selection")
+                .show(ui, |ui| {
+                    self.marked.retain(|model| {
+                        let provider = providers::provider(&model.provider)
+                            .map_or(model.provider.as_str(), |provider| provider.label);
+                        let mut selected = true;
+                        let response = ui
+                            .scope_builder(
+                                egui::UiBuilder::new().scope_id(egui::Id::unique((
+                                    "picker-selected-model",
+                                    model.spec(),
+                                ))),
+                                |ui| {
+                                    theme::checkbox(
+                                        ui,
+                                        &mut selected,
+                                        &format!("{provider} · {}", model.id),
+                                    )
+                                },
+                            )
+                            .inner;
+                        if !selected && response.has_focus() {
+                            ui.memory_mut(|memory| memory.request_focus(search));
+                        }
+                        selected
+                    });
+                });
+        }
     }
 
     fn models(&mut self, ui: &mut egui::Ui, choice: &mut Choice) {
@@ -263,59 +338,98 @@ impl Picker {
         match self.cache.get(&self.provider) {
             None => theme::status(
                 ui,
-                format!("Loading models from {}…", provider.label),
+                format!("Loading {} models…", provider.label),
                 colors.soft,
                 false,
             ),
-            Some(Err(problem)) => theme::status(ui, problem, colors.error, false),
+            Some(Err(problem)) => theme::status(
+                ui,
+                format!("{problem}\nReload the list or enter an exact model ID."),
+                colors.error,
+                false,
+            ),
             Some(Ok(_)) => {}
         }
         if let Some(typed) = self.typed_model() {
-            let marked = self.marked.iter().any(|m| m.spec() == typed.spec());
-            let label = format!("Use model ID {}", typed.id);
-            if self.model_action(ui, label, marked) {
+            let spec = typed.spec();
+            let marked = self.marked.iter().any(|m| m.spec() == spec);
+            let label = format!("Use model ID {} from {}", typed.id, provider.label);
+            let scope = egui::Id::unique(("picker-model", &spec));
+            let clicked = ui
+                .scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                    self.model_action(ui, label, marked)
+                })
+                .inner;
+            if clicked {
                 self.choose_model(typed, choice);
             }
         }
         let models = self.visible();
         let total = models.len();
         if total == 0 {
-            if matches!(self.cache.get(&self.provider), Some(Ok(_))) {
-                theme::status(ui, "No listed models match.", colors.soft, false);
+            if let Some(Ok(list)) = self.cache.get(&self.provider) {
+                let message = if list.is_empty() {
+                    format!(
+                        "No models are listed for {}. Reload the list or enter an exact model ID.",
+                        provider.label
+                    )
+                } else {
+                    "No listed models match. Change the search or enter an exact model ID.".into()
+                };
+                theme::status(ui, message, colors.soft, false);
             }
             return;
         }
         const PER_PAGE: usize = 12;
         let pages = total.div_ceil(PER_PAGE);
-        self.page = self.page.min(pages - 1);
-        ui.horizontal_wrapped(|ui| {
-            let previous = ui.add_enabled(self.page > 0, egui::Button::new("Previous models"));
-            let next = ui.add_enabled(self.page + 1 < pages, egui::Button::new("Next models"));
-            if previous.clicked() {
-                self.page -= 1;
-                if self.page == 0 {
-                    next.request_focus();
+        let mut page = self.page.min(pages - 1);
+        let (start, end) = ui
+            .horizontal_wrapped(|ui| {
+                if pages > 1 {
+                    let previous = ui
+                        .add_enabled(page > 0, egui::Button::new("Previous"))
+                        .accessible_name("Previous models");
+                    let next = ui
+                        .add_enabled(page + 1 < pages, egui::Button::new("Next"))
+                        .accessible_name("Next models");
+                    if previous.clicked() {
+                        page -= 1;
+                        if page == 0 {
+                            next.request_focus();
+                        }
+                    } else if next.clicked() {
+                        page += 1;
+                        if page + 1 == pages {
+                            previous.request_focus();
+                        }
+                    }
                 }
-            } else if next.clicked() {
-                self.page += 1;
-                if self.page + 1 == pages {
-                    previous.request_focus();
-                }
-            }
-        });
-        let start = self.page * PER_PAGE;
-        let end = (start + PER_PAGE).min(total);
-        theme::status(
-            ui,
-            format!("Models {} to {end} of {total}", start + 1),
-            colors.soft,
-            false,
-        );
-        for model in &models[start..end] {
+                let start = page * PER_PAGE;
+                let end = (start + PER_PAGE).min(total);
+                theme::status(
+                    ui,
+                    format!("Models {} to {end} of {total}", start + 1),
+                    colors.soft,
+                    false,
+                );
+                (start, end)
+            })
+            .inner;
+        let page_models: Vec<_> = models[start..end]
+            .iter()
+            .map(|model| (*model).clone())
+            .collect();
+        self.page = page;
+        for model in &page_models {
             let spec = model.spec();
-            ui.push_id(&spec, |ui| {
-                if ui.available_width() >= 390.0 {
-                    if self.model_row(ui, model, 45.0).clicked() {
+            let scope = egui::Id::unique(("picker-model", &spec));
+            ui.scope_builder(egui::UiBuilder::new().scope_id(scope), |ui| {
+                let wide = ui.available_width() >= 390.0;
+                if wide || theme::is_short_workspace(ui) {
+                    let clicked = ui
+                        .scope(|ui| self.model_row(ui, model, !wide).clicked())
+                        .inner;
+                    if clicked {
                         self.choose_model(model.clone(), choice);
                     }
                     return;
@@ -330,10 +444,18 @@ impl Picker {
                 if let Some(context) = model.context {
                     details.push_str(&format!(" · {} context", context_text(context)));
                 }
-                if self.on_team.contains(&spec) {
-                    details.push_str(" · on your team");
+                if self.configured.contains(&spec) {
+                    if !details.is_empty() {
+                        details.push_str(" · ");
+                    }
+                    details.push_str("Already configured");
                 }
-                if self.model_action(ui, format!("{name}\n{details}"), marked) {
+                let label = if details.is_empty() {
+                    name
+                } else {
+                    format!("{name}\n{details}")
+                };
+                if self.model_action(ui, label, marked) {
                     self.choose_model(model.clone(), choice);
                 }
             });
@@ -342,10 +464,10 @@ impl Picker {
 
     fn model_action(&self, ui: &mut egui::Ui, label: String, marked: bool) -> bool {
         if self.backup {
-            ui.button(label).clicked()
+            ui.scope(|ui| ui.button(label).clicked()).inner
         } else {
             let mut tick = marked;
-            ui.checkbox(&mut tick, label).changed()
+            theme::checkbox(ui, &mut tick, &label).changed()
         }
     }
 
@@ -356,12 +478,12 @@ impl Picker {
             self.toggle(&model);
         }
     }
-    fn model_row(&self, ui: &mut egui::Ui, model: &ModelInfo, height: f32) -> egui::Response {
+    fn model_row(&self, ui: &mut egui::Ui, model: &ModelInfo, compact: bool) -> egui::Response {
         let colors = theme::colors(ui);
         use egui::{FontId, Sense, Stroke, pos2, vec2};
         let spec = model.spec();
         let marked = self.marked.iter().any(|candidate| candidate.spec() == spec);
-        let on_team = self.on_team.contains(&spec);
+        let configured = self.configured.contains(&spec);
         let label = if model.name.is_empty() {
             model.id.as_str()
         } else {
@@ -373,7 +495,14 @@ impl Picker {
             .context
             .map(|tokens| format!("{} context", context_text(tokens)))
             .unwrap_or_default();
-        let detail = if on_team { "On your team" } else { distinct_id };
+        let detail = if configured && distinct_id.is_empty() {
+            "Already configured".to_owned()
+        } else if configured {
+            format!("{distinct_id} · Already configured")
+        } else {
+            distinct_id.to_owned()
+        };
+        let height = if compact { 36.0 } else { 45.0 };
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let description = [
@@ -381,7 +510,7 @@ impl Picker {
             distinct_id,
             &price,
             &context,
-            if on_team { "On your team" } else { "" },
+            if configured { "Already configured" } else { "" },
         ]
         .into_iter()
         .filter(|field| !field.is_empty())
@@ -421,40 +550,56 @@ impl Picker {
             job.wrap.break_anywhere = true;
             painter.layout_job(job)
         };
-        let metadata_limit = rect.width() * 0.48;
-        let price_galley = fit(&price, FontId::monospace(11.0), colors.ink, metadata_limit);
-        let context_galley = fit(
-            &context,
-            FontId::proportional(12.0),
-            colors.soft,
-            metadata_limit,
-        );
         let name_x = rect.left() + if self.backup { 9.0 } else { 32.0 };
-        let meta_width = price_galley.size().x.max(context_galley.size().x);
-        let name_width = (right - meta_width - 12.0 - name_x).max(0.0);
-        let name_ink = if on_team { colors.success } else { colors.ink };
+        let name_width = if compact {
+            let metadata = [&price, &context, &detail]
+                .into_iter()
+                .filter(|item| !item.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let width = right - name_x;
+            painter.galley(
+                pos2(name_x, rect.top() + 21.0),
+                fit(&metadata, FontId::proportional(12.0), colors.soft, width),
+                colors.soft,
+            );
+            width
+        } else {
+            let limit = rect.width() * 0.48;
+            let price_galley = fit(&price, FontId::monospace(12.0), colors.ink, limit);
+            let context_galley = fit(&context, FontId::proportional(12.0), colors.soft, limit);
+            let meta_width = price_galley.size().x.max(context_galley.size().x);
+            let width = (right - meta_width - 12.0 - name_x).max(0.0);
+            painter.galley(
+                pos2(name_x, rect.top() + 24.0),
+                fit(&detail, FontId::proportional(12.0), colors.soft, width),
+                colors.soft,
+            );
+            painter.galley(
+                pos2(right - price_galley.size().x, rect.top() + 6.0),
+                price_galley,
+                colors.ink,
+            );
+            painter.galley(
+                pos2(right - context_galley.size().x, rect.top() + 24.0),
+                context_galley,
+                colors.soft,
+            );
+            width
+        };
         painter.galley(
             pos2(name_x, rect.top() + 5.0),
-            fit(label, FontId::proportional(14.0), name_ink, name_width),
-            name_ink,
-        );
-        painter.galley(
-            pos2(name_x, rect.top() + 24.0),
-            fit(detail, FontId::proportional(11.5), colors.soft, name_width),
-            colors.soft,
-        );
-        painter.galley(
-            pos2(right - price_galley.size().x, rect.top() + 6.0),
-            price_galley,
+            fit(label, FontId::proportional(14.0), colors.ink, name_width),
             colors.ink,
         );
-        painter.galley(
-            pos2(right - context_galley.size().x, rect.top() + 24.0),
-            context_galley,
-            colors.soft,
-        );
         if !self.backup {
-            let center = pos2(rect.left() + 16.0, rect.center().y);
+            let y = if compact {
+                rect.top() + 13.0
+            } else {
+                rect.center().y
+            };
+            let center = pos2(rect.left() + 16.0, y);
             let color = if marked { colors.accent } else { colors.soft };
             painter.rect_stroke(
                 egui::Rect::from_center_size(center, vec2(14.0, 14.0)),
@@ -517,9 +662,9 @@ mod tests {
             filter: String::new(),
             page: 0,
             cache: HashMap::new(),
-            pending: None,
+            pending: HashMap::new(),
             marked: vec![],
-            on_team: HashSet::new(),
+            configured: HashSet::new(),
         };
         let mut model = ModelInfo::new(
             "openrouter",
@@ -543,7 +688,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                picker.model_row(ui, &model, 45.0);
+                picker.model_row(ui, &model, false);
             },
         );
         output.textures_delta.clear();
@@ -580,9 +725,9 @@ mod tests {
             filter: "vendor/new-model".into(),
             page: 0,
             cache: HashMap::new(),
-            pending: None,
+            pending: HashMap::new(),
             marked: Vec::new(),
-            on_team: HashSet::new(),
+            configured: HashSet::new(),
         };
         assert!(picker.typed_model().is_some());
         picker.cache.insert(
@@ -596,5 +741,33 @@ mod tests {
         assert_eq!(picker.visible().len(), 1);
         picker.filter = "two words".into();
         assert!(picker.typed_model().is_none());
+    }
+
+    #[test]
+    fn switching_providers_keeps_each_catalog_request() {
+        let mut picker = Picker::fixture(false, vec![]);
+        let (first_sender, first) = mpsc::channel();
+        let (second_sender, second) = mpsc::channel();
+        picker.pending.extend([(0, first), (1, second)]);
+        picker.filter = "fixture".into();
+        let typed = picker.typed_model().unwrap();
+        picker.toggle(&typed);
+        picker.select(1, true);
+        assert!(picker.typed_model().is_some());
+
+        let mut model = ModelInfo::new(PROVIDERS[0].id, "fixture".into());
+        model.price_in = Some(0.5);
+        first_sender.send(Ok(vec![model.clone()])).unwrap();
+        assert!(picker.poll());
+        assert!(picker.loading());
+        assert_eq!(picker.marked, vec![model.clone()]);
+        picker.select(0, false);
+        assert_eq!(picker.visible(), vec![&model]);
+
+        drop(second_sender);
+        assert!(picker.poll());
+        assert!(!picker.loading());
+        assert!(picker.cache[&1].is_err());
+        assert_eq!(picker.visible(), vec![&model]);
     }
 }

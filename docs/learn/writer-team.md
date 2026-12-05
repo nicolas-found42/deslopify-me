@@ -6,7 +6,7 @@ Writers fail in ordinary ways: a key is wrong, a balance runs out, a provider ra
 
 ## Writers and providers
 
-A writer is written `provider:model`, for example `groq:openai/gpt-oss-20b`. A bare model id is an OpenRouter model. Each [provider](../reference/providers.md) reads its key from the environment. In the app, step 2 **Your helpers** shows and changes the team; the app calls writers helpers. API callers can supply a [team](../reference/api.md#start-a-run) in the run request.
+Use `provider:model` to identify a writer, for example `groq:openai/gpt-oss-20b`. A model ID without a provider refers to OpenRouter. See the [provider reference](../reference/providers.md) for setup. In Studio, choose and configure writers under **Your helpers**. API callers can supply a [team](../reference/api.md#start-a-run) in the run request.
 
 The **writer team** is the list of writers. A model listed twice is two writers, so it writes two shares of every round's tries.
 
@@ -18,9 +18,9 @@ In step 2 of the app, choose a level under **Thinking** on the helper's card: th
 
 ## Prices
 
-Every writer needs a known price, because the run must count what it spends. A provider reports the cost of each call, bills tokens at a listed price, or charges a flat plan, shown as "plan". [Reference: providers](../reference/providers.md) says which.
+Studio uses prices to track what a run spends. A provider can report the cost of each call, bill tokens at a listed price, or charge a flat rate for a plan. See the [provider reference](../reference/providers.md) for how each provider bills.
 
-A run refuses a model with no known price until you set its price in Studio or in the [run request](../reference/api.md#start-a-run). **Test my helpers** in the app still tries it, because a test is not part of a run's spend. **Free** counts it as free. **Skip price** leaves its spend out of the cost estimate on purpose, and the report marks it "not counted".
+For a helper with no known price, choose **Enter price** to supply its read and write prices in dollars per million tokens. **It's free** counts its cost as zero. **Leave cost out** excludes the helper from the estimate, and your provider may still charge for it. You can also set prices in the [run request](../reference/api.md#start-a-run). **Test my helpers** can test a helper before you price it. Providers may charge for the test, which takes place before the run.
 
 ## When a writer fails
 

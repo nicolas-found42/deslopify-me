@@ -240,6 +240,17 @@ fn narrow_tour_skip_is_keyboard_reachable() {
 }
 
 #[test]
+fn helper_test_button_announces_the_potential_provider_charge() {
+    let mut h = Headless::new([760.0, 590.0], false);
+    h.studio.stage = 1;
+    let tree = h.settled();
+    let (_, button) = find(&tree, Role::Button, "Test my helpers");
+    let (disclosure, label) = find(&tree, Role::Label, "Providers may charge for tests.");
+    assert_eq!(button.described_by(), &[disclosure]);
+    within_width(label, 760.0);
+}
+
+#[test]
 fn command_dialog_keeps_tabbing_and_rejects_background_actions() {
     let mut h = Headless::new([1480.0, 940.0], false);
     let tree = h.settled();
@@ -290,7 +301,11 @@ fn picker_names_model_controls_and_pages_to_the_end() {
         .collect();
     h.studio.picker = Some(Picker::fixture(false, models));
     let tree = h.settled();
-    assert!(matches_node(focus(&tree), Role::TextInput, "Find a model"));
+    assert!(matches_node(
+        focus(&tree),
+        Role::TextInput,
+        "Model name or ID"
+    ));
     find(&tree, Role::Status, "Models 1 to 12 of 14");
     let (id, _) = find(&tree, Role::Button, "Next models");
     let tree = h.act(id, accesskit::Action::Click);
@@ -370,17 +385,38 @@ fn picker_keeps_the_focused_model_when_rows_reflow() {
     assert!(matches_node(focus(&tree), Role::CheckBox, "fixture/model"));
     let tree = h.key(Key::Space, Modifiers::NONE);
     assert_eq!(focus(&tree).toggled(), Some(accesskit::Toggled::True));
+
+    let mut h = Headless::new([800.0, 560.0], false);
+    let models = vec![ModelInfo::new(PROVIDERS[0].id, "fixture/backup".into())];
+    h.studio.picker = Some(Picker::fixture(true, models));
+    let (backup, _) = find(&h.settled(), Role::Button, "fixture/backup");
+    assert_eq!(h.act(backup, accesskit::Action::Focus).focus, backup);
+    h.size[0] = 390.0;
+    let tree = h.settled();
+    assert_eq!(tree.focus, backup);
+    assert!(matches_node(focus(&tree), Role::Button, "fixture/backup"));
 }
 
 #[test]
 fn compact_picker_keeps_heading_search_and_cancel_in_view() {
     let mut h = Headless::new([320.0, 230.0], false);
-    h.studio.picker = Some(Picker::fixture(false, vec![]));
+    let models = (0..14)
+        .map(|i| {
+            let mut model = ModelInfo::new(PROVIDERS[0].id, format!("fixture/model-{i:02}"));
+            model.name = "A model whose published display name wraps across several lines at the minimum window size".into();
+            model.context = Some(128_000);
+            model.price_in = Some(0.04);
+            model.price_out = Some(0.15);
+            model
+        })
+        .collect();
+    h.studio.picker = Some(Picker::fixture(false, models));
     let tree = h.settled();
     for (role, label) in [
         (Role::Heading, "Add helpers"),
-        (Role::TextInput, "Find a model"),
+        (Role::TextInput, "Model name or ID"),
         (Role::Button, "Cancel"),
+        (Role::CheckBox, "fixture/model-00"),
     ] {
         let (_, node) = find(&tree, role, label);
         let bounds = node.bounds().unwrap();
@@ -390,6 +426,22 @@ fn compact_picker_keeps_heading_search_and_cancel_in_view() {
         );
         within_width(node, 320.0);
     }
+}
+
+#[test]
+fn start_shortcut_preserves_the_pending_price_change() {
+    let mut h = Headless::new([760.0, 600.0], false);
+    h.studio.stage = 1;
+    let (opener, _) = find(&h.settled(), Role::Button, "Change price for first-fixture");
+    h.act(opener, accesskit::Action::Click);
+    let tree = h.key(Key::Enter, Modifiers::COMMAND);
+    find(
+        &tree,
+        Role::Alert,
+        "Save or cancel the price change before starting",
+    );
+    assert!(h.studio.price_edit.is_some());
+    assert!(!h.studio.running());
 }
 
 #[test]
@@ -668,6 +720,86 @@ fn reflow_keeps_draft_and_price_edit_focus_and_cancel_preserves_price() {
     assert!(h.studio.price_edit.is_none());
     assert_eq!(h.settled().focus, opener);
     assert_eq!(h.studio.setup.team[0].price_in, Some(0.1));
+}
+
+#[test]
+fn duplicate_helpers_keep_distinct_price_controls_and_invalid_input() {
+    let mut h = Headless::new([860.0, 640.0], false);
+    h.studio.stage = 1;
+    h.studio.setup.team[1] = h.studio.setup.team[0].clone();
+    let tree = h.settled();
+    let (first, _) = find(
+        &tree,
+        Role::Button,
+        "Change price for first-fixture@groq · helper 1",
+    );
+    let (second, _) = find(
+        &tree,
+        Role::Button,
+        "Change price for first-fixture@groq · helper 2",
+    );
+    assert_ne!(first, second);
+
+    let tree = h.act(second, accesskit::Action::Click);
+    let (field, node) = find(
+        &tree,
+        Role::TextInput,
+        "Read and write prices for first-fixture@groq · helper 2",
+    );
+    assert_eq!(tree.focus, field);
+    assert_eq!(node.described_by().len(), 1);
+    assert!(
+        find(
+            &tree,
+            Role::Button,
+            "Change price for first-fixture@groq · helper 1"
+        )
+        .1
+        .is_disabled()
+    );
+    h.key(Key::A, Modifiers::COMMAND);
+    h.frame(vec![Event::Text("invalid fixture price".into())]);
+    let tree = h.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(tree.focus, field);
+    assert_eq!(focus(&tree).invalid(), Some(accesskit::Invalid::True));
+    assert_eq!(focus(&tree).described_by().len(), 2);
+    find(&tree, Role::Alert, "Enter two prices");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.settled().focus, second);
+    assert_eq!(h.studio.setup.team[1].price_in, Some(0.1));
+}
+
+#[test]
+fn thinking_level_popup_exposes_selection_and_restores_focus() {
+    let mut h = Headless::new([860.0, 640.0], false);
+    h.studio.stage = 1;
+    h.studio.setup.team[0].reasoning_capabilities =
+        Some(serde_json::from_value(json!({"efforts": ["low", "high"]})).unwrap());
+    let tree = h.settled();
+    let (chooser, node) = find(&tree, Role::ComboBox, "Thinking level for first-fixture");
+    assert_eq!(node.is_expanded(), Some(false));
+    assert_eq!(node.has_popup(), Some(accesskit::HasPopup::Listbox));
+    h.act(chooser, accesskit::Action::Focus);
+    let tree = h.key(Key::Enter, Modifiers::NONE);
+    let (default, default_node) = find(&tree, Role::ListBoxOption, "Default");
+    assert_eq!(default_node.is_selected(), Some(true));
+    assert_eq!(
+        find(&tree, Role::ListBoxOption, "High").1.is_selected(),
+        Some(false)
+    );
+    let tree = h.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(tree.focus, default);
+    h.key(Key::Enter, Modifiers::NONE);
+    let tree = h.settled();
+    assert_eq!(tree.focus, chooser);
+    assert_eq!(focus(&tree).is_expanded(), Some(false));
+    let tree = h.key(Key::Enter, Modifiers::NONE);
+    let (high, _) = find(&tree, Role::ListBoxOption, "High");
+    h.act(high, accesskit::Action::Focus);
+    h.key(Key::Escape, Modifiers::NONE);
+    let tree = h.settled();
+    assert_eq!(tree.focus, chooser);
+    assert_eq!(focus(&tree).is_expanded(), Some(false));
 }
 
 #[test]
@@ -1016,5 +1148,37 @@ fn switching_system_appearance_preserves_the_active_editor() {
         );
         assert_eq!(tree.focus, draft);
         assert_eq!(focus(&tree).value(), Some("Keep this draft."));
+    }
+}
+
+#[test]
+fn team_add_stays_above_the_cards_when_the_workspace_reflows() {
+    let mut h = Headless::new([1360.0, 860.0], false);
+    h.studio.stage = 1;
+    h.studio.draft.text = "A short draft.".into();
+    for index in 0..4 {
+        let model = format!("groq:long-helper-name-for-a-narrow-card-{index}");
+        h.studio
+            .setup
+            .team
+            .push(Member::from_spec(&model).with_price(Some(0.1), Some(0.2), false));
+    }
+    let tree = h.settled();
+    let (wide_id, _) = find(&tree, Role::Button, "Add helpers");
+    for size in [[640.0, 460.0], [320.0, 230.0]] {
+        h.size = size;
+        let tree = h.settled();
+        let (id, add) = find(&tree, Role::Button, "Add helpers");
+        let (_, start) = find(&tree, Role::Button, "Start");
+        within_width(add, size[0]);
+        within_width(start, size[0]);
+        assert_eq!(id, wide_id);
+        let add_bounds = add.bounds().unwrap();
+        let start_bounds = start.bounds().unwrap();
+        assert!(
+            add_bounds.y1 < start_bounds.y0,
+            "{add_bounds:?} {start_bounds:?}"
+        );
+        assert!(start_bounds.y1 < f64::from(size[1]), "{start_bounds:?}");
     }
 }

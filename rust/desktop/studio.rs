@@ -150,6 +150,7 @@ pub struct Studio {
     show_explain: bool,
     show_story: Option<bool>,
     pub(super) price_edit: Option<super::stages::PriceEdit>,
+    pub(super) focus_backup_chooser: bool,
     pub(super) start_problem: Option<String>,
     notice: Option<Notice>,
     pub(super) cache: super::stages::Cache,
@@ -192,6 +193,7 @@ impl Studio {
             show_explain: true,
             show_story: None,
             price_edit: None,
+            focus_backup_chooser: false,
             start_problem: None,
             notice: None,
             cache: Default::default(),
@@ -234,6 +236,14 @@ impl Studio {
     pub(super) fn check_effort(&mut self, member: &crate::providers::Member) {
         if let Some(client) = self.client.clone() {
             self.setup.check_effort(client, member);
+        } else {
+            self.notify("The editing API is unavailable.", Severity::Error);
+        }
+    }
+
+    pub(super) fn check_connections(&mut self) {
+        if let Some(client) = self.client.clone() {
+            self.setup.refresh_readiness(client);
         } else {
             self.notify("The editing API is unavailable.", Severity::Error);
         }
@@ -600,6 +610,14 @@ impl Studio {
                 if self.running() {
                     return;
                 }
+                if action == Action::ChooseBackup && self.price_edit.is_some() {
+                    self.stage = 1;
+                    self.notify(
+                        "Save or cancel the price change before changing the backup helper.",
+                        Severity::Warning,
+                    );
+                    return;
+                }
                 let Some(client) = self.client.clone() else {
                     self.notify("The editing API is unavailable.", Severity::Error);
                     return;
@@ -613,7 +631,7 @@ impl Studio {
                             .is_some_and(|status| status.problem.is_none())
                     })
                     .unwrap_or(0);
-                let on_team = self
+                let configured = self
                     .setup
                     .unique_members()
                     .iter()
@@ -621,13 +639,20 @@ impl Studio {
                     .collect();
                 self.picker = Some(Picker::new(
                     action == Action::ChooseBackup,
-                    on_team,
+                    configured,
                     client,
                     first,
                 ));
                 self.stage = 1;
             }
             Action::TestHelpers => {
+                if self.running() {
+                    self.notify(
+                        "Wait for the run to end before testing helpers.",
+                        Severity::Warning,
+                    );
+                    return;
+                }
                 if self.setup.unique_members().is_empty() {
                     self.notify("Add a helper first.", Severity::Warning);
                 } else if let Some(client) = &self.client {

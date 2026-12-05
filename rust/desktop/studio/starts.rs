@@ -17,6 +17,14 @@ impl Studio {
         if self.running() {
             return;
         }
+        if self.price_edit.is_some() {
+            self.stage = 1;
+            self.notify(
+                "Save or cancel the price change before starting.",
+                Severity::Warning,
+            );
+            return;
+        }
         let submission = match &self.pending_start {
             Some(submission) => submission.clone(),
             None => {

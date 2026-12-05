@@ -1,10 +1,10 @@
 # Use writers from several providers
 
-A writer team can contain models from different providers. Each provider reads its key from the service environment. See the [provider list](../reference/providers.md).
+A writer team can contain models from different providers. The [provider list](../reference/providers.md) explains how to set up access for each provider.
 
 ## List the writers
 
-In Studio, open **Your helpers** and choose **Add a helper**. Switch between providers to choose models from each. An integration can pass a [team array](../reference/api.md#start-a-run) with the provider and model IDs for each writer.
+In Studio, open **Your helpers** and choose **Add helpers**. Switch between providers to select models from each, then confirm your selection. An integration can pass a [team array](../reference/api.md#start-a-run) with the provider and model IDs for each writer.
 
 ## Give more tries to one writer
 
@@ -12,8 +12,8 @@ The API runs one try per slot in the supplied team. Repeat a writer object if yo
 
 ## Price a model with no known price
 
-In Studio, choose **Change** next to the helper's price. API callers can set `price_in` and `price_out` in dollars per million tokens. See [prices](../learn/writer-team.md#prices).
+In Studio, choose **Enter price** on the helper's card. API callers can set `price_in` and `price_out` in dollars per million tokens. See [prices](../learn/writer-team.md#prices).
 
 ## Test the team before a run
 
-Choose **Test my helpers** to check that each distinct model responds. Then start the run from Studio when **Ready to start?** lists all required items as ready.
+Choose **Test my helpers** to check that each distinct model responds. Providers may charge for these requests. Testing is optional. Fix any issues listed under **Ready to start?**, then choose **Start**.

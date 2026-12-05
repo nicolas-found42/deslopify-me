@@ -79,7 +79,9 @@ impl Studio {
         let modal = theme::dialog(ctx, "picker", title, 860.0, |ui| {
             picker.ui(ui, opening, |id| self.setup.provider(id))
         });
-        match if modal.should_close() {
+        let clicking_away_with_selection =
+            picker.has_selection() && modal.backdrop_response.clicked();
+        match if !clicking_away_with_selection && modal.should_close() {
             Choice::Cancel
         } else {
             modal.inner

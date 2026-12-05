@@ -35,11 +35,11 @@ Asking again in a new order measures stability. It is the same judge, so the rea
 
 ## Escalation
 
-After a unit goes two rounds without a better text, the app can ask a fallback writer for a one-sentence edit. In the app, choose **Change** under **Backup helper** in step 2. API callers can supply a [backup writer](../reference/api.md#start-a-run) with an explicit team.
+After a unit goes two rounds without a better text, the app can ask a fallback writer for a one-sentence edit. In step 2, use **Choose a backup helper** to set one up or **Change** to replace your existing backup. API callers can supply a [backup writer](../reference/api.md#start-a-run) with an explicit team.
 
-The stronger writer sees only the flagged sentences, so it costs little. It is not in the normal rotation, so it never writes a whole-text try. Without one, the unit keeps its team.
+The backup writer works only on flagged sentences. You can reserve a more expensive model for these edits. Without a backup, the unit keeps working with its team.
 
-The stronger writer needs a known price like any writer. In the app, a model with no listed price asks for one when you choose it. A model that reasons before answering can run out of tokens on a one-sentence edit, so prefer one that answers directly.
+If the backup has no listed price, use the same [pricing options](writer-team.md#prices) as for any helper. A model that reasons before answering can run out of tokens on a one-sentence edit, so prefer one that answers directly.
 
 ## Polish
 

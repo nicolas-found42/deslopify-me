@@ -37,12 +37,12 @@ Use a short sample that you can share. The app sends text to OpenRouter for the 
 Providers can charge for these requests. The app shows the cost it records. It keeps looking for a passing result until it passes or you stop it. See [app run limits](../learn/limits.md#app-runs-have-no-limits).
 
 1. Paste your sample into **Your text**, or open or drop a file. For example, try “Our comprehensive plan will help the team deliver the report by Friday.” Highlights mark phrases the checks are likely to flag, and **How your text will be split** shows the [units](../learn/units.md) the app edits one at a time.
-2. Choose **Next: choose your helpers**. Helpers are the app's name for [writers](../learn/writer-team.md). Choose **Add a helper** ([**⌘N**](../reference/keys.md#app-cmd+n)) and tick one or more models from providers you use.
+2. Choose **Next: choose your helpers**. Helpers are the app's name for [writers](../learn/writer-team.md). Choose **Add helpers** ([**⌘N**](../reference/keys.md#app-cmd+n)), select one or more models from providers you use, then confirm your selection.
 3. Read **Ready to start?**. Fix anything it lists, then choose **Start** or press [**⌘↩**](../reference/keys.md#app-cmd+enter).
 
 Studio uses the academic profile for every draft. It asks helpers to preserve qualifications, attribution, and technical terms.
 
-![Step 2 with a helper, the backup helper, the checker and Ready to start?](../assets/app-helpers.png)
+![Your helpers showing two configured models, their pricing, the optional backup, and the Start and Test my helpers buttons](../assets/app-helpers.png)
 
 ## Watch it work
 
@@ -64,6 +64,6 @@ Choose **Copy result** ([**⌘⇧C**](../reference/keys.md#app-cmd+shift+c)) or 
 
 ## Build the helper team
 
-Step 2 remembers your team for next time. **Thinking** sets a helper's [reasoning effort](../learn/writer-team.md#reasoning-effort), or leave it at **Default**. If the price is missing, choose **Change** next to **Price** to enter it. **Test my helpers** ([**⌘T**](../reference/keys.md#app-cmd+t)) sends each distinct helper a short request using its current settings. The **Backup helper** is the [fallback writer](../learn/search.md#escalation). See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
+Studio saves changes to your team as you make them. Use **Thinking** to set a helper's [reasoning effort](../learn/writer-team.md#reasoning-effort) when the model supports it. If the price is missing, choose **Enter price**. **Test my helpers** ([**⌘T**](../reference/keys.md#app-cmd+t)) sends a short request to each distinct helper using its current settings. This test is optional, and providers may charge for the requests. The **Backup helper** is the optional [fallback writer](../learn/search.md#escalation). See [the writer team](../learn/writer-team.md) and [prices](../learn/writer-team.md#prices).
 
 Read [The stages of a try](../learn/tries.md) to follow what the judge checks.
